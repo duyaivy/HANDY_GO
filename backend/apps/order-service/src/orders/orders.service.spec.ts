@@ -9,6 +9,7 @@ import { Prisma } from '@prisma/order-client';
 import { OrdersService } from './orders.service.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import type { OrderOutboxRepository } from '../common/outbox/order-outbox.repository.js';
+import type { ProposalSourceVerifierService } from '../booking-proposals/services/proposal-source-verifier.service.js';
 import { ORDER_CONSTANTS } from '../common/constants/order.constants.js';
 import { ORDER_ERROR_CODES } from '../common/constants/order-errors.js';
 import { DisputeCategory } from './dto/dispute-order.dto.js';
@@ -83,6 +84,7 @@ describe('OrdersService', () => {
   let outboxRepoMock: {
     createEvent: ReturnType<typeof vi.fn>;
   };
+  let verifyProposalSource: ReturnType<typeof vi.fn>;
 
   const mockCustomerId = '11111111-1111-1111-1111-111111111111';
   const mockWorkerId = '22222222-2222-2222-2222-222222222222';
@@ -260,14 +262,48 @@ describe('OrdersService', () => {
     outboxRepoMock = {
       createEvent: vi.fn().mockResolvedValue({ id: 'evt-1' }),
     };
+    verifyProposalSource = vi.fn().mockResolvedValue(undefined);
 
     service = new OrdersService(
       prismaMock as unknown as PrismaService,
       outboxRepoMock as unknown as OrderOutboxRepository,
+      undefined,
+      { verifyProposalSource } as unknown as ProposalSourceVerifierService,
     );
   });
 
   describe('acceptProposal', () => {
+    afterEach(() => vi.useRealTimers());
+
+    it.each([
+      ['proposal', 'This booking proposal has expired'],
+      ['selection', 'Selection deadline for this service request has expired'],
+    ])('rejects acceptance when the %s deadline passes during source verification', async (deadline, message) => {
+      vi.useFakeTimers();
+      const start = Date.now();
+      const deadlineDuringVerification = new Date(start + 1000);
+      const laterDeadline = new Date(start + 10000);
+      txMock.bookingProposal.findUnique.mockResolvedValue({
+        ...validProposal,
+        expiresAt: deadline === 'proposal' ? deadlineDuringVerification : laterDeadline,
+        serviceRequest: {
+          ...validServiceRequest,
+          selectionExpiresAt: deadline === 'selection' ? deadlineDuringVerification : laterDeadline,
+        },
+      });
+      verifyProposalSource.mockImplementationOnce(async () => {
+        vi.setSystemTime(deadlineDuringVerification);
+      });
+
+      await expect(service.acceptProposal(mockProposalId, mockWorkerId)).rejects.toMatchObject({
+        response: { code: ORDER_ERROR_CODES.DEADLINE_EXPIRED, message },
+      });
+      expect(verifyProposalSource).toHaveBeenCalledOnce();
+      expect(txMock.order.create).not.toHaveBeenCalled();
+      expect(txMock.bookingProposal.updateMany).not.toHaveBeenCalled();
+      expect(outboxRepoMock.createEvent).not.toHaveBeenCalled();
+    });
+
     it('blocks a stored underpriced agreement inside the request lock before writing the Order or its event', async () => {
       txMock.bookingProposal.findUnique.mockResolvedValue({ ...validProposal,
         selectionSource: 'recommendation',
@@ -282,6 +318,11 @@ describe('OrdersService', () => {
     });
 
     it('should successfully accept proposal and create order atomically', async () => {
+      vi.useFakeTimers();
+      const verifiedAt = new Date(Date.now() + 1000);
+      verifyProposalSource.mockImplementationOnce(async () => {
+        vi.setSystemTime(verifiedAt);
+      });
       txMock.bookingProposal.findUnique.mockResolvedValue(validProposal);
       txMock.order.findUnique.mockResolvedValue(null);
 
@@ -306,11 +347,19 @@ describe('OrdersService', () => {
       const result = await service.acceptProposal(mockProposalId, mockWorkerId);
 
       expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+      expect(verifyProposalSource).toHaveBeenCalledWith({
+        selectionSource: 'bid',
+        serviceRequestId: mockRequestId,
+        workerUserId: mockWorkerId,
+        sourceBidId: validProposal.sourceBidId,
+        minimumPrice: null,
+        purpose: 'accept-proposal',
+      });
       expect(txMock.bookingProposal.updateMany).toHaveBeenCalledWith({
         where: { id: mockProposalId, status: 'proposed' },
         data: expect.objectContaining({
           status: 'finalized',
-          finalizedAt: expect.any(Date),
+          finalizedAt: verifiedAt,
         }),
       });
 

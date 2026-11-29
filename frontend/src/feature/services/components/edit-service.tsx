@@ -6,6 +6,8 @@
   import { ServiceCategory, ServiceItem } from "../types";
   import { useUpdateServiceMutation } from "../hooks/use-services";
   import { useUploadImage } from "@/feature/uploads/hooks/use-upload";
+  import { validateServicePriceRange, type ServicePriceErrors } from "../schema/service.schema";
+  import { ServicePriceFields } from "./service-price-fields";
 
   interface EditServiceModalProps {
     isOpen: boolean;
@@ -26,6 +28,12 @@
     const [iconUrl, setIconUrl] = useState(service?.iconUrl ?? "");
     const [selectedFile, setSelectedFile] = useState<File | null>(null);
     const [isActive, setIsActive] = useState(service?.isActive ?? true);
+    const storedPrices = {
+      basePriceMin: String(service?.basePriceMin ?? ""),
+      basePriceMax: String(service?.basePriceMax ?? ""),
+    };
+    const [prices, setPrices] = useState(storedPrices);
+    const [priceErrors, setPriceErrors] = useState<ServicePriceErrors>({});
     const [error, setError] = useState("");
 
     const fileInputRef = useRef<HTMLInputElement>(null);
@@ -80,6 +88,14 @@
       }
 
       setError("");
+      const statusChanged = isActive !== service.isActive;
+      const pricesChanged = prices.basePriceMin.trim() !== storedPrices.basePriceMin ||
+        prices.basePriceMax.trim() !== storedPrices.basePriceMax;
+      const pricing = pricesChanged || (statusChanged && isActive)
+        ? validateServicePriceRange(prices, true)
+        : null;
+      setPriceErrors(pricing?.errors ?? {});
+      if (pricing?.errors) return;
 
       try {
         // Giữ URL ảnh cũ nếu không chọn ảnh mới
@@ -104,7 +120,8 @@
             categoryId,
             description: description.trim() || null,
             iconUrl: uploadedIconUrl,
-            isActive,
+            ...(statusChanged && { isActive }),
+            ...(pricesChanged && pricing?.prices),
           },
         });
 
@@ -238,6 +255,16 @@
                 className="w-full resize-none rounded-xl border border-slate-200 px-4 py-2.5 text-sm outline-none focus:border-orange-500 disabled:opacity-50"
               />
             </div>
+
+            <ServicePriceFields
+              prices={prices}
+              errors={priceErrors}
+              disabled={isSubmitting}
+              onChange={(name, value) => {
+                setPrices((current) => ({ ...current, [name]: value }));
+                setPriceErrors({});
+              }}
+            />
 
             {/* TRẠNG THÁI */}
             <div>

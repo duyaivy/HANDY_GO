@@ -9,11 +9,12 @@ const mockSubmit = jest.fn();
 const mockRefetchPricing = jest.fn();
 let mockRevisionsCount = 0;
 let mockExisting = true;
-let mockMinimum: number | null = 150000;
+let mockMinimum: number | null | undefined = 150000;
+let mockPricingLoaded = true;
 jest.mock('@/features/orders/hooks/use-request-pricing', () => ({
   ...jest.requireActual('@/features/orders/hooks/use-request-pricing'),
   useRequestPricing: () => ({
-    data: { minimum: mockMinimum, aiMin: 200000, aiMax: 350000 },
+    data: mockPricingLoaded ? { minimum: mockMinimum, aiMin: 200000, aiMax: 350000 } : undefined,
     refetch: mockRefetchPricing,
   }),
 }));
@@ -43,6 +44,7 @@ beforeEach(() => {
   mockRevisionsCount = 0;
   mockExisting = true;
   mockMinimum = 150000;
+  mockPricingLoaded = true;
   mockRevise.mockResolvedValue({});
   mockSubmit.mockResolvedValue({});
 });
@@ -81,6 +83,31 @@ it('shows the required floor separately from AI guidance and enables a bid at th
   await waitFor(() => expect(mockSubmit).toHaveBeenCalledWith(expect.objectContaining({ amount: 150000 })));
 });
 
+it.each([null, undefined])('uses the legacy floor only after pricing loads with a %s minimum', async (minimum) => {
+  mockExisting = false;
+  mockMinimum = minimum;
+  mockPricingLoaded = false;
+  const modal = () => <WorkerBidModal visible onClose={jest.fn()} request={{ id: 'request' } as DiscoverableJobItem} />;
+  const { rerender } = render(modal());
+  const input = screen.getByPlaceholderText('Nhập số tiền (VD: 250000)');
+  const button = () => screen.getByRole('button', { name: 'Gửi báo giá' });
+  fireEvent.changeText(input, '1000');
+  expect(screen.getByText('Đang kiểm tra giá của yêu cầu…')).toBeTruthy();
+  expect(button()).toBeDisabled();
+  expect(screen.queryByText(/Giá báo tối thiểu/)).toBeNull();
+
+  mockPricingLoaded = true;
+  rerender(modal());
+  expect(screen.getByText('Giá báo tối thiểu 1.000 đ')).toBeTruthy();
+  fireEvent.changeText(input, '500');
+  expect(button()).toBeDisabled();
+  fireEvent.press(button());
+  expect(mockSubmit).not.toHaveBeenCalled();
+  fireEvent.changeText(input, '1000');
+  fireEvent.press(button());
+  await waitFor(() => expect(mockSubmit).toHaveBeenCalledWith(expect.objectContaining({ amount: 1000 })));
+});
+
 it('refreshes request pricing and displays the API floor if the client has legacy data', async () => {
   mockMinimum = null;
   mockRevise.mockRejectedValueOnce(new ApiError('VALIDATION_ERROR', 'Below minimum', {
@@ -88,7 +115,7 @@ it('refreshes request pricing and displays the API floor if the client has legac
     details: { minimumAllowedPrice: 300000 },
   }));
   render(<WorkerBidModal visible onClose={jest.fn()} request={{ id: 'request' } as DiscoverableJobItem} />);
-  expect(screen.queryByText(/Giá báo tối thiểu/)).toBeNull();
+  expect(screen.getByText('Giá báo tối thiểu 1.000 đ')).toBeTruthy();
   fireEvent.press(screen.getByRole('button', { name: 'Cập nhật báo giá' }));
   expect(await screen.findByText('Giá báo tối thiểu 300.000 đ')).toBeTruthy();
   expect(mockRefetchPricing).toHaveBeenCalledTimes(1);

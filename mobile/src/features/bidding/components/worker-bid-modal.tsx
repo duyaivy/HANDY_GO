@@ -13,7 +13,7 @@ import Svg, { Path } from 'react-native-svg';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { ChatEntry } from '@/features/chat/chat-entry';
-import { belowMinimumMessage, MAX_VND_AMOUNT, minimumPriceError, useRequestPricing } from '@/features/orders/hooks/use-request-pricing';
+import { belowMinimumMessage, LEGACY_MINIMUM_BID, MAX_VND_AMOUNT, minimumPriceError, useRequestPricing } from '@/features/orders/hooks/use-request-pricing';
 import { formatPointsToVND } from '@/features/wallet/utils/formatters';
 import { isBeforeDeadline, useDeadlineClock } from '../hooks/use-deadline-clock';
 import {
@@ -53,7 +53,7 @@ function WorkerBidModalForm({
   const requestId = request?.id || '';
   const pricing = useRequestPricing(requestId, visible);
   const [serverMinimum, setServerMinimum] = React.useState<number | null>(null);
-  const minimum = serverMinimum ?? pricing.data?.minimum ?? null;
+  const minimum = serverMinimum ?? (pricing.data ? (pricing.data.minimum ?? LEGACY_MINIMUM_BID) : null);
 
   const { data: roundStatus, isLoading: isLoadingStatus, isError: isStatusError } = useRoundStatus(
     requestId,

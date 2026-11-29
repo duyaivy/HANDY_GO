@@ -5,6 +5,10 @@ import { ArrowUp, X, Wrench } from "lucide-react";
 import { ServiceCategory } from "../types";
 import { useCreateServiceMutation } from "../hooks/use-services";
 import { useUploadImage } from "@/feature/uploads/hooks/use-upload";
+import { validateServicePriceRange, type ServicePriceErrors } from "../schema/service.schema";
+import { ServicePriceFields } from "./service-price-fields";
+
+const emptyPrices = { basePriceMin: "", basePriceMax: "" };
 
 interface AddServiceModalProps {
   isOpen: boolean;
@@ -23,6 +27,8 @@ export default function AddServiceModal({
   const [previewImage, setPreviewImage] = useState("");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isActive, setIsActive] = useState(true);
+  const [prices, setPrices] = useState(emptyPrices);
+  const [priceErrors, setPriceErrors] = useState<ServicePriceErrors>({});
   const [error, setError] = useState("");
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -73,6 +79,9 @@ export default function AddServiceModal({
     }
 
     setError("");
+    const pricing = validateServicePriceRange(prices, isActive);
+    setPriceErrors(pricing.errors ?? {});
+    if (pricing.errors) return;
 
     try {
       let iconUrl: string | null = null;
@@ -95,6 +104,7 @@ export default function AddServiceModal({
         description: description.trim() || null,
         iconUrl,
         isActive,
+        ...pricing.prices,
       });
 
       // 3. Reset form sau khi thành công
@@ -104,6 +114,7 @@ export default function AddServiceModal({
       setPreviewImage("");
       setSelectedFile(null);
       setIsActive(true);
+      setPrices(emptyPrices);
       setError("");
 
       if (fileInputRef.current) {
@@ -244,6 +255,16 @@ export default function AddServiceModal({
               className="w-full resize-none rounded-xl border border-slate-200 px-4 py-2.5 text-sm outline-none focus:border-orange-500 disabled:opacity-50"
             />
           </div>
+
+          <ServicePriceFields
+            prices={prices}
+            errors={priceErrors}
+            disabled={isSubmitting}
+            onChange={(name, value) => {
+              setPrices((current) => ({ ...current, [name]: value }));
+              setPriceErrors({});
+            }}
+          />
 
           {/* TRẠNG THÁI */}
           <div>

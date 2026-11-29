@@ -51,7 +51,10 @@ describe('Catalog Service Base Prices', () => {
     expect(response.basePriceMax).toBe('400000');
   });
 
-  it('ServicesService.create persists basePriceMin and basePriceMax', async () => {
+  it.each([
+    { isActive: true, basePriceMin: 150000, basePriceMax: 400000 },
+    { isActive: false },
+  ])('ServicesService.create persists valid pricing for $isActive', async (pricing) => {
     const mockPrisma = {
       category: {
         findUnique: vi.fn().mockResolvedValue({ id: 'cat-1', name: 'Điện lạnh' }),
@@ -93,13 +96,15 @@ describe('Catalog Service Base Prices', () => {
     const result = await service.create({
       categoryId: '123e4567-e89b-12d3-a456-426614174000',
       name: 'Sửa máy lạnh',
-      basePriceMin: 150000,
-      basePriceMax: 400000,
+      ...pricing,
     } as any);
 
     expect(result).toBeDefined();
-    expect((result as any).basePriceMin).toBe(150000);
-    expect((result as any).basePriceMax).toBe(400000);
+    expect(result).toMatchObject(pricing);
+    if (!pricing.isActive) {
+      expect(result.basePriceMin).toBeUndefined();
+      expect(result.basePriceMax).toBeUndefined();
+    }
   });
 
   it('rejects CreateServiceDto when min > max', async () => {
@@ -225,5 +230,32 @@ describe('Catalog Service Base Prices', () => {
     expect(delByPattern.mock.calls.flat()).toEqual([
       'catalog:services:*', 'catalog:service:*', 'catalog:categories:*', 'catalog:category:*',
     ]);
+  });
+
+  it('edits an unpriced legacy service and permits activation once the range is saved', async () => {
+    let row = {
+      id: 'legacy-service',
+      description: 'Old description',
+      isActive: false,
+      basePriceMin: null as number | null,
+      basePriceMax: null as number | null,
+      updatedAt: new Date(),
+    };
+    const update = vi.fn(async ({ data }) => (row = { ...row, ...data }));
+    const service = new ServicesService({
+      service: { findUnique: vi.fn(async () => row) },
+      $transaction: (callback: any) => callback({ service: { update }, outboxEvent: { create: vi.fn() } }),
+    } as any, { triggerPublish: vi.fn() } as any, { delByPattern: vi.fn() } as any);
+
+    await expect(service.update(row.id, { description: 'New description' })).resolves.toMatchObject({
+      description: 'New description', isActive: false, basePriceMin: null, basePriceMax: null,
+    });
+    await expect(service.toggleStatus(row.id, true)).rejects.toThrow('basePriceMin must be strictly less than basePriceMax');
+    await expect(service.update(row.id, { basePriceMin: 150000, basePriceMax: 400000 })).resolves.toMatchObject({
+      isActive: false, basePriceMin: 150000, basePriceMax: 400000,
+    });
+    await expect(service.toggleStatus(row.id, true)).resolves.toMatchObject({
+      isActive: true, basePriceMin: 150000, basePriceMax: 400000,
+    });
   });
 });

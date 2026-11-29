@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { ApiResponseDto } from '@app/common';
-import { IsUUID } from 'class-validator';
+import { IsIn, IsOptional, IsUUID } from 'class-validator';
 
 export class BidEligibilityQueryDto {
   @ApiProperty({ description: 'Mã định danh duy nhất (UUID) của yêu cầu dịch vụ' })
@@ -10,6 +10,11 @@ export class BidEligibilityQueryDto {
   @ApiProperty({ description: 'Mã định danh duy nhất (UUID) của tài khoản thợ' })
   @IsUUID('4')
   workerId!: string;
+
+  @ApiPropertyOptional({ enum: ['accept-proposal'] })
+  @IsOptional()
+  @IsIn(['accept-proposal'])
+  purpose?: 'accept-proposal';
 }
 
 export class EligibleBidDetailsDto {

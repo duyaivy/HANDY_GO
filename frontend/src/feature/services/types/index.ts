@@ -6,6 +6,8 @@ export interface ServiceItem {
   description: string | null;
   iconUrl: string | null;
   isActive: boolean;
+  basePriceMin?: string | number | null;
+  basePriceMax?: string | number | null;
   createdAt: string;
   updatedAt: string;
 }

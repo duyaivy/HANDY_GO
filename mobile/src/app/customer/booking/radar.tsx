@@ -67,6 +67,7 @@ type DisplayWorkerCandidate = {
 };
 
 const DEFAULT_AVATAR = 'https://images.unsplash.com/photo-1540569014015-19a7be504e3a?w=160&auto=format&fit=crop&q=80';
+const FRACTIONAL_BID_MESSAGE = 'Vui lòng yêu cầu thợ điều chỉnh báo giá thành số nguyên VNĐ.';
 // Bán kính quét Radar mặc định: 7km.
 // Vòng tròn radar hiển thị đường kính 340px (bán kính r = 160px).
 // Tại vĩ độ 16° (Đà Nẵng/Việt Nam), zoom level 12.0 tương ứng chính xác với bán kính quét ~6.5 - 7km.
@@ -761,8 +762,8 @@ export default function CustomerBookingRadarRoute() {
     return [...bids]
       .filter((b: BidCandidate) => !b.status || b.status === 'active')
       .sort((a, b) => {
-        const isValidA = isValidBidPrice(a.amount);
-        const isValidB = isValidBidPrice(b.amount);
+        const isValidA = isValidBidPrice(a.amount) && Number.isInteger(Number(a.amount));
+        const isValidB = isValidBidPrice(b.amount) && Number.isInteger(Number(b.amount));
 
         // P2-06 & PR62-05-P2: Đặt giá không hợp lệ/thiếu giá ở cuối danh sách thay vì quy về 0
         if (isValidA && !isValidB)
@@ -797,7 +798,7 @@ export default function CustomerBookingRadarRoute() {
           completionRate,
           price: validPrice,
           priceText: isValidPrice ? `${validPrice.toLocaleString('vi-VN')}đ` : 'Không có giá hợp lệ',
-          isPriceValid: isValidPrice && (minimumPrice === null || validPrice >= minimumPrice),
+          isPriceValid: isValidPrice && Number.isInteger(validPrice) && (minimumPrice === null || validPrice >= minimumPrice),
           distance: typeof b.workerProfile?.distanceKm === 'number'
             ? `${b.workerProfile.distanceKm.toFixed(1)}km`
             : 'Gần bạn',
@@ -851,6 +852,10 @@ export default function CustomerBookingRadarRoute() {
 
   // Candidate selection -> Booking Proposal creation (Contract Section 7 & 17)
   const handleSelectWorkerAndSendProposal = async (worker: DisplayWorkerCandidate) => {
+    if (worker.selectionSource === 'bid' && !Number.isInteger(worker.price)) {
+      Alert.alert('Báo giá không hợp lệ', FRACTIONAL_BID_MESSAGE);
+      return;
+    }
     if (minimumPrice !== null && worker.price < minimumPrice) {
       Alert.alert('Giá đề xuất không hợp lệ', belowMinimumMessage(minimumPrice));
       return;
@@ -1473,7 +1478,9 @@ export default function CustomerBookingRadarRoute() {
                                       )}
                                     </View>
                                     <Text className="mt-0.5 text-xs text-neutral-400">
-                                      {worker.isPriceValid === false ? 'Báo giá không hợp lệ' : worker.distance}
+                                      {Number.isInteger(worker.price)
+                                        ? (worker.isPriceValid === false ? 'Báo giá không hợp lệ' : worker.distance)
+                                        : FRACTIONAL_BID_MESSAGE}
                                     </Text>
                                   </View>
                                   <View className="flex-row items-center gap-2">

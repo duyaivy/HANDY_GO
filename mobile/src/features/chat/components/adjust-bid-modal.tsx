@@ -18,7 +18,7 @@ import { CloseIcon } from '@/components/ui/icons/handy-icons';
 import { PriceSuggestions } from '@/features/bidding/components/price-suggestions';
 import { useBidDetail, useReviseBid } from '@/features/bidding/hooks/use-worker-bidding';
 import { workerBiddingKeys } from '@/features/candidates/hooks/candidate-query-keys';
-import { belowMinimumMessage, MAX_VND_AMOUNT, minimumPriceError, useRequestPricing } from '@/features/orders/hooks/use-request-pricing';
+import { belowMinimumMessage, LEGACY_MINIMUM_BID, MAX_VND_AMOUNT, minimumPriceError, useRequestPricing } from '@/features/orders/hooks/use-request-pricing';
 import { formatPointsToVND } from '@/features/wallet/utils/formatters';
 
 export type AdjustBidModalProps = {
@@ -48,7 +48,7 @@ function AdjustBidModalContent({
   const reviseBidMutation = useReviseBid(requestId);
   const pricing = useRequestPricing(requestId);
   const [serverMinimum, setServerMinimum] = React.useState<number | null>(null);
-  const minimum = serverMinimum ?? pricing.data?.minimum ?? null;
+  const minimum = serverMinimum ?? (pricing.data ? (pricing.data.minimum ?? LEGACY_MINIMUM_BID) : null);
 
   const revisionsCount = bid.revisionsCount ?? 0;
   const revisionsLeft = Math.max(0, MAX_REVISIONS - revisionsCount);

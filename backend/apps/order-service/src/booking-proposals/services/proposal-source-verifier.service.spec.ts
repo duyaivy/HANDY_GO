@@ -75,6 +75,32 @@ describe('ProposalSourceVerifierService (BE-10)', () => {
       workerUserId: 'worker-2222',
       sourceBidId: 'bid-3333',
     };
+    const acceptanceParams = { ...validParams, purpose: 'accept-proposal' as const };
+
+    it('uses the authenticated acceptance policy for a source bid that has expired', async () => {
+      mockFetch.mockResolvedValueOnce({
+        status: 200,
+        json: async () => ({ data: { eligible: true, bid: { status: 'expired', amount: 150000 } } }),
+      });
+
+      await expect(service.verifyProposalSource(acceptanceParams)).resolves.toBeUndefined();
+      const [url, init] = mockFetch.mock.calls[0];
+      expect(new URL(url).searchParams.get('purpose')).toBe('accept-proposal');
+      expect(init.headers['x-internal-secret']).toBe('secret-12345');
+    });
+
+    it.each([
+      [150000.50, HttpStatus.SERVICE_UNAVAILABLE, 'SERVICE_UNAVAILABLE'],
+      [500, HttpStatus.BAD_REQUEST, 'BID_PRICE_BELOW_MINIMUM'],
+    ])('rejects an invalid source amount of %s at acceptance on a legacy request', async (amount, status, code) => {
+      mockFetch.mockResolvedValueOnce({
+        status: 200,
+        json: async () => ({ data: { eligible: true, bid: { amount } } }),
+      });
+      await expect(service.verifyProposalSource(acceptanceParams)).rejects.toMatchObject({
+        status, response: { code },
+      });
+    });
 
     it('passes when Bidding Service returns 200 with eligible=true', async () => {
       mockFetch.mockResolvedValueOnce({
@@ -104,7 +130,7 @@ describe('ProposalSourceVerifierService (BE-10)', () => {
         status: 200,
         json: async () => ({ data: { eligible: true, bid: { amount: 149999 } } }),
       });
-      await expect(service.verifyProposalSource({ ...validParams, minimumPrice: 150000 })).rejects.toMatchObject({
+      await expect(service.verifyProposalSource({ ...acceptanceParams, minimumPrice: 150000 })).rejects.toMatchObject({
         status: 400, response: { code: 'BID_PRICE_BELOW_MINIMUM', data: { minimumAllowedPrice: 150000 } },
       });
     });

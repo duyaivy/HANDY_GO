@@ -44,6 +44,21 @@ import type {
   OrderStatusHistoryItemDto,
 } from './dto/order-response.dto.js';
 
+function assertAcceptanceDeadlines(expiresAt: Date, selectionExpiresAt: Date | null, now: Date) {
+  if (expiresAt <= now) {
+    throw new BadRequestException({
+      code: ORDER_ERROR_CODES.DEADLINE_EXPIRED,
+      message: 'This booking proposal has expired',
+    });
+  }
+  if (selectionExpiresAt && selectionExpiresAt <= now) {
+    throw new BadRequestException({
+      code: ORDER_ERROR_CODES.DEADLINE_EXPIRED,
+      message: 'Selection deadline for this service request has expired',
+    });
+  }
+}
+
 @Injectable()
 export class OrdersService {
   private readonly logger = new Logger(OrdersService.name);
@@ -135,15 +150,6 @@ export class OrdersService {
         });
       }
 
-      // 6. Verify Proposal expiration
-      const now = new Date();
-      if (proposal.expiresAt <= now) {
-        throw new BadRequestException({
-          code: ORDER_ERROR_CODES.DEADLINE_EXPIRED,
-          message: 'This booking proposal has expired',
-        });
-      }
-
       // 7. Verify Service Request invariants
       const request = proposal.serviceRequest;
       if (!request) {
@@ -169,16 +175,11 @@ export class OrdersService {
         });
       }
 
-      if (request.selectionExpiresAt && request.selectionExpiresAt <= now) {
-        throw new BadRequestException({
-          code: ORDER_ERROR_CODES.DEADLINE_EXPIRED,
-          message: 'Selection deadline for this service request has expired',
-        });
-      }
+      assertAcceptanceDeadlines(proposal.expiresAt, request.selectionExpiresAt, new Date());
 
       const minimumPrice = request.minimumBidPriceSnapshot == null ? null : Number(request.minimumBidPriceSnapshot);
       assertProposalMinimum(Number(proposal.agreedPrice), minimumPrice);
-      if (minimumPrice !== null && proposal.selectionSource === 'bid') {
+      if (proposal.selectionSource === 'bid') {
         if (!this.proposalSourceVerifier) throw new ServiceUnavailableException('Bidding verification unavailable');
         await this.proposalSourceVerifier.verifyProposalSource({
           selectionSource: proposal.selectionSource,
@@ -186,7 +187,9 @@ export class OrdersService {
           workerUserId,
           sourceBidId: proposal.sourceBidId ?? undefined,
           minimumPrice,
+          purpose: 'accept-proposal',
         });
+        assertAcceptanceDeadlines(proposal.expiresAt, request.selectionExpiresAt, new Date());
       }
 
       // 8. Double Order Protection: Verify no existing order exists for this service request
@@ -245,6 +248,8 @@ export class OrdersService {
       }
 
       // 9. Generate Order Code and Snapshot Immutable Data
+      const now = new Date();
+      assertAcceptanceDeadlines(proposal.expiresAt, request.selectionExpiresAt, now);
       const orderCode = generateOrderCode();
       const createdOrder = await tx.order.create({
         data: {

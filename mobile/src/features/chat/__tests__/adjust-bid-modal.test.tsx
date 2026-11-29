@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import * as React from 'react';
 import { Alert } from 'react-native';
+import { ApiError } from '@/services/api/api-error';
 import { AdjustBidModal } from '../components/adjust-bid-modal';
 
 const mockMutateAsync = jest.fn();
@@ -10,10 +11,12 @@ let mockBidDetailData: any;
 let mockBidDetailLoading = false;
 let mockBidDetailError = false;
 const mockRefetchBidDetail = jest.fn();
+const mockRefetchPricing = jest.fn();
+let mockPricingData: { minimum?: number | null } | undefined;
 
 jest.mock('@/features/orders/hooks/use-request-pricing', () => ({
   ...jest.requireActual('@/features/orders/hooks/use-request-pricing'),
-  useRequestPricing: () => ({ data: { minimum: 150000 } }),
+  useRequestPricing: () => ({ data: mockPricingData, refetch: mockRefetchPricing }),
 }));
 
 jest.mock('@/features/bidding/hooks/use-worker-bidding', () => ({
@@ -62,6 +65,7 @@ describe('AdjustBidModal', () => {
     mockBidDetailData = undefined;
     mockBidDetailLoading = false;
     mockBidDetailError = false;
+    mockPricingData = { minimum: 150000 };
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     });
@@ -134,7 +138,13 @@ describe('AdjustBidModal', () => {
     expect(handleClose).toHaveBeenCalled();
   });
 
-  it('validates minimum price and prevents submission if invalid', () => {
+  it.each([
+    [150000, 149999, '150.000'],
+    [null, 500, '1.000'],
+    [undefined, 500, '1.000'],
+  ])('enforces the correct floor for a loaded minimum of %s', async (minimum, belowFloor, displayFloor) => {
+    mockPricingData = { minimum };
+    mockMutateAsync.mockResolvedValueOnce({ ...mockBid, amount: minimum ?? 1000 });
     render(
       <AdjustBidModal
         visible={true}
@@ -146,15 +156,39 @@ describe('AdjustBidModal', () => {
     );
 
     const priceInput = screen.getByPlaceholderText('Nhập số tiền (VNĐ)');
-    fireEvent.changeText(priceInput, '149999');
+    fireEvent.changeText(priceInput, String(belowFloor));
 
     const submitBtn = screen.getByTestId('submit-adjust-bid-btn');
     fireEvent.press(submitBtn);
 
     expect(mockMutateAsync).not.toHaveBeenCalled();
     expect(submitBtn).toBeDisabled();
-    expect(screen.getByText('Giá báo tối thiểu 150.000 đ')).toBeTruthy();
+    expect(screen.getByText(`Giá báo tối thiểu ${displayFloor} đ`)).toBeTruthy();
     expect(screen.getByText(/Mức báo giá không được thấp hơn/)).toBeTruthy();
+    fireEvent.changeText(priceInput, String(minimum ?? 1000));
+    fireEvent.press(submitBtn);
+    await waitFor(() => expect(mockMutateAsync).toHaveBeenCalledWith(expect.objectContaining({
+      payload: expect.objectContaining({ amount: minimum ?? 1000 }),
+    })));
+  });
+
+  it('waits for pricing before allowing a revision', () => {
+    mockPricingData = undefined;
+    render(<AdjustBidModal visible onClose={jest.fn()} bid={mockBid} requestId="req-456" />, { wrapper });
+    expect(screen.getByTestId('submit-adjust-bid-btn')).toBeDisabled();
+    expect(screen.queryByText(/Giá báo tối thiểu/)).toBeNull();
+  });
+
+  it('uses the server-confirmed floor over the snapshot after a price rejection', async () => {
+    mockMutateAsync.mockRejectedValueOnce(new ApiError('VALIDATION_ERROR', 'Below minimum', {
+      code: 'BID_PRICE_BELOW_MINIMUM',
+      details: { minimumAllowedPrice: 300000 },
+    }));
+    render(<AdjustBidModal visible onClose={jest.fn()} bid={mockBid} requestId="req-456" />, { wrapper });
+    fireEvent.press(screen.getByTestId('submit-adjust-bid-btn'));
+    expect(await screen.findByText('Giá báo tối thiểu 300.000 đ')).toBeTruthy();
+    expect(mockRefetchPricing).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('submit-adjust-bid-btn')).toBeDisabled();
   });
 
   it('fills and submits a suggested price from a short amount', async () => {

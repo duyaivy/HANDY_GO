@@ -4,6 +4,7 @@ import { formatPointsToVND, parseOrderVnd } from '@/features/wallet/utils/format
 import { ApiError } from '@/services/api/api-error';
 
 export const MAX_VND_AMOUNT = 9_999_999_999;
+export const LEGACY_MINIMUM_BID = 1_000;
 
 export function readMinimumPrice(value: string | number | null | undefined) {
   const amount = parseOrderVnd(value);

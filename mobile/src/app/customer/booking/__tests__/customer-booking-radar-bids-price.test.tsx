@@ -3,7 +3,7 @@ import { Alert } from 'react-native';
 import { CandidatesApi } from '@/features/candidates/api/candidates.api';
 import { OrdersApi } from '@/features/orders/api/orders.api';
 import { useBookingDraftStore } from '@/features/orders/stores/use-booking-draft-store';
-import { cleanup, fireEvent, render, screen, waitFor } from '@/lib/test-utils';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@/lib/test-utils';
 import CustomerBookingRadarScreen from '../radar';
 
 const mockPush = jest.fn();
@@ -124,7 +124,40 @@ describe('customerBookingRadarScreen - Invalid Bid Price Handling (PR62-05-P2 / 
     expect(createProposalSpy).not.toHaveBeenCalled();
   });
 
-  it('submits exact agreedPrice for valid positive bid prices', async () => {
+  it.each([150000.50, '150000.50'])('preserves fractional bid %s and blocks both the UI and its submit handler', async (amount) => {
+    jest.spyOn(CandidatesApi, 'getCandidatesData').mockResolvedValue({
+      bidding: {
+        status: 'open_for_bidding',
+        items: [{
+          selectionSource: 'bid', sourceBidId: 'fractional-bid', workerUserId: 'worker-fractional',
+          amount, status: 'active',
+        }],
+      },
+      matching: { status: 'completed', recommendations: [] },
+    } as any);
+    const createProposalSpy = jest.spyOn(OrdersApi, 'createProposal');
+    useBookingDraftStore.setState({ createdRequestId: 'req-real-price-001', serviceName: 'Sửa điện' });
+
+    render(<CustomerBookingRadarScreen />);
+
+    const guidance = 'Vui lòng yêu cầu thợ điều chỉnh báo giá thành số nguyên VNĐ.';
+    expect(await screen.findByText(guidance)).toBeOnTheScreen();
+    expect(screen.getByText('150.000,5đ')).toBeOnTheScreen();
+    const button = screen.getByTestId('radar-select-worker-btn');
+    expect(button).toBeDisabled();
+    fireEvent.press(button);
+
+    const pressable = screen.UNSAFE_getAllByProps({ testID: 'radar-select-worker-btn' })
+      .find(node => typeof node.props.onPress === 'function');
+    expect(pressable).toBeDefined();
+    await act(async () => {
+      await pressable?.props.onPress();
+    });
+    expect(Alert.alert).toHaveBeenCalledWith('Báo giá không hợp lệ', guidance);
+    expect(createProposalSpy).not.toHaveBeenCalled();
+  });
+
+  it('submits exact agreedPrice for valid whole-VND bid prices', async () => {
     const mockBidsResponse = {
       bidding: {
         status: 'open_for_bidding',
