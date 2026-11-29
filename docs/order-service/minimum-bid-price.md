@@ -23,9 +23,11 @@ Worker Mobile reads the authorized request detail, shows the mandatory floor and
 
 Order migration `20261129000000_add_service_request_minimum_bid_price` adds nullable `order_service.service_requests.minimum_bid_price_snapshot DECIMAL(12,2)`. Its `NOT VALID` check constraint enforces whole VND in the supported range for new values without scanning historical rows. Existing application versions can continue reading and writing the table during rollout. There is no Catalog schema migration or automatic data job.
 
-Published requests without a snapshot keep the pre-rollout bid minimum of 1,000 VND and their existing negotiated proposal terms. The Catalog seed can write directly to the database, so Catalog outbox history cannot certify the publication-time price. AI reference prices also cannot establish that price. The legacy report records current values and below-floor counts for manual review. It cannot assign a historical floor. Confirmed and completed transactions retain their stored amounts. For a fresh negotiation under the new policy, close the old request through its existing state transition and publish a new draft.
+Published requests without a snapshot keep the pre-rollout bid minimum of 1,000 VND (`LEGACY_MINIMUM_BID`) and their existing negotiated proposal terms. Valid historical whole-VND agreements (`> 0` and `<= 9,999,999,999` VND) retain their persisted `agreedPrice` on proposal acceptance; for legacy bid-sourced proposals, Bidding verification still checks bid provenance and eligibility while accepting the persisted whole-VND proposal amount. The Catalog seed can write directly to the database, so Catalog outbox history cannot certify the publication-time price, and AI reference prices cannot establish that price either. Historical snapshots are never fabricated from current Catalog prices: the legacy report records current values and below-floor counts for manual review (`historicallyVerified: false`) and rejects `--apply`. Confirmed and completed transactions retain their stored amounts. For a fresh negotiation under the new policy, close the old request through its existing state transition and publish a new draft.
 
-The normal release applies the additive Order migration on VPS2. The release executor rolls out Catalog on VPS3 before Order and Bidding on VPS2. Deploy Order and Bidding in the same release. Bidding rejects a missing or malformed internal snapshot field during version skew. Explicit `null` identifies a legacy request. Catalog network or authorization failures return `503 SERVICE_UNAVAILABLE`. An inactive or missing service, or invalid Catalog range, returns `400 CATALOG_PRICE_UNAVAILABLE`. A publication retry can succeed after an administrator corrects the service.
+The additive Order migration is included in the production migration inventory (`backend/deploy/production/database_plan.py` and `services.json`), and a normal release runs with `run_migrations=true` on VPS2. `backend/deploy/production/orchestrate.py` deploys `ROLES = ('vps4', 'vps3', 'vps2', 'vps1')` serially, rolling out Catalog on VPS3 before Order and Bidding on VPS2. On VPS2 during a migration release, `backend/deploy/production/host.py` stops VPS2 service containers before applying migrations (`order`, `bidding`, `matching`, `tracking`) and starts all updated services together from the same `app_image`, avoiding mixed Order/Bidding version skew; Bidding also rejects a missing or malformed internal snapshot field (`null` explicitly identifies a legacy request). Mobile rolling upgrades treat omitted or `null` snapshots as legacy requests. Catalog network or authorization failures return `503 SERVICE_UNAVAILABLE`, and an inactive/missing service or invalid Catalog range returns `400 CATALOG_PRICE_UNAVAILABLE`.
+
+Because `20261129000000_add_service_request_minimum_bid_price` changes `manifest.migration_hash`, automatic host rollback (`host.py:rollback_migrations_compatible`) and `orchestrate.py --rollback-release` fail closed (`MANUAL_INTERVENTION_REQUIRED` / manual compatibility review) once VPS2 reaches `touched=true`. At the database layer, adding the nullable `minimum_bid_price_snapshot` column with a `NOT VALID` constraint is backward-compatible with the previous application binary. If an operator manually restores the previous release after compatibility review, do not drop the column or run `migrate down` / `down -v`; note that requests already published with a snapshot lose snapshot enforcement while reverted to the previous Order/Bidding code.
 
 ## Web Admin integration
 
@@ -138,6 +140,23 @@ run_pricing backfill:order:minimum-prices --dry-run > "$HOME/minimum-prices-$REL
 tail -n 1 "$HOME/minimum-prices-$RELEASE_ID.jsonl"
 ```
 
+## Production data readiness checklist
+
+- [x] Catalog base-price seed already executed in production; existing prices are not overwritten automatically (`seed-catalog-base-prices.mjs` defaults to dry-run and skips non-null price pairs).
+- [x] Additive Order migration (`20261129000000_add_service_request_minimum_bid_price`) is in the production migration inventory and verified idempotent without touching historical rows.
+- [x] Historical request snapshots are never fabricated from current Catalog prices (`backfill-service-request-minimum-prices.mjs` defaults to `--dry-run` and exits on `--apply`).
+- [ ] Deploy release on `release` branch with `run_migrations=true` (backup/PITR verified; `orchestrate.py` rolls out `vps3` Catalog before `vps2` Order + Bidding in the same release).
+- [ ] Post-rollout on `vps3`: run `seed:catalog:base-prices --dry-run` to confirm zero unexpected missing/invalid Catalog prices.
+- [ ] Post-rollout on `vps2`: run `backfill:order:minimum-prices --dry-run` into operator-only storage and review `manualReview`, `invalidPrices`, and below-current-floor counts.
+
+## Known P3 follow-up: proposal acceptance lock scope
+
+`OrdersService.acceptProposal` (`backend/apps/order-service/src/orders/orders.service.ts`) invokes `ProposalSourceVerifierService.verifyProposalSource` (Bidding HTTP GET with `AbortSignal.timeout(3000)`) inside `prisma.$transaction` (Prisma 7.10.0 default `maxWait: 2000` ms, `timeout: 5000` ms) while holding `FOR UPDATE` locks on `order_service.service_requests` and `order_service.booking_proposals` and pinning a pool connection (`DB_POOL_MAX=1`, `DB_POOL_TIMEOUT_MS=5000` in `backend/deploy/production/env/production.env.example`).
+
+- **Lock safety and rollback**: Lock ordering (`service_requests` -> `booking_proposals`) matches `BookingProposalsService`, Bidding's eligibility endpoint does not call back into Order, Bidding timeouts/5xx fail closed with `503 SERVICE_UNAVAILABLE` and roll back cleanly, Prisma's `5000` ms timeout rolls back if exceeded, and post-verification `assertAcceptanceDeadlines` prevents accepting proposals that expire mid-call.
+- **Concurrency trade-off**: Concurrent acceptance for the same `serviceRequestId` serializes safely and creates at most one Order, but holding the single production connection across up to `3000` ms of HTTP latency can queue concurrent `order-service` queries behind `DB_POOL_TIMEOUT_MS`.
+- **Decision**: Keep the existing in-transaction verification to preserve TOCTOU protection and double-order guarantees; track a future follow-up to introduce a short-lived bid reservation/eligibility lease in Bidding Service (plus `DB_POOL_MAX_ORDER` / timeout budget review) before moving verification outside the DB lock.
+
 ## Change map
 
 <details>
@@ -232,6 +251,7 @@ tail -n 1 "$HOME/minimum-prices-$RELEASE_ID.jsonl"
 <details>
 <summary>Operations and documentation</summary>
 
+- [.github/workflows/pr-ci.yml](../../.github/workflows/pr-ci.yml)
 - [backend/deploy/production/tests/test_database_incident.py](../../backend/deploy/production/tests/test_database_incident.py)
 - [backend/package.json](../../backend/package.json)
 - [backend/scripts/backfill-service-request-minimum-prices.mjs](../../backend/scripts/backfill-service-request-minimum-prices.mjs)
@@ -242,6 +262,17 @@ tail -n 1 "$HOME/minimum-prices-$RELEASE_ID.jsonl"
 
 </details>
 
+## Verification results (PR #111)
+
+- **CI workflow**: `.github/workflows/pr-ci.yml` reuses `wallet-migration-db` via an isolated `pricing_test` database, runs Catalog/Order/Bidding migrations, sets `PRICING_TEST_REQUIRED=1` and `PRICING_TEST_DATABASE_URL`, runs `scripts/tests/minimum-prices.test.mjs` and `apps/order-service/test/minimum-price-postgres.spec.ts` explicitly, and verifies non-skipped execution via Vitest JSON output (`rhysd/actionlint:1.7.7` passed).
+- **Backend static and build**: `pnpm run lint` (0 errors, 10 pre-existing warnings in unrelated `message-service`/`user-trust-service` files), `pnpm run typecheck` (passed), `pnpm run build` (passed).
+- **PostgreSQL pricing integration (disposable `postgres:16-alpine`)**: `minimum-prices.test.mjs` (`1/1` passed, `0` skipped) and `minimum-price-postgres.spec.ts` (`1/1` passed, `0` skipped; also fails closed when `PRICING_TEST_REQUIRED=1` and `PRICING_TEST_DATABASE_URL` is empty).
+- **Backend service suites**: Catalog (`6` files, `53` tests passed), Bidding (`22` files, `218` passed, `12` skipped in live RabbitMQ/DB specs), Order (`44` files passed `532` tests, `3` DB-gated files/`4` tests skipped when run standalone without DB URLs), Payment (`23` files, `183` passed), and full `pnpm run test` with `pricing_test` + `user_trust_service` (`264` passed / `15` skipped files, `2440` passed / `155` skipped tests).
+- **Migrations & production automation**: `wallet-migrations.mjs`, `database-incident.mjs` (all 11 services twice + schema diff + pool exhaustion), `prisma:migrate:user-trust`, `prisma:migrate:{catalog,order,bidding}`, `database_plan.py`, `check-production-config.py`, `validate-production-compose.py`, `env-preflight.test.mjs`, and `deploy/production/tests` (`270` tests: `268` passed, `2` skipped nginx image checks).
+- **HG64 Order-to-Tracking integration**: `tsc --noEmit -p apps/tracking-service/test/tsconfig.hg64.json`, `docker-compose.hg64-test.yml` up + `order-to-tracking.compose.spec.ts` (`1/1` file, `3/3` tests passed).
+- **Mobile**: `pnpm run lint` (0 errors), `pnpm run type-check` (0 errors), targeted pricing suites (`7/7` files, `72/72` tests passed), and full Jest suite (`145/145` suites, `1238/1238` tests passed).
+- **Scope**: Zero files modified under `frontend/`.
+
 ## Suggested commit and pull request
 
 Commit `feat(pricing): enforce frozen Catalog minimum across bids and orders`
@@ -250,4 +281,4 @@ PR title `Enforce the Catalog minimum at publication, bidding and Order creation
 
 - Snapshot the authenticated Catalog minimum on publication and enforce it for bids, revisions, proposals and Order creation.
 - Add Admin contract documentation, Mobile validation, and an additive migration with a read-only legacy review.
-- Verify minimum boundaries, preserved payment amounts, and the migration and data scripts on disposable PostgreSQL. Stage a normal release with migrations enabled and review the VPS2 legacy report after rollout.
+- Verify minimum boundaries, preserved payment amounts, and the migration and data scripts on disposable PostgreSQL (`PRICING_TEST_REQUIRED=1` in PR CI). Stage a normal release with `run_migrations=true` (`vps3` Catalog before `vps2` Order + Bidding) and review the VPS2 legacy report after rollout.

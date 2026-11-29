@@ -134,10 +134,47 @@ jobs:
           DIRECT_URL_USER_TRUST: postgresql://wallet_test:local_test_only@127.0.0.1:55439/wallet_migration_test?schema=user_trust_service
         run: pnpm run prisma:migrate:user-trust
 
+      - name: Prepare disposable pricing PostgreSQL database
+        env:
+          PRICING_ADMIN_URL: postgresql://wallet_test:local_test_only@127.0.0.1:55439/wallet_migration_test
+          DATABASE_URL_CATALOG: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_test?schema=catalog_service
+          DIRECT_URL_CATALOG: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_test?schema=catalog_service
+          DATABASE_URL_ORDER: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_test?schema=order_service
+          DIRECT_URL_ORDER: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_test?schema=order_service
+          DATABASE_URL_BIDDING: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_test?schema=bidding_service
+          DIRECT_URL_BIDDING: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_test?schema=bidding_service
+        run: |
+          node --input-type=module -e '
+            import pg from "pg";
+            const client = new pg.Client({ connectionString: process.env.PRICING_ADMIN_URL });
+            await client.connect();
+            try { await client.query("CREATE DATABASE pricing_test"); } finally { await client.end(); }
+          '
+          pnpm run prisma:migrate:catalog
+          pnpm run prisma:migrate:order
+          pnpm run prisma:migrate:bidding
+
       - name: Run tests
         env:
           DATABASE_URL_USER_TRUST: postgresql://wallet_test:local_test_only@127.0.0.1:55439/wallet_migration_test?schema=user_trust_service
+          PRICING_TEST_REQUIRED: '1'
+          PRICING_TEST_DATABASE_URL: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_test
         run: pnpm run test
+
+      - name: Run required pricing PostgreSQL integration tests
+        env:
+          PRICING_TEST_REQUIRED: '1'
+          PRICING_TEST_DATABASE_URL: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_test
+        run: |
+          node --test scripts/tests/minimum-prices.test.mjs
+          pnpm exec vitest run apps/order-service/test/minimum-price-postgres.spec.ts --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/pricing-vitest.json"
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const report = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/pricing-vitest.json", "utf8"));
+            if (!report.success || report.numPassedTests < 1 || report.numFailedTests !== 0 || report.numPendingTests !== 0 || report.numTodoTests !== 0) {
+              throw new Error("Unexpected Vitest pricing summary: " + JSON.stringify({ passed: report.numPassedTests, failed: report.numFailedTests, pending: report.numPendingTests, todo: report.numTodoTests }));
+            }
+          '
 
       - name: Payment Wallet Order integration with real HTTP and RabbitMQ
         env:

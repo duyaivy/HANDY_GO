@@ -11,12 +11,22 @@ import type { PrismaService } from '../src/prisma/prisma.service.js';
 import { ServiceRequestsService } from '../src/service-requests/service-requests.service.js';
 import type { CatalogPricingClient } from '../src/service-requests/services/catalog-pricing.client.js';
 
-const connectionString = process.env.PRICING_TEST_DATABASE_URL;
+const connectionString = process.env.PRICING_TEST_DATABASE_URL?.trim();
+const required = process.env.PRICING_TEST_REQUIRED === '1';
 
-it.skipIf(!connectionString)(
+if (required && !connectionString) {
+  throw new Error(
+    'PRICING_TEST_DATABASE_URL is required when PRICING_TEST_REQUIRED=1',
+  );
+}
+
+const runPricingTest = required ? it : it.skipIf(!connectionString);
+
+runPricingTest(
   'serializes concurrent publication and acceptance around the persisted floor',
   async () => {
     const url = new URL(connectionString!);
+    expect(['postgres:', 'postgresql:']).toContain(url.protocol);
     expect(url.hostname).toBe('127.0.0.1');
     expect(url.pathname).toMatch(/_test$/);
     const prisma = new PrismaClient({
@@ -79,6 +89,18 @@ it.skipIf(!connectionString)(
           },
         }),
       ).toBe(1);
+
+      vi.mocked(catalog.getMinimumPrice).mockResolvedValue(220000);
+      await expect(requests.publish(requestId, customer)).rejects.toMatchObject({
+        status: 400,
+      });
+      expect(
+        (
+          await prisma.serviceRequest.findUniqueOrThrow({
+            where: { id: requestId },
+          })
+        ).minimumBidPriceSnapshot?.toString(),
+      ).toBe('150000');
 
       const terms = {
         serviceRequestId: requestId,

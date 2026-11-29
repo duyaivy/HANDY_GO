@@ -5,11 +5,18 @@ import pg from 'pg';
 import { seedCatalogBasePrices } from '../seed-catalog-base-prices.mjs';
 import { reportRequestMinimumPrices } from '../backfill-service-request-minimum-prices.mjs';
 
-const connectionString = process.env.PRICING_TEST_DATABASE_URL;
+const connectionString = process.env.PRICING_TEST_DATABASE_URL?.trim();
+const required = process.env.PRICING_TEST_REQUIRED === '1';
+
+if (required && !connectionString) {
+  throw new Error(
+    'PRICING_TEST_DATABASE_URL is required when PRICING_TEST_REQUIRED=1',
+  );
+}
 
 test(
   'seed and legacy review preserve configured prices and transaction history',
-  { skip: !connectionString },
+  { skip: !required && !connectionString },
   async () => {
     const url = new URL(connectionString);
     assert.equal(url.hostname, '127.0.0.1');
