@@ -1,0 +1,1767 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { type INestApplication, ValidationPipe } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { ConfigService } from '@app/config';
+import { Prisma as OrderPrisma } from '@prisma/order-client';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { CommissionRuleService } from '../src/commission-rules/commission-rule.service.js';
+import { AdminAuditService } from '../src/common/audit/admin-audit.service.js';
+import { OrderEligibilityClient } from '../src/common/clients/order-eligibility.client.js';
+import { WalletClient } from '../src/common/clients/wallet.client.js';
+import { PaymentPrismaService } from '../src/common/database/payment-prisma.service.js';
+import { PaymentInboxService } from '../src/common/inbound/payment-inbox.service.js';
+import { PaymentOutboxService } from '../src/common/outbox/payment-outbox.service.js';
+import { DisputeRefundService } from '../src/order-events/dispute-refund.service.js';
+import { OrderEventsService } from '../src/order-events/order-events.service.js';
+import { PaymentOrdersService } from '../src/payment-orders/payment-orders.service.js';
+import { SettlementDisbursementService } from '../src/payment-orders/settlement-disbursement.service.js';
+import { PaymentInternalController } from '../src/payment-query/payment-internal.controller.js';
+import { PaymentQueryService } from '../src/payment-query/payment-query.service.js';
+import { RefundsService } from '../src/refunds/refunds.service.js';
+import { ConsumedEventRepository } from '../../order-service/src/common/inbox/consumed-event.repository.js';
+import { OrderOutboxRepository } from '../../order-service/src/common/outbox/order-outbox.repository.js';
+import { PaymentEventsConsumer } from '../../order-service/src/consumers/payment-events.consumer.js';
+import { InternalSecretGuard } from '../../order-service/src/internal/guards/internal-secret.guard.js';
+import { InternalOrderController } from '../../order-service/src/internal/internal-order.controller.js';
+import { InternalOrderService } from '../../order-service/src/internal/internal-order.service.js';
+import { OrdersService } from '../../order-service/src/orders/orders.service.js';
+import { PaymentRefundClient } from '../../order-service/src/orders/payment-refund.client.js';
+import { PrismaService as OrderPrismaService } from '../../order-service/src/prisma/prisma.service.js';
+import { BigIntSerializerInterceptor } from '../../wallet-service/src/common/interceptors/bigint-serializer.interceptor.js';
+import { PaymentDebitController } from '../../wallet-service/src/payment-debit/payment-debit.controller.js';
+import { PaymentDebitService } from '../../wallet-service/src/payment-debit/payment-debit.service.js';
+import { RefundAdjustmentController } from '../../wallet-service/src/refund-adjustment/refund-adjustment.controller.js';
+import { RefundAdjustmentService } from '../../wallet-service/src/refund-adjustment/refund-adjustment.service.js';
+import { WalletLedgerService } from '../../wallet-service/src/wallet-ledger/wallet-ledger.service.js';
+import { WalletPrismaService } from '../../wallet-service/src/wallet-ledger/wallet-prisma.service.js';
+import { WalletProvisioningService } from '../../wallet-service/src/wallet-provisioning/wallet-provisioning.service.js';
+
+const SECRET = 'hg99-cross-service-e2e-internal-secret-32chars';
+const HOLD_MS = 120;
+
+function matchesScalar(actual: unknown, cond: unknown): boolean {
+  if (cond === undefined) return true;
+  if (cond === null || typeof cond !== 'object' || cond instanceof Date) {
+    if (actual instanceof Date && cond instanceof Date) return actual.getTime() === cond.getTime();
+    return actual === cond;
+  }
+  const c = cond as Record<string, unknown>;
+  if ('in' in c && Array.isArray(c.in)) return c.in.includes(actual);
+  if ('not' in c) return !matchesScalar(actual, c.not);
+  if ('startsWith' in c && typeof c.startsWith === 'string') {
+    return typeof actual === 'string' && actual.startsWith(c.startsWith);
+  }
+  if ('lte' in c && c.lte instanceof Date) {
+    return actual instanceof Date && actual.getTime() <= c.lte.getTime();
+  }
+  if ('lt' in c && c.lt instanceof Date) {
+    return actual instanceof Date && actual.getTime() < c.lt.getTime();
+  }
+  return actual === cond;
+}
+
+function createInMemoryWalletStore() {
+  const wallets = new Map<string, Record<string, any>>();
+  const transfers = new Map<string, Record<string, any>>();
+  const transactions: Array<Record<string, any>> = [];
+  const outboxEvents: Array<Record<string, any>> = [];
+  const auditLogs: Array<Record<string, any>> = [];
+  let lockChain = Promise.resolve();
+
+  const tx: Record<string, any> = {
+    $queryRaw: async () => [{ ok: '1' }],
+    wallet: {
+      findUnique: async ({ where }: any) => {
+        if (where.id) return wallets.get(where.id) ?? null;
+        for (const w of wallets.values()) {
+          if (where.userId && w.userId === where.userId) return w;
+          if (where.systemKey && w.systemKey === where.systemKey) return w;
+        }
+        return null;
+      },
+      create: async ({ data }: any) => {
+        const row = {
+          id: data.id ?? randomUUID(),
+          userId: data.userId ?? null,
+          systemKey: data.systemKey ?? null,
+          balance: data.balance ?? 0n,
+          reservedBalance: data.reservedBalance ?? 0n,
+          status: data.status ?? 'active',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+        wallets.set(row.id, row);
+        return row;
+      },
+      upsert: async ({ where, create, update }: any) => {
+        const found = await tx.wallet.findUnique({ where });
+        if (found) {
+          Object.assign(found, update, { updatedAt: new Date() });
+          return found;
+        }
+        return tx.wallet.create({ data: create });
+      },
+      update: async ({ where, data }: any) => {
+        const found = await tx.wallet.findUnique({ where });
+        if (!found) throw new Error('Wallet missing');
+        if (data.balance && typeof data.balance === 'object') {
+          if ('increment' in data.balance) found.balance += data.balance.increment;
+          if ('decrement' in data.balance) found.balance -= data.balance.decrement;
+        } else if (data.balance !== undefined) {
+          found.balance = data.balance;
+        }
+        if (found.balance < 0n) throw new Error('Negative balance forbidden');
+        found.updatedAt = new Date();
+        return found;
+      },
+    },
+    walletTransfer: {
+      findUnique: async ({ where }: any) => {
+        if (where.id) return transfers.get(where.id) ?? null;
+        for (const t of transfers.values()) {
+          if (where.operationId && t.operationId === where.operationId) return t;
+          if (where.idempotencyKey && t.idempotencyKey === where.idempotencyKey) return t;
+        }
+        return null;
+      },
+      findFirst: async ({ where }: any) => {
+        const list = await tx.walletTransfer.findMany({ where });
+        return list[0] ?? null;
+      },
+      findMany: async ({ where = {} }: any) =>
+        [...transfers.values()].filter(
+          (t) =>
+            matchesScalar(t.kind, where.kind) &&
+            matchesScalar(t.status, where.status) &&
+            matchesScalar(t.operationId, where.operationId),
+        ),
+      create: async ({ data }: any) => {
+        const row = {
+          id: data.id ?? randomUUID(),
+          operationId: data.operationId,
+          idempotencyKey: data.idempotencyKey,
+          kind: data.kind,
+          totalAmount: data.totalAmount,
+          status: data.status ?? 'completed',
+          metadata: data.metadata ?? null,
+          createdAt: new Date(),
+        };
+        transfers.set(row.id, row);
+        return row;
+      },
+      update: async ({ where, data }: any) => {
+        const found = await tx.walletTransfer.findUnique({ where });
+        if (!found) throw new Error('Transfer missing');
+        return Object.assign(found, data);
+      },
+      aggregate: async ({ where = {} }: any) => {
+        const list = await tx.walletTransfer.findMany({ where });
+        return {
+          _sum: {
+            totalAmount: list.length
+              ? list.reduce((s: bigint, r: any) => s + r.totalAmount, 0n)
+              : null,
+          },
+        };
+      },
+    },
+    walletTransaction: {
+      create: async ({ data }: any) => {
+        const row = {
+          id: randomUUID(),
+          status: 'completed',
+          createdAt: new Date(),
+          ...data,
+        };
+        transactions.push(row);
+        return row;
+      },
+      findMany: async ({ where = {} }: any) =>
+        transactions.filter(
+          (e) =>
+            matchesScalar(e.walletId, where.walletId) &&
+            matchesScalar(e.transferId, where.transferId) &&
+            matchesScalar(e.direction, where.direction) &&
+            matchesScalar(e.type, where.type) &&
+            matchesScalar(e.referenceId, where.referenceId) &&
+            matchesScalar(e.status, where.status),
+        ),
+      aggregate: async ({ where = {} }: any) => {
+        const list = await tx.walletTransaction.findMany({ where });
+        return {
+          _sum: {
+            amount: list.length ? list.reduce((s: bigint, e: any) => s + e.amount, 0n) : null,
+          },
+        };
+      },
+      groupBy: async ({ where = {} }: any) => {
+        const list = await tx.walletTransaction.findMany({ where });
+        const byWallet = new Map<string, bigint>();
+        for (const e of list) {
+          byWallet.set(e.walletId, (byWallet.get(e.walletId) ?? 0n) + e.amount);
+        }
+        return [...byWallet.entries()].map(([walletId, amount]) => ({
+          walletId,
+          _sum: { amount },
+        }));
+      },
+    },
+    outboxEvent: {
+      create: async ({ data }: any) => {
+        const row = { id: randomUUID(), createdAt: new Date(), ...data };
+        outboxEvents.push(row);
+        return row;
+      },
+    },
+    walletAuditLog: {
+      create: async ({ data }: any) => {
+        const row = { id: randomUUID(), createdAt: new Date(), ...data };
+        auditLogs.push(row);
+        return row;
+      },
+    },
+  };
+
+  tx.$transaction = async (cb: (client: any) => Promise<any>) => {
+    const prev = lockChain;
+    let release!: () => void;
+    lockChain = new Promise<void>((r) => {
+      release = r;
+    });
+    await prev;
+    try {
+      return await cb(tx);
+    } finally {
+      release();
+    }
+  };
+
+  return { prisma: tx, wallets, transfers, transactions };
+}
+
+function createInMemoryPaymentStore(ruleId: string) {
+  const rules = new Map<string, Record<string, any>>([
+    [
+      ruleId,
+      {
+        id: ruleId,
+        ratePercent: new OrderPrisma.Decimal('10.00'),
+        effectiveFrom: new Date('2020-01-01T00:00:00.000Z'),
+        effectiveTo: null,
+        isActive: true,
+      },
+    ],
+  ]);
+  const payments = new Map<string, Record<string, any>>();
+  const settlements = new Map<string, Record<string, any>>();
+  const attempts = new Map<string, Record<string, any>>();
+  const extraCharges = new Map<string, Record<string, any>>();
+  const refunds = new Map<string, Record<string, any>>();
+  const consumed = new Map<string, Record<string, any>>();
+  const outbox: Array<Record<string, any>> = [];
+  const audits: Array<Record<string, any>> = [];
+  let lockChain = Promise.resolve();
+
+  const selectPayment = (p: Record<string, any>) => ({
+    ...p,
+    settlement: [...settlements.values()].find((s) => s.paymentId === p.id) ?? null,
+    extraCharges: [...extraCharges.values()]
+      .filter((c) => c.paymentId === p.id)
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()),
+    refunds: [...refunds.values()].filter(
+      (r) => r.paymentId === p.id && r.status === 'completed',
+    ),
+  });
+
+  const client: Record<string, any> = {
+    $queryRaw: async () => [{ ok: 1 }],
+    commissionRule: {
+      findFirst: async () => rules.get(ruleId) ?? null,
+    },
+    payment: {
+      create: async ({ data }: any) => {
+        const row = {
+          id: data.id ?? randomUUID(),
+          baseAmount: data.baseAmount ?? null,
+          currency: 'VND',
+          method: data.method ?? null,
+          status: data.status ?? 'pending',
+          orderCompletedAt: data.orderCompletedAt ?? null,
+          paidAt: data.paidAt ?? null,
+          failureReason: data.failureReason ?? null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          ...data,
+          commissionRatePercent: new OrderPrisma.Decimal(
+            String(data.commissionRatePercent ?? '10.00'),
+          ),
+        };
+        payments.set(row.id, row);
+        return row;
+      },
+      findUnique: async ({ where }: any) => {
+        if (where.id) return payments.get(where.id) ?? null;
+        for (const p of payments.values()) {
+          if (where.orderId && p.orderId === where.orderId) return p;
+        }
+        return null;
+      },
+      findUniqueOrThrow: async ({ where }: any) => {
+        const found = await client.payment.findUnique({ where });
+        if (!found) throw new Error('Payment missing');
+        return found;
+      },
+      findFirst: async ({ where }: any) => {
+        for (const p of payments.values()) {
+          if (where.id && p.id !== where.id) continue;
+          if (where.orderId && p.orderId !== where.orderId) continue;
+          if (
+            where.OR &&
+            !where.OR.some(
+              (cond: any) =>
+                (cond.customerUserId && cond.customerUserId === p.customerUserId) ||
+                (cond.workerUserId && cond.workerUserId === p.workerUserId),
+            )
+          ) {
+            continue;
+          }
+          return selectPayment(p);
+        }
+        return null;
+      },
+      update: async ({ where, data }: any) => {
+        const found = await client.payment.findUnique({ where });
+        if (!found) throw new Error('Payment missing');
+        Object.assign(found, data, { updatedAt: new Date() });
+        if (found.platformFee + found.workerEarning !== found.amount) {
+          throw new Error('payments_allocation_check violated');
+        }
+        return found;
+      },
+      updateMany: async ({ where, data }: any) => {
+        let count = 0;
+        for (const p of payments.values()) {
+          if (matchesScalar(p.id, where.id) && matchesScalar(p.status, where.status)) {
+            Object.assign(p, data, { updatedAt: new Date() });
+            count += 1;
+          }
+        }
+        return { count };
+      },
+    },
+    paymentExtraCharge: {
+      findUnique: async ({ where }: any) => {
+        if (where.id) return extraCharges.get(where.id) ?? null;
+        for (const c of extraCharges.values()) {
+          if (where.extraCostId && c.extraCostId === where.extraCostId) return c;
+        }
+        return null;
+      },
+      upsert: async ({ where, create, update }: any) => {
+        const existing = await client.paymentExtraCharge.findUnique({ where });
+        if (existing) return Object.assign(existing, update, { updatedAt: new Date() });
+        const row = {
+          id: randomUUID(),
+          status: 'pending',
+          paidAt: null,
+          failureReason: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          ...create,
+        };
+        if (row.amount <= 0n) throw new Error('payment_extra_charges_amount_check violated');
+        extraCharges.set(row.id, row);
+        return row;
+      },
+      update: async ({ where, data }: any) => {
+        const found = await client.paymentExtraCharge.findUnique({ where });
+        if (!found) throw new Error('Extra charge missing');
+        return Object.assign(found, data, { updatedAt: new Date() });
+      },
+    },
+    paymentAttempt: {
+      aggregate: async ({ where }: any) => {
+        const list = [...attempts.values()].filter((a) => a.paymentId === where.paymentId);
+        return {
+          _max: {
+            attemptNo: list.length ? Math.max(...list.map((a) => a.attemptNo)) : null,
+          },
+        };
+      },
+      create: async ({ data }: any) => {
+        const row = {
+          id: randomUUID(),
+          extraChargeId: null,
+          attemptedAt: new Date(),
+          completedAt: null,
+          nextRetryAt: new Date(),
+          failureReason: null,
+          ...data,
+        };
+        attempts.set(row.id, row);
+        return row;
+      },
+      findFirst: async ({ where }: any) => {
+        const list = [...attempts.values()]
+          .filter(
+            (a) =>
+              matchesScalar(a.paymentId, where.paymentId) &&
+              (where.extraChargeId === undefined || a.extraChargeId === where.extraChargeId) &&
+              matchesScalar(a.method, where.method) &&
+              matchesScalar(a.status, where.status),
+          )
+          .sort((a, b) => b.attemptNo - a.attemptNo);
+        return list[0] ?? null;
+      },
+      findUnique: async ({ where }: any) => attempts.get(where.id) ?? null,
+      findMany: async ({ where = {} }: any) =>
+        [...attempts.values()].filter(
+          (a) =>
+            matchesScalar(a.method, where.method) &&
+            matchesScalar(a.status, where.status) &&
+            matchesScalar(a.nextRetryAt, where.nextRetryAt) &&
+            matchesScalar(a.attemptedAt, where.attemptedAt),
+        ),
+      update: async ({ where, data }: any) => {
+        const found = attempts.get(where.id);
+        if (!found) throw new Error('Attempt missing');
+        return Object.assign(found, data);
+      },
+      updateMany: async ({ where, data }: any) => {
+        let count = 0;
+        for (const a of attempts.values()) {
+          if (
+            matchesScalar(a.id, where.id) &&
+            matchesScalar(a.status, where.status) &&
+            matchesScalar(a.nextRetryAt, where.nextRetryAt)
+          ) {
+            Object.assign(a, data);
+            count += 1;
+          }
+        }
+        return { count };
+      },
+    },
+    paymentSettlement: {
+      create: async ({ data }: any) => {
+        if (data.grossAmount <= 0n || data.platformFee + data.workerEarning !== data.grossAmount) {
+          throw new Error('payment_settlements_allocation_check violated');
+        }
+        const row = {
+          id: randomUUID(),
+          status: 'pending',
+          walletTransferId: null,
+          releaseAt: null,
+          disputeFrozenAt: null,
+          nextRetryAt: new Date(0),
+          settledAt: null,
+          failureReason: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          ...data,
+        };
+        settlements.set(row.id, row);
+        return row;
+      },
+      findUnique: async ({ where }: any) => {
+        if (where.id) return settlements.get(where.id) ?? null;
+        for (const s of settlements.values()) {
+          if (where.paymentId && s.paymentId === where.paymentId) return s;
+        }
+        return null;
+      },
+      upsert: async ({ where, create, update }: any) => {
+        const existing = await client.paymentSettlement.findUnique({ where });
+        if (existing) {
+          Object.assign(existing, update, { updatedAt: new Date() });
+          if (
+            existing.grossAmount <= 0n ||
+            existing.platformFee + existing.workerEarning !== existing.grossAmount
+          ) {
+            throw new Error('payment_settlements_allocation_check violated');
+          }
+          return existing;
+        }
+        return client.paymentSettlement.create({ data: create });
+      },
+      update: async ({ where, data }: any) => {
+        const found = await client.paymentSettlement.findUnique({ where });
+        if (!found) throw new Error('Settlement missing');
+        Object.assign(found, data, { updatedAt: new Date() });
+        if (
+          found.grossAmount <= 0n ||
+          found.platformFee + found.workerEarning !== found.grossAmount
+        ) {
+          throw new Error('payment_settlements_allocation_check violated');
+        }
+        return found;
+      },
+      updateMany: async ({ where, data }: any) => {
+        let count = 0;
+        for (const s of settlements.values()) {
+          if (
+            (where.id === undefined || matchesScalar(s.id, where.id)) &&
+            (where.paymentId === undefined || matchesScalar(s.paymentId, where.paymentId)) &&
+            (where.status === undefined || matchesScalar(s.status, where.status)) &&
+            (where.disputeFrozenAt === undefined ||
+              matchesScalar(s.disputeFrozenAt, where.disputeFrozenAt)) &&
+            (where.nextRetryAt === undefined || matchesScalar(s.nextRetryAt, where.nextRetryAt))
+          ) {
+            Object.assign(s, data, { updatedAt: new Date() });
+            count += 1;
+          }
+        }
+        return { count };
+      },
+      findMany: async ({ where = {} }: any) =>
+        [...settlements.values()]
+          .filter((s) => {
+            const p = payments.get(s.paymentId);
+            if (!p) return false;
+            if (!matchesScalar(s.status, where.status)) return false;
+            if (where.releaseAt !== undefined) {
+              if (s.releaseAt === null || !matchesScalar(s.releaseAt, where.releaseAt)) {
+                return false;
+              }
+            }
+            if (where.disputeFrozenAt !== undefined && s.disputeFrozenAt !== where.disputeFrozenAt) {
+              return false;
+            }
+            if (!matchesScalar(s.nextRetryAt, where.nextRetryAt)) return false;
+            if (where.payment) {
+              if (!matchesScalar(p.method, where.payment.method)) return false;
+              if (!matchesScalar(p.status, where.payment.status)) return false;
+            }
+            return true;
+          })
+          .map((s) => ({ ...s, payment: payments.get(s.paymentId)! })),
+    },
+    refund: {
+      create: async ({ data }: any) => {
+        const row = {
+          id: randomUUID(),
+          disputeResolutionId: null,
+          walletTransferId: null,
+          refundedAt: null,
+          failureReason: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          ...data,
+        };
+        refunds.set(row.id, row);
+        return row;
+      },
+      findUnique: async ({ where, include }: any) => {
+        let found: Record<string, any> | null = null;
+        if (where.id) found = refunds.get(where.id) ?? null;
+        else {
+          for (const r of refunds.values()) {
+            if (where.idempotencyKey && r.idempotencyKey === where.idempotencyKey) {
+              found = r;
+              break;
+            }
+            if (
+              where.disputeResolutionId &&
+              r.disputeResolutionId === where.disputeResolutionId
+            ) {
+              found = r;
+              break;
+            }
+          }
+        }
+        if (!found) return null;
+        return include?.payment
+          ? { ...found, payment: payments.get(found.paymentId) ?? null }
+          : found;
+      },
+      findUniqueOrThrow: async ({ where, include }: any) => {
+        const found = await client.refund.findUnique({ where, include });
+        if (!found) throw new Error('Refund missing');
+        return found;
+      },
+      update: async ({ where, data }: any) => {
+        const found = await client.refund.findUnique({ where });
+        if (!found) throw new Error('Refund missing');
+        return Object.assign(found, data, { updatedAt: new Date() });
+      },
+      updateMany: async ({ where, data }: any) => {
+        let count = 0;
+        for (const r of refunds.values()) {
+          if (matchesScalar(r.id, where.id) && matchesScalar(r.status, where.status)) {
+            Object.assign(r, data, { updatedAt: new Date() });
+            count += 1;
+          }
+        }
+        return { count };
+      },
+      count: async ({ where }: any) =>
+        [...refunds.values()].filter(
+          (r) =>
+            matchesScalar(r.paymentId, where.paymentId) &&
+            matchesScalar(r.status, where.status),
+        ).length,
+      aggregate: async ({ where }: any) => {
+        const list = [...refunds.values()].filter(
+          (r) =>
+            matchesScalar(r.paymentId, where.paymentId) &&
+            matchesScalar(r.status, where.status),
+        );
+        return {
+          _sum: {
+            amountVnd: list.length ? list.reduce((s, r) => s + r.amountVnd, 0n) : null,
+          },
+        };
+      },
+    },
+    consumedEvent: {
+      findUnique: async ({ where }: any) => consumed.get(where.eventId) ?? null,
+      create: async ({ data }: any) => {
+        consumed.set(data.eventId, data);
+        return data;
+      },
+      createMany: async ({ data }: any) => {
+        let count = 0;
+        for (const item of data) {
+          if (!consumed.has(item.eventId)) {
+            consumed.set(item.eventId, item);
+            count += 1;
+          }
+        }
+        return { count };
+      },
+    },
+    failedInboundEvent: {
+      findUnique: async () => null,
+      upsert: async ({ create }: any) => create,
+      findMany: async () => [],
+      deleteMany: async () => ({ count: 0 }),
+    },
+    outboxEvent: {
+      create: async ({ data }: any) => {
+        const row = { id: randomUUID(), status: 'pending', createdAt: new Date(), ...data };
+        outbox.push(row);
+        return row;
+      },
+    },
+    adminAuditLog: {
+      create: async ({ data }: any) => {
+        const row = { id: randomUUID(), createdAt: new Date(), ...data };
+        audits.push(row);
+        return row;
+      },
+    },
+  };
+
+  client.$transaction = async (arg: any) => {
+    if (Array.isArray(arg)) return Promise.all(arg);
+    const prev = lockChain;
+    let release!: () => void;
+    lockChain = new Promise<void>((r) => {
+      release = r;
+    });
+    await prev;
+    try {
+      return await arg(client);
+    } finally {
+      release();
+    }
+  };
+
+  return { client, payments, settlements, extraCharges, refunds, outbox };
+}
+
+function createInMemoryOrderStore() {
+  const requests = new Map<string, Record<string, any>>();
+  const proposals = new Map<string, Record<string, any>>();
+  const orders = new Map<string, Record<string, any>>();
+  const evidences = new Map<string, Record<string, any>>();
+  const extraCosts = new Map<string, Record<string, any>>();
+  const history: Array<Record<string, any>> = [];
+  const resolutions = new Map<string, Record<string, any>>();
+  const consumed = new Set<string>();
+  const outbox: Array<Record<string, any>> = [];
+
+  const hydrateOrder = (o: Record<string, any>, include: any = {}) => ({
+    ...o,
+    ...(include.evidences
+      ? { evidences: [...evidences.values()].filter((e) => e.orderId === o.id) }
+      : {}),
+    ...(include.statusHistory
+      ? { statusHistory: history.filter((h) => h.orderId === o.id) }
+      : {}),
+    ...(include.extraCosts
+      ? {
+          extraCosts: [...extraCosts.values()]
+            .filter((c) => c.orderId === o.id)
+            .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()),
+        }
+      : {}),
+    ...(include.serviceRequest
+      ? { serviceRequest: requests.get(o.serviceRequestId) ?? null }
+      : {}),
+    ...(include.bookingProposal
+      ? { bookingProposal: proposals.get(o.bookingProposalId) ?? null }
+      : {}),
+  });
+
+  const prisma: Record<string, any> = {
+    $queryRaw: async () => [{ id: 'ok' }],
+    serviceRequest: {
+      create: async ({ data }: any) => {
+        const row = {
+          id: data.id ?? randomUUID(),
+          status: 'open_for_bidding',
+          addressText: '123 Nguyễn Văn Linh, Đà Nẵng',
+          latitude: new OrderPrisma.Decimal('16.06'),
+          longitude: new OrderPrisma.Decimal('108.21'),
+          version: 0,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          ...data,
+        };
+        requests.set(row.id, row);
+        return row;
+      },
+      findUnique: async ({ where }: any) => requests.get(where.id) ?? null,
+      update: async ({ where, data }: any) => {
+        const found = requests.get(where.id)!;
+        const { version, ...rest } = data;
+        Object.assign(found, rest);
+        if (version?.increment) found.version += version.increment;
+        return found;
+      },
+      updateMany: async ({ where, data }: any) => {
+        let count = 0;
+        for (const r of requests.values()) {
+          if (matchesScalar(r.id, where.id) && matchesScalar(r.status, where.status)) {
+            const { version, ...rest } = data;
+            Object.assign(r, rest);
+            if (version?.increment) r.version += version.increment;
+            count += 1;
+          }
+        }
+        return { count };
+      },
+    },
+    bookingProposal: {
+      create: async ({ data }: any) => {
+        const row = {
+          id: data.id ?? randomUUID(),
+          status: 'proposed',
+          revisionNumber: 1,
+          version: 0,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          ...data,
+          agreedPrice: new OrderPrisma.Decimal(String(data.agreedPrice)),
+        };
+        proposals.set(row.id, row);
+        return row;
+      },
+      findUnique: async ({ where, include }: any) => {
+        const found = proposals.get(where.id) ?? null;
+        if (!found) return null;
+        return include?.serviceRequest
+          ? { ...found, serviceRequest: requests.get(found.serviceRequestId) ?? null }
+          : found;
+      },
+      update: async ({ where, data }: any) => {
+        const found = proposals.get(where.id)!;
+        const { version, ...rest } = data;
+        Object.assign(found, rest);
+        if (version?.increment) found.version += version.increment;
+        return found;
+      },
+      updateMany: async ({ where, data }: any) => {
+        let count = 0;
+        for (const p of proposals.values()) {
+          if (
+            matchesScalar(p.id, where.id) &&
+            matchesScalar(p.serviceRequestId, where.serviceRequestId) &&
+            matchesScalar(p.status, where.status)
+          ) {
+            const { version, ...rest } = data;
+            Object.assign(p, rest);
+            if (version?.increment) p.version += version.increment;
+            count += 1;
+          }
+        }
+        return { count };
+      },
+    },
+    order: {
+      create: async ({ data }: any) => {
+        const row = {
+          id: data.id ?? randomUUID(),
+          status: data.status ?? 'created',
+          paymentState: data.paymentState ?? 'unpaid',
+          extraCostsTotal: new OrderPrisma.Decimal(String(data.extraCostsTotal ?? 0)),
+          currency: 'VND',
+          startedAt: null,
+          finishedAt: null,
+          completedAt: data.completedAt ?? null,
+          firstCompletedAt: data.firstCompletedAt ?? null,
+          cancelledAt: null,
+          cancellationReason: null,
+          cancelledByUserId: null,
+          disputedAt: null,
+          disputeReason: null,
+          disputePreviousStatus: null,
+          reworkCount: 0,
+          version: 0,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          ...data,
+          agreedPrice: new OrderPrisma.Decimal(String(data.agreedPrice)),
+        };
+        orders.set(row.id, row);
+        return row;
+      },
+      findUnique: async ({ where, include }: any) => {
+        if (where.id) {
+          const found = orders.get(where.id);
+          return found ? hydrateOrder(found, include) : null;
+        }
+        for (const o of orders.values()) {
+          if (where.serviceRequestId && o.serviceRequestId === where.serviceRequestId) {
+            return hydrateOrder(o, include);
+          }
+          if (where.bookingProposalId && o.bookingProposalId === where.bookingProposalId) {
+            return hydrateOrder(o, include);
+          }
+        }
+        return null;
+      },
+      findUniqueOrThrow: async ({ where, include }: any) => {
+        const found = await prisma.order.findUnique({ where, include });
+        if (!found) throw new Error('Order missing');
+        return found;
+      },
+      update: async ({ where, data, include }: any) => {
+        const found = orders.get(where.id)!;
+        const { version, reworkCount, extraCostsTotal, ...rest } = data;
+        Object.assign(found, rest, { updatedAt: new Date() });
+        if (extraCostsTotal !== undefined) {
+          found.extraCostsTotal = new OrderPrisma.Decimal(String(extraCostsTotal));
+        }
+        if (version?.increment) found.version += version.increment;
+        if (reworkCount?.increment) found.reworkCount += reworkCount.increment;
+        return hydrateOrder(found, include);
+      },
+      updateMany: async ({ where, data }: any) => {
+        let count = 0;
+        for (const o of orders.values()) {
+          if (
+            matchesScalar(o.id, where.id) &&
+            (where.status === undefined || matchesScalar(o.status, where.status)) &&
+            (where.version === undefined || o.version === where.version)
+          ) {
+            const { version, reworkCount, ...rest } = data;
+            Object.assign(o, rest, { updatedAt: new Date() });
+            if (version?.increment) o.version += version.increment;
+            if (reworkCount?.increment) o.reworkCount += reworkCount.increment;
+            count += 1;
+          }
+        }
+        return { count };
+      },
+    },
+    orderEvidence: {
+      count: async ({ where }: any) =>
+        [...evidences.values()].filter(
+          (e) =>
+            matchesScalar(e.orderId, where.orderId) &&
+            matchesScalar(e.evidenceType, where.evidenceType),
+        ).length,
+      findFirst: async ({ where }: any) => {
+        for (const e of evidences.values()) {
+          if (
+            (where.id === undefined || e.id === where.id) &&
+            (where.orderId === undefined || e.orderId === where.orderId) &&
+            (where.evidenceType === undefined || e.evidenceType === where.evidenceType) &&
+            (where.mediaUrl === undefined || e.mediaUrl === where.mediaUrl) &&
+            (where.clientEvidenceId === undefined || e.clientEvidenceId === where.clientEvidenceId)
+          ) {
+            return e;
+          }
+        }
+        return null;
+      },
+      create: async ({ data }: any) => {
+        const row = { id: randomUUID(), createdAt: new Date(), ...data };
+        evidences.set(row.id, row);
+        return row;
+      },
+    },
+    orderExtraCost: {
+      create: async ({ data }: any) => {
+        const row = {
+          id: randomUUID(),
+          status: 'pending_approval',
+          paymentState: 'unpaid',
+          approvedAt: null,
+          rejectedAt: null,
+          rejectionNote: null,
+          paidAt: null,
+          cancelledAt: null,
+          version: 0,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          ...data,
+          amount: new OrderPrisma.Decimal(String(data.amount)),
+        };
+        extraCosts.set(row.id, row);
+        return row;
+      },
+      findFirst: async ({ where }: any) => {
+        for (const c of extraCosts.values()) {
+          if (
+            matchesScalar(c.id, where.id) &&
+            matchesScalar(c.orderId, where.orderId)
+          ) {
+            return c;
+          }
+        }
+        return null;
+      },
+      findUniqueOrThrow: async ({ where }: any) => {
+        const found = extraCosts.get(where.id);
+        if (!found) throw new Error('Extra cost missing');
+        return found;
+      },
+      findMany: async ({ where }: any) =>
+        [...extraCosts.values()]
+          .filter((c) => matchesScalar(c.orderId, where.orderId))
+          .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()),
+      update: async ({ where, data }: any) => {
+        const found = extraCosts.get(where.id)!;
+        const { version, ...rest } = data;
+        Object.assign(found, rest, { updatedAt: new Date() });
+        if (version?.increment) found.version += version.increment;
+        return found;
+      },
+      updateMany: async ({ where, data }: any) => {
+        let count = 0;
+        for (const c of extraCosts.values()) {
+          if (
+            matchesScalar(c.id, where.id) &&
+            matchesScalar(c.orderId, where.orderId) &&
+            matchesScalar(c.status, where.status)
+          ) {
+            const { version, ...rest } = data;
+            Object.assign(c, rest, { updatedAt: new Date() });
+            if (version?.increment) c.version += version.increment;
+            count += 1;
+          }
+        }
+        return { count };
+      },
+      count: async ({ where }: any) =>
+        [...extraCosts.values()].filter((c) => {
+          if (!matchesScalar(c.orderId, where.orderId)) return false;
+          if (where.OR) {
+            return where.OR.some(
+              (branch: any) =>
+                matchesScalar(c.status, branch.status) &&
+                matchesScalar(c.paymentState, branch.paymentState),
+            );
+          }
+          return (
+            matchesScalar(c.status, where.status) &&
+            matchesScalar(c.paymentState, where.paymentState)
+          );
+        }).length,
+      aggregate: async ({ where }: any) => {
+        const list = [...extraCosts.values()].filter(
+          (c) =>
+            matchesScalar(c.orderId, where.orderId) &&
+            matchesScalar(c.paymentState, where.paymentState),
+        );
+        return {
+          _sum: {
+            amount: list.length
+              ? list.reduce(
+                  (sum, c) => sum.plus(c.amount),
+                  new OrderPrisma.Decimal(0),
+                )
+              : null,
+          },
+        };
+      },
+    },
+    orderStatusHistory: {
+      create: async ({ data }: any) => {
+        const row = { id: randomUUID(), createdAt: new Date(), ...data };
+        history.push(row);
+        return row;
+      },
+    },
+    orderDisputeResolution: {
+      count: async ({ where }: any) =>
+        [...resolutions.values()].filter(
+          (r) =>
+            matchesScalar(r.orderId, where.orderId) &&
+            matchesScalar(r.state, where.state),
+        ).length,
+      findFirst: async ({ where }: any) => {
+        for (const r of resolutions.values()) {
+          if (
+            (where.idempotencyKey && r.idempotencyKey === where.idempotencyKey) ||
+            (where.orderId &&
+              r.orderId === where.orderId &&
+              matchesScalar(r.state, where.state))
+          ) {
+            return r;
+          }
+        }
+        return null;
+      },
+      findUnique: async ({ where }: any) => {
+        if (where.id) return resolutions.get(where.id) ?? null;
+        if (where.idempotencyKey) {
+          for (const r of resolutions.values()) {
+            if (r.idempotencyKey === where.idempotencyKey) return r;
+          }
+        }
+        return null;
+      },
+      create: async ({ data }: any) => {
+        const row = {
+          id: data.id ?? randomUUID(),
+          refundId: null,
+          completedAt: null,
+          failureReason: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          ...data,
+        };
+        resolutions.set(row.id, row);
+        return row;
+      },
+      update: async ({ where, data }: any) => {
+        const found = resolutions.get(where.id)!;
+        return Object.assign(found, data, { updatedAt: new Date() });
+      },
+      updateMany: async ({ where, data }: any) => {
+        let count = 0;
+        for (const r of resolutions.values()) {
+          if (matchesScalar(r.id, where.id) && matchesScalar(r.state, where.state)) {
+            Object.assign(r, data, { updatedAt: new Date() });
+            count += 1;
+          }
+        }
+        return { count };
+      },
+    },
+    consumedEvent: {
+      findUnique: async ({ where }: any) =>
+        consumed.has(where.eventId) ? { eventId: where.eventId } : null,
+      create: async ({ data }: any) => {
+        if (consumed.has(data.eventId)) {
+          const err: any = new Error('Unique');
+          err.code = 'P2002';
+          throw err;
+        }
+        consumed.add(data.eventId);
+        return data;
+      },
+    },
+    outboxEvent: {
+      create: async ({ data }: any) => {
+        const row = { id: randomUUID(), status: 'pending', createdAt: new Date(), ...data };
+        outbox.push(row);
+        return row;
+      },
+    },
+  };
+
+  prisma.$transaction = async (cb: (tx: any) => Promise<any>) => cb(prisma);
+  return { prisma, orders, extraCosts, resolutions, outbox };
+}
+
+describe('HG-99 Cross-Service E2E Scenarios (Real NestJS HTTP + Stateful Ledger + Event Bus)', () => {
+  const savedHoldMs = process.env.SETTLEMENT_HOLD_MS;
+  const savedInternalSecret = process.env.INTERNAL_SERVICE_SECRET;
+  const apps: INestApplication[] = [];
+  const adminId = randomUUID();
+  const ruleId = randomUUID();
+
+  let walletStore: ReturnType<typeof createInMemoryWalletStore>;
+  let paymentStore: ReturnType<typeof createInMemoryPaymentStore>;
+  let orderStore: ReturnType<typeof createInMemoryOrderStore>;
+
+  let ordersService: OrdersService;
+  let paymentOrders: PaymentOrdersService;
+  let paymentQuery: PaymentQueryService;
+  let settlementDisbursement: SettlementDisbursementService;
+  let refundsService: RefundsService;
+  let paymentInbox: PaymentInboxService;
+  let orderEventsService: OrderEventsService;
+  let orderPaymentConsumer: PaymentEventsConsumer;
+  let walletLedger: WalletLedgerService;
+
+  async function drainEvents() {
+    let progressed = true;
+    while (progressed) {
+      progressed = false;
+      for (const evt of orderStore.outbox.filter((e) => e.status === 'pending')) {
+        evt.status = 'published';
+        progressed = true;
+        const envelope = { eventId: evt.id, eventType: evt.eventType, data: evt.payload, payload: evt.payload };
+        if (
+          [
+            'order.created',
+            'order.completed',
+            'order.cancelled',
+            'order.warranty.completed',
+            'order.disputed',
+            'order.dispute.resolved',
+            'order.extra_cost.approved',
+            'order.extra_cost.cancelled',
+            'order.dispute.decision.recorded',
+          ].includes(evt.eventType)
+        ) {
+          await paymentInbox.handle(evt.eventType, envelope);
+          if (evt.eventType === 'order.cancelled') {
+            await orderEventsService.executeCancelRefundAfterInbox(envelope);
+          }
+          if (evt.eventType === 'order.dispute.decision.recorded') {
+            const resId = (evt.payload as any).resolutionId;
+            const ref = await paymentStore.client.refund.findUnique({
+              where: { disputeResolutionId: resId },
+            });
+            if (ref && ['needs_review', 'processing'].includes(ref.status)) {
+              await refundsService.execute(ref.id);
+            }
+          }
+        }
+      }
+
+      for (const evt of paymentStore.outbox.filter((e) => e.status === 'pending')) {
+        evt.status = 'published';
+        progressed = true;
+        const envelope = { eventId: evt.id, eventType: evt.eventType, payload: evt.payload, data: evt.payload };
+        if (evt.eventType === 'payment.succeeded') {
+          await orderPaymentConsumer.handlePaymentSucceeded(envelope as never);
+        } else if (evt.eventType === 'payment.failed') {
+          await orderPaymentConsumer.handlePaymentFailed(envelope as never);
+        } else if (evt.eventType === 'payment.refunded') {
+          await orderPaymentConsumer.handlePaymentRefunded(envelope as never);
+        } else if (evt.eventType === 'payment.extra_cost.succeeded') {
+          await orderPaymentConsumer.handlePaymentExtraCostSucceeded(envelope as never);
+        } else if (evt.eventType === 'payment.extra_cost.failed') {
+          await orderPaymentConsumer.handlePaymentExtraCostFailed(envelope as never);
+        } else if (evt.eventType === 'payment.dispute.refund.completed') {
+          await orderPaymentConsumer.handleDisputeRefundCompleted(envelope as never);
+        } else if (evt.eventType === 'payment.dispute.refund.needs_review') {
+          await orderPaymentConsumer.handleDisputeRefundNeedsReview(envelope as never);
+        }
+      }
+    }
+  }
+
+  async function walletBalance(opts: { userId?: string; systemKey?: string }): Promise<bigint> {
+    const found = await walletStore.prisma.wallet.findUnique({ where: opts });
+    return found?.balance ?? 0n;
+  }
+
+  async function createOrderThroughProposal(
+    customerUserId: string,
+    workerUserId: string,
+    agreedPrice: number,
+  ) {
+    const serviceId = randomUUID();
+    const req = await orderStore.prisma.serviceRequest.create({
+      data: {
+        requestCode: `REQ-${randomUUID().slice(0, 8)}`,
+        customerUserId,
+        serviceId,
+        status: 'open_for_bidding',
+      },
+    });
+    const prop = await orderStore.prisma.bookingProposal.create({
+      data: {
+        serviceRequestId: req.id,
+        customerUserId,
+        workerUserId,
+        selectionSource: 'bid',
+        agreedPrice,
+        agreedScope: 'Vệ sinh và sửa điều hòa âm trần',
+        status: 'proposed',
+        expiresAt: new Date(Date.now() + 3_600_000),
+      },
+    });
+    const order = await ordersService.acceptProposal(prop.id, workerUserId);
+    await drainEvents();
+    return order;
+  }
+
+  beforeAll(async () => {
+    process.env.SETTLEMENT_HOLD_MS = String(HOLD_MS);
+    process.env.INTERNAL_SERVICE_SECRET = SECRET;
+
+    walletStore = createInMemoryWalletStore();
+    paymentStore = createInMemoryPaymentStore(ruleId);
+    orderStore = createInMemoryOrderStore();
+
+    walletLedger = new WalletLedgerService(walletStore.prisma as unknown as WalletPrismaService);
+    const walletProvisioning = new WalletProvisioningService(
+      walletStore.prisma as unknown as WalletPrismaService,
+    );
+    await walletProvisioning.onModuleInit();
+
+    const urls: Record<string, string> = {};
+    const sharedConfig = {
+      internalServiceSecret: SECRET,
+      apiPrefix: 'api/v1',
+      upstreamTimeoutMs: 3000,
+      getUrl: (key: string) => urls[key] ?? '',
+      get: (key: string) =>
+        key === 'INTERNAL_SERVICE_SECRET' ? SECRET : undefined,
+    };
+
+    const walletMod = await Test.createTestingModule({
+      controllers: [PaymentDebitController, RefundAdjustmentController],
+      providers: [
+        { provide: ConfigService, useValue: sharedConfig },
+        { provide: PaymentDebitService, useValue: new PaymentDebitService(walletLedger) },
+        { provide: RefundAdjustmentService, useValue: new RefundAdjustmentService(walletLedger) },
+      ],
+    }).compile();
+    const walletApp = walletMod.createNestApplication();
+    walletApp.setGlobalPrefix('api/v1');
+    walletApp.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
+    walletApp.useGlobalInterceptors(new BigIntSerializerInterceptor());
+    await walletApp.listen(0, '127.0.0.1');
+    apps.push(walletApp);
+    urls.WALLET_SERVICE_URL = await walletApp.getUrl();
+
+    const orderMod = await Test.createTestingModule({
+      controllers: [InternalOrderController],
+      providers: [
+        { provide: ConfigService, useValue: sharedConfig },
+        { provide: OrderPrismaService, useValue: orderStore.prisma },
+        InternalSecretGuard,
+        InternalOrderService,
+      ],
+    }).compile();
+    const orderApp = orderMod.createNestApplication();
+    orderApp.setGlobalPrefix('api/v1');
+    await orderApp.listen(0, '127.0.0.1');
+    apps.push(orderApp);
+    urls.ORDER_SERVICE_URL = await orderApp.getUrl();
+
+    const paymentDb = { client: paymentStore.client } as unknown as PaymentPrismaService;
+    paymentQuery = new PaymentQueryService(paymentDb);
+    const paymentMod = await Test.createTestingModule({
+      controllers: [PaymentInternalController],
+      providers: [
+        { provide: ConfigService, useValue: sharedConfig },
+        { provide: PaymentQueryService, useValue: paymentQuery },
+      ],
+    }).compile();
+    const paymentApp = paymentMod.createNestApplication();
+    paymentApp.setGlobalPrefix('api/v1');
+    await paymentApp.listen(0, '127.0.0.1');
+    apps.push(paymentApp);
+    urls.PAYMENT_SERVICE_URL = await paymentApp.getUrl();
+
+    const orderOutbox = new OrderOutboxRepository(
+      orderStore.prisma as unknown as OrderPrismaService,
+    );
+    const refundPreflightClient = new PaymentRefundClient(sharedConfig as never);
+    ordersService = new OrdersService(
+      orderStore.prisma as unknown as OrderPrismaService,
+      orderOutbox,
+      refundPreflightClient,
+    );
+    orderPaymentConsumer = new PaymentEventsConsumer(
+      orderStore.prisma as unknown as OrderPrismaService,
+      new ConsumedEventRepository(orderStore.prisma as unknown as OrderPrismaService),
+      orderOutbox,
+    );
+
+    const walletClient = new WalletClient(sharedConfig as never);
+    const orderEligibilityClient = new OrderEligibilityClient(sharedConfig as never);
+    const paymentOutbox = new PaymentOutboxService(paymentDb);
+    const adminAudit = new AdminAuditService(paymentDb);
+    refundsService = new RefundsService(paymentDb, adminAudit, walletClient, paymentOutbox);
+    paymentInbox = new PaymentInboxService(paymentDb, {
+      ack: () => undefined,
+      nack: () => undefined,
+    } as never);
+    orderEventsService = new OrderEventsService(
+      paymentInbox,
+      new CommissionRuleService(),
+      paymentOutbox,
+      paymentDb,
+      refundsService,
+    );
+    orderEventsService.onModuleInit();
+    new DisputeRefundService(
+      paymentInbox,
+      paymentDb,
+      paymentOutbox,
+      adminAudit,
+      refundsService,
+    ).onModuleInit();
+
+    paymentOrders = new PaymentOrdersService(
+      paymentDb,
+      orderEligibilityClient,
+      walletClient,
+      paymentOutbox,
+      paymentQuery,
+    );
+    settlementDisbursement = new SettlementDisbursementService(
+      paymentDb,
+      orderEligibilityClient,
+      walletClient,
+      paymentOutbox,
+    );
+  });
+
+  afterAll(async () => {
+    for (const app of apps.reverse()) await app.close();
+    if (savedHoldMs === undefined) delete process.env.SETTLEMENT_HOLD_MS;
+    else process.env.SETTLEMENT_HOLD_MS = savedHoldMs;
+    if (savedInternalSecret === undefined) delete process.env.INTERNAL_SERVICE_SECRET;
+    else process.env.INTERNAL_SERVICE_SECRET = savedInternalSecret;
+  });
+
+  it('Scenario 1: Happy Path — blocks start before payment, holds Point payment in ORDER_ESCROW, withholds payout before SETTLEMENT_HOLD_MS, and auto-disburses after SETTLEMENT_HOLD_MS', async () => {
+    const customerId = randomUUID();
+    const workerId = randomUUID();
+    await walletStore.prisma.wallet.create({ data: { userId: customerId, balance: 500000n } });
+    await walletStore.prisma.wallet.create({ data: { userId: workerId, balance: 0n } });
+    const escrowBefore = await walletBalance({ systemKey: 'ORDER_ESCROW' });
+    const feeBefore = await walletBalance({ systemKey: 'PLATFORM_FEES' });
+
+    const order = await createOrderThroughProposal(customerId, workerId, 300000);
+    expect(order).toMatchObject({ status: 'created', paymentState: 'unpaid' });
+
+    await ordersService.confirmReadiness(order.id, workerId);
+    // Worker tries start before payment -> 409 INVALID_STATE_TRANSITION
+    await expect(ordersService.start(order.id, workerId)).rejects.toMatchObject({
+      status: 409,
+      response: expect.objectContaining({ code: 'INVALID_STATE_TRANSITION' }),
+    });
+
+    // Cash method is rejected with 409
+    await expect(
+      paymentOrders.open(customerId, { orderId: order.id, method: 'cash' }),
+    ).rejects.toMatchObject({ status: 409 });
+
+    // Customer pays upfront with Points -> held in ORDER_ESCROW, worker still 0
+    const opened = await paymentOrders.open(customerId, { orderId: order.id, method: 'point' });
+    await paymentOrders.payWithPoints(customerId, opened.id);
+    await drainEvents();
+
+    expect(await walletBalance({ userId: customerId })).toBe(200000n);
+    expect(await walletBalance({ systemKey: 'ORDER_ESCROW' })).toBe(escrowBefore + 300000n);
+    expect(await walletBalance({ userId: workerId })).toBe(0n);
+
+    const paidView = await paymentQuery.findByOrder(order.id, customerId);
+    expect(paidView).toMatchObject({
+      status: 'succeeded',
+      escrowStatus: 'held',
+      settlement: expect.objectContaining({ status: 'pending', releaseAt: null, settledAt: null }),
+    });
+
+    // Worker executes and completes order
+    await ordersService.start(order.id, workerId);
+    await ordersService.addEvidence(order.id, workerId, {
+      mediaType: 'image',
+      mediaUrl: 'https://cdn.example.com/work-1.jpg',
+    });
+    await ordersService.finish(order.id, workerId);
+    await ordersService.confirmCompletion(order.id, customerId);
+    await drainEvents();
+
+    // Immediately after completion (< SETTLEMENT_HOLD_MS): still held, 0 settled
+    expect(await settlementDisbursement.processDueSettlements()).toBe(0);
+    expect(await walletBalance({ userId: workerId })).toBe(0n);
+
+    // Wait past SETTLEMENT_HOLD_MS -> auto-disburses 270k workerEarning + 30k platformFee
+    await new Promise((r) => setTimeout(r, HOLD_MS + 40));
+    expect(await settlementDisbursement.processDueSettlements()).toBe(1);
+    await drainEvents();
+
+    expect(await walletBalance({ userId: workerId })).toBe(270000n);
+    expect(await walletBalance({ systemKey: 'PLATFORM_FEES' })).toBe(feeBefore + 30000n);
+    expect(await walletBalance({ systemKey: 'ORDER_ESCROW' })).toBe(escrowBefore);
+
+    const settledView = await paymentQuery.findByOrder(order.id, workerId);
+    expect(settledView).toMatchObject({
+      escrowStatus: 'released',
+      settlement: expect.objectContaining({
+        status: 'settled',
+        grossAmount: '300000',
+        workerEarning: '270000',
+        platformFee: '30000',
+      }),
+    });
+  });
+
+  it('Scenario 2: Insufficient customer wallet balance marks payment/order failed and blocks worker start', async () => {
+    const customerId = randomUUID();
+    const workerId = randomUUID();
+    await walletStore.prisma.wallet.create({ data: { userId: customerId, balance: 50000n } });
+    await walletStore.prisma.wallet.create({ data: { userId: workerId, balance: 0n } });
+
+    const order = await createOrderThroughProposal(customerId, workerId, 200000);
+    await ordersService.confirmReadiness(order.id, workerId);
+
+    const opened = await paymentOrders.open(customerId, { orderId: order.id, method: 'point' });
+    const afterFail = await paymentOrders.payWithPoints(customerId, opened.id);
+    await drainEvents();
+
+    expect(afterFail.status).toBe('failed');
+    const syncedOrder = await ordersService.findById(order.id, customerId);
+    expect(syncedOrder.paymentState).toBe('failed');
+
+    await expect(ordersService.start(order.id, workerId)).rejects.toMatchObject({
+      status: 409,
+      response: expect.objectContaining({ code: 'INVALID_STATE_TRANSITION' }),
+    });
+  });
+
+  it('Scenario 3: Upfront extra costs — blocks finish/completion while unpaid, accumulates into ORDER_ESCROW & recalculates settlement on final total, and allows cancel escape on shortfall', async () => {
+    const customerId = randomUUID();
+    const workerId = randomUUID();
+    await walletStore.prisma.wallet.create({ data: { userId: customerId, balance: 450000n } });
+    await walletStore.prisma.wallet.create({ data: { userId: workerId, balance: 0n } });
+    const escrowBefore = await walletBalance({ systemKey: 'ORDER_ESCROW' });
+
+    // Base 300k paid -> customer remaining 150k
+    const order = await createOrderThroughProposal(customerId, workerId, 300000);
+    const opened = await paymentOrders.open(customerId, { orderId: order.id, method: 'point' });
+    await paymentOrders.payWithPoints(customerId, opened.id);
+    await drainEvents();
+
+    await ordersService.confirmReadiness(order.id, workerId);
+    await ordersService.start(order.id, workerId);
+    await ordersService.addEvidence(order.id, workerId, {
+      mediaType: 'image',
+      mediaUrl: 'https://cdn.example.com/work-extra.jpg',
+    });
+
+    // Extra cost #1: 100k -> approved -> finish is blocked until paid!
+    const extra1 = await ordersService.createExtraCost(order.id, workerId, {
+      itemName: 'Thay ống đồng 2m',
+      amount: 100000,
+      reason: 'Ống cũ bị rò gas cần thay mới',
+    });
+    await ordersService.approveExtraCost(order.id, extra1.id, customerId);
+    await drainEvents();
+
+    await expect(ordersService.finish(order.id, workerId)).rejects.toMatchObject({
+      status: 409,
+      response: expect.objectContaining({ code: 'INVALID_STATE_TRANSITION' }),
+    });
+
+    // Customer pays Extra cost #1 (100k) -> customer remaining 50k, total escrow for order = 400k
+    await paymentOrders.payExtraCostWithPoints(customerId, opened.id, extra1.id);
+    await drainEvents();
+
+    // Extra cost #2: 120k -> approved -> customer only has 50k -> fails INSUFFICIENT_FUNDS -> cancelled to avoid deadlock!
+    const extra2 = await ordersService.createExtraCost(order.id, workerId, {
+      itemName: 'Vệ sinh dàn nóng phụ',
+      amount: 120000,
+      reason: 'Phát sinh dàn phụ trên mái',
+    });
+    await ordersService.approveExtraCost(order.id, extra2.id, customerId);
+    await drainEvents();
+
+    await paymentOrders.payExtraCostWithPoints(customerId, opened.id, extra2.id);
+    await drainEvents();
+    const afterFailedExtra = await ordersService.findById(order.id, customerId);
+    expect(afterFailedExtra.hasUnpaidApprovedExtraCosts).toBe(true);
+    await expect(ordersService.finish(order.id, workerId)).rejects.toMatchObject({ status: 409 });
+
+    // Cancel extra2 -> deadlock cleared!
+    await ordersService.cancelExtraCost(order.id, extra2.id, customerId);
+    await drainEvents();
+
+    await ordersService.finish(order.id, workerId);
+    const completed = await ordersService.confirmCompletion(order.id, customerId);
+    await drainEvents();
+
+    expect(completed).toMatchObject({
+      status: 'completed',
+      agreedPrice: '300000',
+      extraCostsTotal: '100000',
+      finalTotalAmount: '400000',
+    });
+
+    await new Promise((r) => setTimeout(r, HOLD_MS + 40));
+    expect(await settlementDisbursement.processDueSettlements()).toBe(1);
+    await drainEvents();
+
+    // Final total 400k -> workerEarning 360k, platformFee 40k
+    expect(await walletBalance({ userId: workerId })).toBe(360000n);
+    expect(await walletBalance({ systemKey: 'ORDER_ESCROW' })).toBe(escrowBefore);
+  });
+
+  it('Scenario 4: Cancelling a paid order in created/confirmed auto-refunds 100% from ORDER_ESCROW to customer wallet', async () => {
+    const customerId = randomUUID();
+    const workerId = randomUUID();
+    await walletStore.prisma.wallet.create({ data: { userId: customerId, balance: 250000n } });
+    await walletStore.prisma.wallet.create({ data: { userId: workerId, balance: 0n } });
+    const escrowBefore = await walletBalance({ systemKey: 'ORDER_ESCROW' });
+
+    const order = await createOrderThroughProposal(customerId, workerId, 250000);
+    const opened = await paymentOrders.open(customerId, { orderId: order.id, method: 'point' });
+    await paymentOrders.payWithPoints(customerId, opened.id);
+    await drainEvents();
+
+    expect(await walletBalance({ userId: customerId })).toBe(0n);
+    expect(await walletBalance({ systemKey: 'ORDER_ESCROW' })).toBe(escrowBefore + 250000n);
+
+    await ordersService.cancel(order.id, customerId, { reason: 'Đổi lịch đột xuất' });
+    await drainEvents();
+
+    expect(await walletBalance({ userId: customerId })).toBe(250000n);
+    expect(await walletBalance({ systemKey: 'ORDER_ESCROW' })).toBe(escrowBefore);
+    expect((await ordersService.findById(order.id, customerId)).paymentState).toBe('refunded');
+    expect(await paymentQuery.findByOrder(order.id, customerId)).toMatchObject({
+      status: 'refunded',
+      escrowStatus: 'refunded',
+      settlement: expect.objectContaining({ status: 'cancelled' }),
+    });
+  });
+
+  it('Scenario 5: HG-82 disputes within 36h freeze ORDER_ESCROW and support full refund, partial refund + net settlement, dismiss, and rework + warranty 36h', async () => {
+    const escrowBaseline = await walletBalance({ systemKey: 'ORDER_ESCROW' });
+
+    async function completedEscrowOrder(price = 200000) {
+      const customerId = randomUUID();
+      const workerId = randomUUID();
+      await walletStore.prisma.wallet.create({
+        data: { userId: customerId, balance: BigInt(price) },
+      });
+      await walletStore.prisma.wallet.create({ data: { userId: workerId, balance: 0n } });
+      const order = await createOrderThroughProposal(customerId, workerId, price);
+      const opened = await paymentOrders.open(customerId, { orderId: order.id, method: 'point' });
+      await paymentOrders.payWithPoints(customerId, opened.id);
+      await drainEvents();
+      await ordersService.confirmReadiness(order.id, workerId);
+      await ordersService.start(order.id, workerId);
+      await ordersService.addEvidence(order.id, workerId, {
+        mediaType: 'image',
+        mediaUrl: 'https://cdn.example.com/done.jpg',
+      });
+      await ordersService.finish(order.id, workerId);
+      await ordersService.confirmCompletion(order.id, customerId);
+      await drainEvents();
+      return { order, customerId, workerId, paymentId: opened.id };
+    }
+
+    // 5a. Dismiss: freezes past HOLD_MS, then unfreezes & disburses to worker
+    const d1 = await completedEscrowOrder(200000);
+    await ordersService.dispute(d1.order.id, d1.customerId, { reason: 'Kiểm tra lại chất lượng' });
+    await drainEvents();
+    await new Promise((r) => setTimeout(r, HOLD_MS + 40));
+    expect(await settlementDisbursement.processDueSettlements()).toBe(0);
+    expect((await paymentQuery.findById(d1.paymentId, d1.customerId)).escrowStatus).toBe(
+      'frozen_dispute',
+    );
+
+    await ordersService.resolveCompletedDispute(
+      d1.order.id,
+      adminId,
+      { action: 'dismiss', resolutionNote: 'Thợ đã làm đúng cam kết', idempotencyKey: randomUUID() },
+      ['Admin'],
+    );
+    await drainEvents();
+    expect(await settlementDisbursement.processDueSettlements()).toBe(1);
+    expect(await walletBalance({ userId: d1.workerId })).toBe(180000n);
+
+    // 5b. Full refund from ORDER_ESCROW
+    const d2 = await completedEscrowOrder(200000);
+    await ordersService.dispute(d2.order.id, d2.customerId, { reason: 'Không khắc phục được lỗi' });
+    await drainEvents();
+    await ordersService.resolveCompletedDispute(
+      d2.order.id,
+      adminId,
+      { action: 'refund', resolutionNote: 'Hoàn 100% từ escrow', idempotencyKey: randomUUID() },
+      ['Admin'],
+    );
+    await drainEvents();
+    expect(await walletBalance({ userId: d2.customerId })).toBe(200000n);
+    expect(await walletBalance({ userId: d2.workerId })).toBe(0n);
+    expect((await paymentQuery.findById(d2.paymentId, d2.customerId)).settlement?.status).toBe(
+      'cancelled',
+    );
+
+    // 5c. Partial refund (50k of 200k) -> 50k back to customer, remaining 150k net (135k worker + 15k fee) disbursed after hold
+    const d3 = await completedEscrowOrder(200000);
+    await ordersService.dispute(d3.order.id, d3.customerId, { reason: 'Thiếu 1 hạng mục nhỏ' });
+    await drainEvents();
+    await ordersService.resolveCompletedDispute(
+      d3.order.id,
+      adminId,
+      {
+        action: 'refund',
+        refundAmountVnd: '50000',
+        resolutionNote: 'Hoàn một phần 50k',
+        idempotencyKey: randomUUID(),
+      },
+      ['Admin'],
+    );
+    await drainEvents();
+    expect(await walletBalance({ userId: d3.customerId })).toBe(50000n);
+    await new Promise((r) => setTimeout(r, HOLD_MS + 40));
+    expect(await settlementDisbursement.processDueSettlements()).toBe(1);
+    expect(await walletBalance({ userId: d3.workerId })).toBe(135000n);
+
+    // 5d. Rework: stays frozen until warranty.completed + HOLD_MS
+    const d4 = await completedEscrowOrder(200000);
+    await ordersService.dispute(d4.order.id, d4.customerId, { reason: 'Cần bảo hành siết lại ốc' });
+    await drainEvents();
+    await ordersService.resolveCompletedDispute(
+      d4.order.id,
+      adminId,
+      { action: 'rework', resolutionNote: 'Yêu cầu thợ bảo hành lại', idempotencyKey: randomUUID() },
+      ['Admin'],
+    );
+    await drainEvents();
+    await new Promise((r) => setTimeout(r, HOLD_MS + 40));
+    expect(await settlementDisbursement.processDueSettlements()).toBe(0);
+
+    await ordersService.finish(d4.order.id, d4.workerId);
+    await ordersService.confirmCompletion(d4.order.id, d4.customerId);
+    await drainEvents();
+    expect(await settlementDisbursement.processDueSettlements()).toBe(0);
+    await new Promise((r) => setTimeout(r, HOLD_MS + 40));
+    expect(await settlementDisbursement.processDueSettlements()).toBe(1);
+    expect(await walletBalance({ userId: d4.workerId })).toBe(180000n);
+    expect(await walletBalance({ systemKey: 'ORDER_ESCROW' })).toBe(escrowBaseline);
+  });
+
+  it('Scenario 6: HG-82 dispute after 36h settlement (within 7 days) recovers proportionally from worker + PLATFORM_FEES', async () => {
+    const customerId = randomUUID();
+    const workerId = randomUUID();
+    await walletStore.prisma.wallet.create({ data: { userId: customerId, balance: 200000n } });
+    await walletStore.prisma.wallet.create({ data: { userId: workerId, balance: 0n } });
+
+    const order = await createOrderThroughProposal(customerId, workerId, 200000);
+    const opened = await paymentOrders.open(customerId, { orderId: order.id, method: 'point' });
+    await paymentOrders.payWithPoints(customerId, opened.id);
+    await drainEvents();
+    await ordersService.confirmReadiness(order.id, workerId);
+    await ordersService.start(order.id, workerId);
+    await ordersService.addEvidence(order.id, workerId, {
+      mediaType: 'image',
+      mediaUrl: 'https://cdn.example.com/settled-dispute.jpg',
+    });
+    await ordersService.finish(order.id, workerId);
+    await ordersService.confirmCompletion(order.id, customerId);
+    await drainEvents();
+
+    await new Promise((r) => setTimeout(r, HOLD_MS + 40));
+    expect(await settlementDisbursement.processDueSettlements()).toBe(1);
+    await drainEvents();
+    expect(await walletBalance({ userId: workerId })).toBe(180000n);
+    const feeBeforeRefund = await walletBalance({ systemKey: 'PLATFORM_FEES' });
+
+    // Dispute opened on Day 2 (after settlement) -> Admin refunds 100,000 VND (90k from worker, 10k from PLATFORM_FEES)
+    await ordersService.dispute(order.id, customerId, {
+      reason: 'Phát hiện lỗi tái phát ngày thứ 2',
+    });
+    await drainEvents();
+    await ordersService.resolveCompletedDispute(
+      order.id,
+      adminId,
+      {
+        action: 'refund',
+        refundAmountVnd: '100000',
+        resolutionNote: 'Hoàn 50% sau giải ngân',
+        idempotencyKey: randomUUID(),
+      },
+      ['Admin'],
+    );
+    await drainEvents();
+
+    expect(await walletBalance({ userId: customerId })).toBe(100000n);
+    expect(await walletBalance({ userId: workerId })).toBe(90000n);
+    expect(await walletBalance({ systemKey: 'PLATFORM_FEES' })).toBe(feeBeforeRefund - 10000n);
+  });
+
+  it('Scenario 7: Non-retroactivity on legacy completed orders, escrow conservation invariant, and static DDL migration audit', async () => {
+    // 7a. Legacy settled/receivable orders with releaseAt = null are never touched by SettlementDisbursementService
+    const legacyCustomer = randomUUID();
+    const legacyWorker = randomUUID();
+    const legacyPayment = await paymentStore.client.payment.create({
+      data: {
+        orderId: randomUUID(),
+        customerUserId: legacyCustomer,
+        workerUserId: legacyWorker,
+        baseAmount: 150000n,
+        amount: 150000n,
+        commissionRuleId: ruleId,
+        commissionRatePercent: '10.00',
+        platformFee: 15000n,
+        workerEarning: 135000n,
+        method: 'point',
+        status: 'succeeded',
+        orderCompletedAt: new Date('2026-10-15T00:00:00.000Z'),
+        paidAt: new Date('2026-10-15T00:05:00.000Z'),
+      },
+    });
+    const legacySettlement = await paymentStore.client.paymentSettlement.create({
+      data: {
+        paymentId: legacyPayment.id,
+        status: 'settled',
+        grossAmount: 150000n,
+        platformFee: 15000n,
+        workerEarning: 135000n,
+        releaseAt: null,
+        settledAt: new Date('2026-10-15T00:05:00.000Z'),
+      },
+    });
+
+    expect(await settlementDisbursement.processDueSettlements(20, new Date('2027-01-01'))).toBe(0);
+    expect(legacySettlement.status).toBe('settled');
+    expect(legacySettlement.releaseAt).toBeNull();
+
+    // Verify ORDER_ESCROW balance equals exact sum of remaining pending escrow settlements
+    const pendingEscrowSum = [...paymentStore.settlements.values()]
+      .filter((s) => s.status === 'pending')
+      .reduce((sum, s) => sum + s.grossAmount, 0n);
+    expect(await walletBalance({ systemKey: 'ORDER_ESCROW' })).toBe(pendingEscrowSum);
+
+    // 7b. Static DDL audit of both HG-99 migration SQL files against DATABASE_CHANGES.md contracts
+    const repoBackend = path.resolve(import.meta.dirname, '../../..');
+    const orderMigrationSql = await readFile(
+      path.join(
+        repoBackend,
+        'apps/order-service/prisma/migrations/20261129210000_hg99_order_extra_costs/migration.sql',
+      ),
+      'utf8',
+    );
+    const paymentMigrationSql = await readFile(
+      path.join(
+        repoBackend,
+        'apps/payment-service/prisma/migrations/20261129100000_hg99_escrow_settlement_and_extra_charges/migration.sql',
+      ),
+      'utf8',
+    );
+
+    expect(orderMigrationSql).toContain('CREATE TYPE "order_service"."ExtraCostStatus"');
+    expect(orderMigrationSql).toContain('orders_extra_costs_total_nonnegative');
+    expect(orderMigrationSql).toContain('order_extra_costs_amount_positive');
+    expect(orderMigrationSql).toContain('CREATE TABLE "order_service"."order_extra_costs"');
+
+    expect(paymentMigrationSql).toContain(`ADD VALUE IF NOT EXISTS 'cancelled'`);
+    expect(paymentMigrationSql).toContain('UPDATE "payment_service"."payments"');
+    expect(paymentMigrationSql).toContain('SET "base_amount" = "amount"');
+    expect(paymentMigrationSql).toContain('payments_base_amount_check');
+    expect(paymentMigrationSql).toContain('payment_settlements_due_scan_idx');
+    expect(paymentMigrationSql).toContain('CREATE TABLE "payment_service"."payment_extra_charges"');
+    expect(paymentMigrationSql).toContain('payment_extra_charges_amount_check');
+    expect(paymentMigrationSql).toContain('payment_attempts_extra_charge_id_fkey');
+  });
+});

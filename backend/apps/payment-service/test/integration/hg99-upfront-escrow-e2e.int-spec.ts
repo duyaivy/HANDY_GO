@@ -1,0 +1,450 @@
+import { randomUUID } from 'node:crypto';
+import { type INestApplication, ValidationPipe } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { ConfigService } from '@app/config';
+import { Client } from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { CommissionRuleService } from '../../src/commission-rules/commission-rule.service.js';
+import { AdminAuditService } from '../../src/common/audit/admin-audit.service.js';
+import { OrderEligibilityClient } from '../../src/common/clients/order-eligibility.client.js';
+import { WalletClient } from '../../src/common/clients/wallet.client.js';
+import { PaymentPrismaService } from '../../src/common/database/payment-prisma.service.js';
+import { PaymentInboxService } from '../../src/common/inbound/payment-inbox.service.js';
+import { PaymentOutboxService } from '../../src/common/outbox/payment-outbox.service.js';
+import { DisputeRefundService } from '../../src/order-events/dispute-refund.service.js';
+import { OrderEventsService } from '../../src/order-events/order-events.service.js';
+import { PaymentOrdersService } from '../../src/payment-orders/payment-orders.service.js';
+import { SettlementDisbursementService } from '../../src/payment-orders/settlement-disbursement.service.js';
+import { PaymentInternalController } from '../../src/payment-query/payment-internal.controller.js';
+import { PaymentQueryService } from '../../src/payment-query/payment-query.service.js';
+import { RefundsService } from '../../src/refunds/refunds.service.js';
+import { ConsumedEventRepository } from '../../../order-service/src/common/inbox/consumed-event.repository.js';
+import { OrderOutboxRepository } from '../../../order-service/src/common/outbox/order-outbox.repository.js';
+import { PaymentEventsConsumer } from '../../../order-service/src/consumers/payment-events.consumer.js';
+import { InternalSecretGuard } from '../../../order-service/src/internal/guards/internal-secret.guard.js';
+import { InternalOrderController } from '../../../order-service/src/internal/internal-order.controller.js';
+import { InternalOrderService } from '../../../order-service/src/internal/internal-order.service.js';
+import { OrdersService } from '../../../order-service/src/orders/orders.service.js';
+import { PaymentRefundClient } from '../../../order-service/src/orders/payment-refund.client.js';
+import { PrismaService as OrderPrismaService } from '../../../order-service/src/prisma/prisma.service.js';
+import { BigIntSerializerInterceptor } from '../../../wallet-service/src/common/interceptors/bigint-serializer.interceptor.js';
+import { PaymentDebitController } from '../../../wallet-service/src/payment-debit/payment-debit.controller.js';
+import { PaymentDebitService } from '../../../wallet-service/src/payment-debit/payment-debit.service.js';
+import { RefundAdjustmentController } from '../../../wallet-service/src/refund-adjustment/refund-adjustment.controller.js';
+import { RefundAdjustmentService } from '../../../wallet-service/src/refund-adjustment/refund-adjustment.service.js';
+import { WalletLedgerService } from '../../../wallet-service/src/wallet-ledger/wallet-ledger.service.js';
+import { WalletPrismaService } from '../../../wallet-service/src/wallet-ledger/wallet-prisma.service.js';
+import { WalletProvisioningService } from '../../../wallet-service/src/wallet-provisioning/wallet-provisioning.service.js';
+
+const SECRET = 'hg99-docker-postgres-e2e-internal-secret';
+const HOLD_MS = 1000;
+
+describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () => {
+  const apps: INestApplication[] = [];
+  const savedEnv = new Map<string, string | undefined>();
+  const createdOrderIds: string[] = [];
+  const createdPaymentIds: string[] = [];
+  const ruleId = randomUUID();
+  const adminId = randomUUID();
+
+  let pgClient: Client;
+  let paymentDb: PaymentPrismaService;
+  let walletDb: WalletPrismaService;
+  let orderDb: OrderPrismaService;
+
+  let ordersService: OrdersService;
+  let paymentOrders: PaymentOrdersService;
+  let paymentQuery: PaymentQueryService;
+  let disbursement: SettlementDisbursementService;
+  let paymentInbox: PaymentInboxService;
+  let orderEvents: OrderEventsService;
+  let refundsService: RefundsService;
+  let orderPaymentConsumer: PaymentEventsConsumer;
+
+  function setEnv(k: string, v: string) {
+    if (!savedEnv.has(k)) savedEnv.set(k, process.env[k]);
+    process.env[k] = v;
+  }
+
+  async function syncPendingOutboxes(orderIds: string[]) {
+    let moved = true;
+    while (moved) {
+      moved = false;
+      const orderEventsRows = await orderDb.outboxEvent.findMany({
+        where: { aggregateId: { in: orderIds }, status: 'pending' },
+        orderBy: { createdAt: 'asc' },
+      });
+      for (const row of orderEventsRows) {
+        await orderDb.outboxEvent.update({ where: { id: row.id }, data: { status: 'published' } });
+        moved = true;
+        const env = { eventId: row.id, eventType: row.eventType, data: row.payload, payload: row.payload };
+        if (
+          [
+            'order.created',
+            'order.completed',
+            'order.cancelled',
+            'order.warranty.completed',
+            'order.disputed',
+            'order.dispute.resolved',
+            'order.extra_cost.approved',
+            'order.extra_cost.cancelled',
+            'order.dispute.decision.recorded',
+          ].includes(row.eventType)
+        ) {
+          await paymentInbox.handle(row.eventType, env);
+          if (row.eventType === 'order.cancelled') {
+            await orderEvents.executeCancelRefundAfterInbox(env);
+          }
+          if (row.eventType === 'order.dispute.decision.recorded') {
+            const resId = (row.payload as Record<string, string>).resolutionId;
+            const ref = await paymentDb.client.refund.findUnique({
+              where: { disputeResolutionId: resId },
+            });
+            if (ref && ['needs_review', 'processing'].includes(ref.status)) {
+              await refundsService.execute(ref.id);
+            }
+          }
+        }
+      }
+
+      const payments = await paymentDb.client.payment.findMany({
+        where: { orderId: { in: orderIds } },
+        select: { id: true },
+      });
+      const pIds = payments.map((p) => p.id);
+      for (const pid of pIds) {
+        if (!createdPaymentIds.includes(pid)) createdPaymentIds.push(pid);
+      }
+      const refIds = (
+        await paymentDb.client.refund.findMany({
+          where: { paymentId: { in: pIds } },
+          select: { id: true },
+        })
+      ).map((r) => r.id);
+
+      const payOutboxRows = await paymentDb.client.outboxEvent.findMany({
+        where: { aggregateId: { in: [...pIds, ...refIds] }, status: 'pending' },
+        orderBy: { createdAt: 'asc' },
+      });
+      for (const row of payOutboxRows) {
+        await paymentDb.client.outboxEvent.update({
+          where: { id: row.id },
+          data: { status: 'published' },
+        });
+        moved = true;
+        const env = { eventId: row.id, eventType: row.eventType, payload: row.payload, data: row.payload };
+        if (row.eventType === 'payment.succeeded') {
+          await orderPaymentConsumer.handlePaymentSucceeded(env as never);
+        } else if (row.eventType === 'payment.failed') {
+          await orderPaymentConsumer.handlePaymentFailed(env as never);
+        } else if (row.eventType === 'payment.refunded') {
+          await orderPaymentConsumer.handlePaymentRefunded(env as never);
+        } else if (row.eventType === 'payment.extra_cost.succeeded') {
+          await orderPaymentConsumer.handlePaymentExtraCostSucceeded(env as never);
+        } else if (row.eventType === 'payment.extra_cost.failed') {
+          await orderPaymentConsumer.handlePaymentExtraCostFailed(env as never);
+        } else if (row.eventType === 'payment.dispute.refund.completed') {
+          await orderPaymentConsumer.handleDisputeRefundCompleted(env as never);
+        }
+      }
+    }
+  }
+
+  beforeAll(async () => {
+    const raw = process.env.PAYMENT_TEST_DATABASE_URL;
+    if (!raw) throw new Error('PAYMENT_TEST_DATABASE_URL is required');
+    const parsed = new URL(raw);
+    if (
+      !['localhost', '127.0.0.1'].includes(parsed.hostname) ||
+      parsed.pathname !== '/handygo_hg51_payment_test'
+    ) {
+      throw new Error('Isolated handygo_hg51_payment_test DB required');
+    }
+
+    setEnv('DATABASE_URL_PAYMENT', raw);
+    setEnv('DATABASE_URL_WALLET', raw);
+    setEnv('DATABASE_URL_ORDER', raw);
+    setEnv('SETTLEMENT_HOLD_MS', String(HOLD_MS));
+    setEnv('INTERNAL_SERVICE_SECRET', SECRET);
+
+    const cleanUrl = new URL(raw);
+    cleanUrl.searchParams.delete('schema');
+    pgClient = new Client({ connectionString: cleanUrl.toString() });
+    await pgClient.connect();
+
+    paymentDb = new PaymentPrismaService();
+    walletDb = new WalletPrismaService();
+    orderDb = new OrderPrismaService();
+
+    await new WalletProvisioningService(walletDb).onModuleInit();
+    await paymentDb.client.commissionRule.create({
+      data: {
+        id: ruleId,
+        ratePercent: '10.00',
+        effectiveFrom: new Date('2025-01-01T00:00:00.000Z'),
+        effectiveTo: new Date('2025-01-02T00:00:00.000Z'),
+        isActive: false,
+        createdByUserId: adminId,
+      },
+    });
+
+    const urls: Record<string, string> = {};
+    const config = {
+      internalServiceSecret: SECRET,
+      apiPrefix: 'api/v1',
+      upstreamTimeoutMs: 3000,
+      getUrl: (k: string) => urls[k] ?? '',
+      get: (k: string) => (k === 'INTERNAL_SERVICE_SECRET' ? SECRET : undefined),
+    };
+
+    const ledger = new WalletLedgerService(walletDb);
+    const walletMod = await Test.createTestingModule({
+      controllers: [PaymentDebitController, RefundAdjustmentController],
+      providers: [
+        { provide: ConfigService, useValue: config },
+        { provide: PaymentDebitService, useValue: new PaymentDebitService(ledger) },
+        { provide: RefundAdjustmentService, useValue: new RefundAdjustmentService(ledger) },
+      ],
+    }).compile();
+    const walletApp = walletMod.createNestApplication();
+    walletApp.setGlobalPrefix('api/v1');
+    walletApp.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
+    walletApp.useGlobalInterceptors(new BigIntSerializerInterceptor());
+    await walletApp.listen(0, '127.0.0.1');
+    apps.push(walletApp);
+    urls.WALLET_SERVICE_URL = await walletApp.getUrl();
+
+    const orderMod = await Test.createTestingModule({
+      controllers: [InternalOrderController],
+      providers: [
+        { provide: ConfigService, useValue: config },
+        { provide: OrderPrismaService, useValue: orderDb },
+        InternalSecretGuard,
+        InternalOrderService,
+      ],
+    }).compile();
+    const orderApp = orderMod.createNestApplication();
+    orderApp.setGlobalPrefix('api/v1');
+    await orderApp.listen(0, '127.0.0.1');
+    apps.push(orderApp);
+    urls.ORDER_SERVICE_URL = await orderApp.getUrl();
+
+    paymentQuery = new PaymentQueryService(paymentDb);
+    const payMod = await Test.createTestingModule({
+      controllers: [PaymentInternalController],
+      providers: [
+        { provide: ConfigService, useValue: config },
+        { provide: PaymentQueryService, useValue: paymentQuery },
+      ],
+    }).compile();
+    const payApp = payMod.createNestApplication();
+    payApp.setGlobalPrefix('api/v1');
+    await payApp.listen(0, '127.0.0.1');
+    apps.push(payApp);
+    urls.PAYMENT_SERVICE_URL = await payApp.getUrl();
+
+    const orderOutbox = new OrderOutboxRepository(orderDb);
+    ordersService = new OrdersService(
+      orderDb,
+      orderOutbox,
+      new PaymentRefundClient(config as never),
+    );
+    orderPaymentConsumer = new PaymentEventsConsumer(
+      orderDb,
+      new ConsumedEventRepository(orderDb),
+      orderOutbox,
+    );
+
+    const walletClient = new WalletClient(config as never);
+    const orderClient = new OrderEligibilityClient(config as never);
+    const paymentOutbox = new PaymentOutboxService(paymentDb);
+    const audit = new AdminAuditService(paymentDb);
+    refundsService = new RefundsService(paymentDb, audit, walletClient, paymentOutbox);
+    paymentInbox = new PaymentInboxService(paymentDb, {
+      ack: () => undefined,
+      nack: () => undefined,
+    } as never);
+    orderEvents = new OrderEventsService(
+      paymentInbox,
+      new CommissionRuleService(),
+      paymentOutbox,
+      paymentDb,
+      refundsService,
+    );
+    orderEvents.onModuleInit();
+    new DisputeRefundService(paymentInbox, paymentDb, paymentOutbox, audit, refundsService).onModuleInit();
+
+    paymentOrders = new PaymentOrdersService(
+      paymentDb,
+      orderClient,
+      walletClient,
+      paymentOutbox,
+      paymentQuery,
+    );
+    disbursement = new SettlementDisbursementService(
+      paymentDb,
+      orderClient,
+      walletClient,
+      paymentOutbox,
+    );
+  });
+
+  afterAll(async () => {
+    for (const app of apps.reverse()) await app.close();
+    if (paymentDb) {
+      await paymentDb.client.refund.deleteMany({ where: { paymentId: { in: createdPaymentIds } } });
+      await paymentDb.client.paymentAttempt.deleteMany({
+        where: { paymentId: { in: createdPaymentIds } },
+      });
+      await paymentDb.client.paymentExtraCharge.deleteMany({
+        where: { paymentId: { in: createdPaymentIds } },
+      });
+      await paymentDb.client.paymentSettlement.deleteMany({
+        where: { paymentId: { in: createdPaymentIds } },
+      });
+      await paymentDb.client.payment.deleteMany({ where: { id: { in: createdPaymentIds } } });
+      await paymentDb.client.commissionRule.deleteMany({ where: { id: ruleId } });
+      await paymentDb.onModuleDestroy();
+    }
+    if (orderDb) {
+      await orderDb.order.deleteMany({ where: { id: { in: createdOrderIds } } });
+      await orderDb.$disconnect();
+    }
+    if (walletDb) await walletDb.$disconnect();
+    if (pgClient) await pgClient.end();
+    for (const [k, v] of savedEnv) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  it('verifies DATABASE_CHANGES.md SQL schema checks and executes end-to-end upfront escrow + extra cost + 36h settlement on PostgreSQL', async () => {
+    const orderCols = await pgClient.query(
+      `SELECT column_name FROM information_schema.columns
+       WHERE table_schema = 'order_service'
+         AND table_name IN ('orders', 'order_extra_costs')
+         AND column_name IN ('extra_costs_total', 'item_name', 'status', 'payment_state')`,
+    );
+    expect(orderCols.rowCount).toBeGreaterThanOrEqual(4);
+
+    const enumLabels = await pgClient.query(
+      `SELECT enumlabel FROM pg_enum e
+       JOIN pg_type t ON e.enumtypid = t.oid
+       JOIN pg_namespace n ON t.typnamespace = n.oid
+       WHERE n.nspname = 'payment_service' AND t.typname = 'settlement_status'`,
+    );
+    expect(enumLabels.rows.map((r) => r.enumlabel)).toContain('cancelled');
+
+    const nullBase = await pgClient.query(
+      `SELECT COUNT(*)::int AS c FROM "payment_service"."payments" WHERE "base_amount" IS NULL`,
+    );
+    expect(nullBase.rows[0].c).toBe(0);
+
+    const legacyRelease = await pgClient.query(
+      `SELECT COUNT(*)::int AS c FROM "payment_service"."payment_settlements"
+       WHERE "status" IN ('settled', 'receivable') AND "release_at" IS NOT NULL
+         AND "settled_at" < '2026-11-29T00:00:00Z'`,
+    );
+    expect(legacyRelease.rows[0].c).toBe(0);
+
+    const sysWallets = await pgClient.query(
+      `SELECT system_key FROM "wallet_service"."wallets" WHERE system_key IN ('PLATFORM_FEES', 'ORDER_ESCROW')`,
+    );
+    expect(sysWallets.rows.map((r) => r.system_key).sort()).toEqual([
+      'ORDER_ESCROW',
+      'PLATFORM_FEES',
+    ]);
+
+    // End-to-end order + extra cost + settlement against real PostgreSQL constraints
+    const customerId = randomUUID();
+    const workerId = randomUUID();
+    const serviceId = randomUUID();
+    await walletDb.wallet.createMany({
+      data: [
+        { userId: customerId, balance: 500000n },
+        { userId: workerId, balance: 0n },
+      ],
+    });
+
+    const req = await orderDb.serviceRequest.create({
+      data: { requestCode: randomUUID().slice(0, 20), customerUserId: customerId, serviceId },
+    });
+    const prop = await orderDb.bookingProposal.create({
+      data: {
+        serviceRequestId: req.id,
+        customerUserId: customerId,
+        workerUserId: workerId,
+        selectionSource: 'bid',
+        agreedPrice: '300000',
+        agreedScope: 'E2E Postgres HG-99',
+        status: 'proposed',
+        expiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+    const order = await orderDb.order.create({
+      data: {
+        orderCode: randomUUID().slice(0, 20),
+        serviceRequestId: req.id,
+        bookingProposalId: prop.id,
+        customerUserId: customerId,
+        workerUserId: workerId,
+        serviceId,
+        selectionSource: 'bid',
+        agreedPrice: '300000',
+        agreedScope: 'E2E Postgres HG-99',
+        addressText: '123 Test',
+        latitude: 16,
+        longitude: 108,
+        status: 'created',
+      },
+    });
+    createdOrderIds.push(order.id);
+    const payment = await paymentDb.client.payment.create({
+      data: {
+        orderId: order.id,
+        customerUserId: customerId,
+        workerUserId: workerId,
+        baseAmount: 300000n,
+        amount: 300000n,
+        commissionRuleId: ruleId,
+        commissionRatePercent: '10.00',
+        platformFee: 30000n,
+        workerEarning: 270000n,
+      },
+    });
+    createdPaymentIds.push(payment.id);
+
+    await paymentOrders.open(customerId, { orderId: order.id, method: 'point' });
+    await paymentOrders.payWithPoints(customerId, payment.id);
+    await syncPendingOutboxes([order.id]);
+
+    await ordersService.confirmReadiness(order.id, workerId);
+    await ordersService.start(order.id, workerId);
+    await ordersService.addEvidence(order.id, workerId, {
+      mediaType: 'image',
+      mediaUrl: 'https://cdn.example.com/pg-e2e.jpg',
+    });
+
+    const extra = await ordersService.createExtraCost(order.id, workerId, {
+      itemName: 'Vật tư phụ',
+      amount: 100000,
+      reason: 'Bổ sung vật tư thực tế',
+    });
+    await ordersService.approveExtraCost(order.id, extra.id, customerId);
+    await syncPendingOutboxes([order.id]);
+
+    await paymentOrders.payExtraCostWithPoints(customerId, payment.id, extra.id);
+    await syncPendingOutboxes([order.id]);
+
+    await ordersService.finish(order.id, workerId);
+    await ordersService.confirmCompletion(order.id, customerId);
+    await syncPendingOutboxes([order.id]);
+
+    await new Promise((r) => setTimeout(r, HOLD_MS + 100));
+    expect(await disbursement.processDueSettlements()).toBeGreaterThanOrEqual(1);
+
+    expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: workerId } })).balance).toBe(
+      360000n,
+    );
+  });
+});

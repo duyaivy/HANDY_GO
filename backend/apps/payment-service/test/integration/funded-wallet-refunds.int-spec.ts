@@ -94,6 +94,11 @@ beforeAll(async () => {
       update: { balance: 1000n },
     })
   ).id;
+  await walletDb.wallet.upsert({
+    where: { systemKey: 'ORDER_ESCROW' },
+    create: { systemKey: 'ORDER_ESCROW' },
+    update: {},
+  });
   await walletDb.wallet.createMany({
     data: [{ userId: customer, balance: 1000n }, { userId: worker }],
   });
@@ -113,6 +118,9 @@ afterAll(async () => {
   if (app) await app.close();
   if (paymentDb) {
     await paymentDb.client.refund.deleteMany({
+      where: { paymentId: { in: payments } },
+    });
+    await paymentDb.client.paymentSettlement.deleteMany({
       where: { paymentId: { in: payments } },
     });
     await paymentDb.client.payment.deleteMany({

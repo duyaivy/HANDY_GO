@@ -158,6 +158,49 @@ describe('refund (F04, F13, R01)', () => {
       h.refunds.refund(customerUserId, { paymentId, refundId: 'big', amount: '101' }),
     ).rejects.toMatchObject({ status: 409 });
   });
+
+  it('HG-99: giữ tiền vào ORDER_ESCROW (chưa cộng worker), cộng dồn extra cost và hoàn tiền từ ORDER_ESCROW trước giải ngân', async () => {
+    const { customerUserId, workerUserId, paymentId } = await seedPayment(h, {
+      customerBalance: 500n,
+      gross: 350n,
+      worker: 315n,
+      fee: 35n,
+      settled: false,
+    });
+    expect((await balanceOf(h, customerUserId)).balance).toBe(150n);
+    expect((await balanceOf(h, workerUserId)).balance).toBe(0n);
+    expect((await balanceOf(h, undefined, 'ORDER_ESCROW')).balance).toBe(350n);
+
+    await h.payments.debit(customerUserId, {
+      paymentId,
+      attemptId: 'extra-1',
+      workerUserId,
+      grossAmount: '150',
+      isExtraCost: true,
+      extraCostId: randomUUID(),
+    });
+    expect((await balanceOf(h, customerUserId)).balance).toBe(0n);
+    expect((await balanceOf(h, undefined, 'ORDER_ESCROW')).balance).toBe(500n);
+
+    await h.refunds.refund(customerUserId, {
+      paymentId,
+      refundId: 'partial-escrow',
+      amount: '100',
+    });
+    expect((await balanceOf(h, customerUserId)).balance).toBe(100n);
+    expect((await balanceOf(h, undefined, 'ORDER_ESCROW')).balance).toBe(400n);
+
+    await h.payments.disburseSettlement({
+      paymentId,
+      workerUserId,
+      grossAmount: '400',
+      workerEarning: '360',
+      platformFee: '40',
+    });
+    expect((await balanceOf(h, undefined, 'ORDER_ESCROW')).balance).toBe(0n);
+    expect((await balanceOf(h, workerUserId)).balance).toBe(360n);
+    expect((await balanceOf(h, undefined, 'PLATFORM_FEES')).balance).toBe(40n);
+  });
 });
 
 describe('adjustment audit (F14)', () => {
