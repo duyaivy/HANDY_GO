@@ -7,9 +7,10 @@ import {
 
 export function assertProposalMinimum(
   amount: number,
-  minimum: number | null,
+  minimum: number,
 ): void {
-  if (minimum !== null && amount < minimum) {
+  assertProposalAmount(amount);
+  if (amount < minimum) {
     throw new AppException(
       HttpStatus.BAD_REQUEST,
       ORDER_ERROR_CODES.PROPOSAL_PRICE_BELOW_MINIMUM,
@@ -17,11 +18,14 @@ export function assertProposalMinimum(
       { data: { minimumAllowedPrice: minimum } },
     );
   }
-  if (minimum !== null && !isWholeVndAmount(amount)) {
+}
+
+export function assertProposalAmount(amount: number): void {
+  if (!isWholeVndAmount(amount)) {
     throw new AppException(
       HttpStatus.BAD_REQUEST,
       ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
-      'The agreed price must be a positive whole VND amount.',
+      'agreedPrice must be a positive number greater than 0 in whole VND and within the supported range',
     );
   }
 }

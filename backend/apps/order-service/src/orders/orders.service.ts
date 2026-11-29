@@ -11,7 +11,7 @@ import {
 import { createHash } from 'node:crypto';
 import { Prisma, type OrderStatus } from '@prisma/order-client';
 import type { OrderCreatedPayload, OrderStatusChangedPayload } from '@app/common';
-import { assertProposalMinimum } from '../common/utils/assert-proposal-minimum.js';
+import { assertProposalAmount, assertProposalMinimum } from '../common/utils/assert-proposal-minimum.js';
 import { ProposalSourceVerifierService } from '../booking-proposals/services/proposal-source-verifier.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { OrderOutboxRepository } from '../common/outbox/order-outbox.repository.js';
@@ -178,9 +178,13 @@ export class OrdersService {
       assertAcceptanceDeadlines(proposal.expiresAt, request.selectionExpiresAt, new Date());
 
       const minimumPrice = request.minimumBidPriceSnapshot == null ? null : Number(request.minimumBidPriceSnapshot);
-      assertProposalMinimum(Number(proposal.agreedPrice), minimumPrice);
+      const agreedPrice = Number(proposal.agreedPrice);
+      // Persisted terms on legacy requests keep their price floor exemption. Payment still requires whole VND.
+      if (minimumPrice === null) assertProposalAmount(agreedPrice);
+      else assertProposalMinimum(agreedPrice, minimumPrice);
       if (proposal.selectionSource === 'bid') {
         if (!this.proposalSourceVerifier) throw new ServiceUnavailableException('Bidding verification unavailable');
+        // shortcut: Verify under Order locks until Bidding can guarantee eligibility across the commit.
         await this.proposalSourceVerifier.verifyProposalSource({
           selectionSource: proposal.selectionSource,
           serviceRequestId: request.id,

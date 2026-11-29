@@ -1,5 +1,5 @@
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
-import { AppException, isWholeVndAmount } from '@app/common';
+import { AppException, LEGACY_MINIMUM_BID } from '@app/common';
 import {
   BookingProposalStatus,
   RequestStatus,
@@ -143,16 +143,8 @@ export class BookingProposalsService {
       );
     }
 
-    if (!isWholeVndAmount(dto.agreedPrice)) {
-      throw new AppException(
-        HttpStatus.BAD_REQUEST,
-        ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
-        'agreedPrice must be a positive number greater than 0 in whole VND and within the supported range',
-      );
-    }
-
     const minimumPrice = request.minimumBidPriceSnapshot == null ? null : Number(request.minimumBidPriceSnapshot);
-    assertProposalMinimum(dto.agreedPrice, minimumPrice);
+    assertProposalMinimum(dto.agreedPrice, minimumPrice ?? LEGACY_MINIMUM_BID);
 
     // Verify source authenticity with external verifier (fail-closed)
     await this.proposalSourceVerifier.verifyProposalSource({
@@ -194,16 +186,8 @@ export class BookingProposalsService {
         );
       }
 
-      if (txRequest.selectionExpiresAt && txRequest.selectionExpiresAt <= new Date()) {
-        throw new AppException(
-          HttpStatus.BAD_REQUEST,
-          ORDER_ERROR_CODES.DEADLINE_EXPIRED,
-          'The selection window for this service request has expired',
-        );
-      }
-
-      assertProposalMinimum(dto.agreedPrice,
-        txRequest.minimumBidPriceSnapshot == null ? null : Number(txRequest.minimumBidPriceSnapshot));
+      const snapshot = txRequest.minimumBidPriceSnapshot;
+      assertProposalMinimum(dto.agreedPrice, snapshot == null ? LEGACY_MINIMUM_BID : Number(snapshot));
 
       let revisionNo = 1;
       let supersedesProposalId: string | null = null;
@@ -282,6 +266,14 @@ export class BookingProposalsService {
       }
 
       // Determine expiration date
+      const now = new Date();
+      if (txRequest.selectionExpiresAt && txRequest.selectionExpiresAt <= now) {
+        throw new AppException(
+          HttpStatus.BAD_REQUEST,
+          ORDER_ERROR_CODES.DEADLINE_EXPIRED,
+          'The selection window for this service request has expired',
+        );
+      }
       const maxExpiresAt =
         txRequest.selectionExpiresAt ??
         new Date(now.getTime() + 24 * 3600 * 1000);

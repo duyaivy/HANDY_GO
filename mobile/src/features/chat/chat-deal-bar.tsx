@@ -6,7 +6,8 @@ import { useMyBidForRequest, useRoundStatus } from '@/features/bidding/hooks/use
 import { candidateQueryKeys } from '@/features/candidates/hooks/candidate-query-keys';
 import { fetchConversationBid, useConversationBid } from '@/features/candidates/hooks/use-conversation-bid';
 import { OrdersApi } from '@/features/orders/api/orders.api';
-import { belowMinimumMessage, minimumPriceError, useRequestPricing } from '@/features/orders/hooks/use-request-pricing';
+import { RequestPricingStatus } from '@/features/orders/components/request-pricing-status';
+import { belowMinimumMessage, priceValidationError, useRequestPricing } from '@/features/orders/hooks/use-request-pricing';
 import { useBiddingEvents } from '@/services/sse/use-bidding-events';
 import { AdjustBidModal } from './components/adjust-bid-modal';
 import { resolveLatestProposal } from './resolve-latest-proposal';
@@ -21,7 +22,12 @@ function formatCurrency(num: number): string {
   return `${num.toLocaleString('vi-VN')} đ`;
 }
 
-export function ChatDealBar({
+export function ChatDealBar(props: ChatDealBarProps) {
+  const { id, requestId } = props.conversation;
+  return <ChatDealBarContent key={JSON.stringify([id, requestId, props.userId])} {...props} />;
+}
+
+function ChatDealBarContent({
   conversation,
   userId,
   onSendMessage,
@@ -63,6 +69,8 @@ export function ChatDealBar({
   // Customer candidates query
   const customerBidEnabled = !hasOrder && isCustomer && Boolean(conversation.requestId);
   const pricing = useRequestPricing(conversation.requestId || '', customerBidEnabled);
+  const pricingRef = React.useRef(pricing);
+  pricingRef.current = pricing;
   const customerBidQuery = useConversationBid(
     conversation.requestId || '',
     conversation.workerId,
@@ -263,10 +271,14 @@ export function ChatDealBar({
 
     if (isChangesRequested || (workerBid && workerBid.status === 'active')) {
       const displayAmount = workerBid?.amount ?? (Number(latestProposal?.agreedPrice) || 0);
-      const minimum = pricing.data?.minimum ?? null;
-      const belowMinimum = minimum !== null && displayAmount < minimum;
+      const validationError = priceValidationError(displayAmount, pricing.minimum);
+      const selectDisabled = isSubmittingProposal || !pricing.canSubmit || Boolean(validationError)
+        || !workerBid || workerBid.isMasked || customerBidQuery.isError || customerBidQuery.isFetching;
 
       const handleSelectWorker = () => {
+        if (selectDisabled) {
+          return;
+        }
         const confirmTitle = isChangesRequested ? 'Xác nhận gửi lại đề xuất' : 'Xác nhận chọn thợ';
         const formattedAmount = formatCurrency(displayAmount);
         const confirmMessage = isChangesRequested
@@ -281,7 +293,7 @@ export function ChatDealBar({
             {
               text: 'Đồng ý',
               onPress: async () => {
-                if (selecting.current || !mounted.current) {
+                if (selecting.current || !mounted.current || !pricingRef.current.canSubmit) {
                   return;
                 }
                 selecting.current = true;
@@ -298,11 +310,15 @@ export function ChatDealBar({
                     Alert.alert('Báo giá không còn hiệu lực', 'Vui lòng tải lại và chọn báo giá còn hiệu lực.');
                     return;
                   }
-                  if (currentBid.isMasked || !Number.isSafeInteger(currentBid.amount) || currentBid.amount <= 0) {
+                  if (!pricingRef.current.canSubmit) {
+                    return;
+                  }
+                  if (currentBid.isMasked) {
                     throw new Error('Báo giá không hợp lệ. Vui lòng tải lại.');
                   }
-                  if (minimum !== null && currentBid.amount < minimum) {
-                    Alert.alert('Báo giá không hợp lệ', belowMinimumMessage(minimum));
+                  const currentPriceError = priceValidationError(currentBid.amount, pricingRef.current.minimum);
+                  if (currentPriceError) {
+                    Alert.alert('Báo giá không hợp lệ', currentPriceError);
                     return;
                   }
                   if (!workerBid || currentBid.id !== workerBid.id || currentBid.amount !== workerBid.amount || currentBid.version !== workerBid.version) {
@@ -344,9 +360,7 @@ export function ChatDealBar({
                   if (controller.signal.aborted) {
                     return;
                   }
-                  const confirmedMinimum = minimumPriceError(err);
-                  if (confirmedMinimum !== null)
-                    void pricing.refetch();
+                  const confirmedMinimum = pricingRef.current.applyMinimumError(err);
                   Alert.alert(
                     'Không thể gửi đề xuất',
                     confirmedMinimum !== null ? belowMinimumMessage(confirmedMinimum) : err?.message || 'Có lỗi xảy ra khi gửi đề xuất chọn thợ.',
@@ -363,8 +377,6 @@ export function ChatDealBar({
           ],
         );
       };
-
-      const selectDisabled = isSubmittingProposal || customerBidQuery.isError || customerBidQuery.isFetching || belowMinimum;
 
       if (isChangesRequested) {
         const responseNote = latestProposal?.responseNote?.trim();
@@ -393,7 +405,8 @@ export function ChatDealBar({
               <Text style={{ fontSize: 14, fontWeight: '700', color: '#B45309', marginTop: 2 }}>
                 {`Giá báo: ${formatCurrency(displayAmount)}`}
               </Text>
-              {belowMinimum && <Text>{belowMinimumMessage(minimum)}</Text>}
+              <RequestPricingStatus pricing={pricing} />
+              {validationError && <Text>{validationError}</Text>}
             </View>
             <Pressable
               testID="deal-bar-select-worker-btn"
@@ -446,7 +459,8 @@ export function ChatDealBar({
             <Text style={{ fontSize: 15, fontWeight: '700', color: '#15803D' }}>
               {formatCurrency(workerBid.amount)}
             </Text>
-            {belowMinimum && <Text>{belowMinimumMessage(minimum)}</Text>}
+            <RequestPricingStatus pricing={pricing} />
+            {validationError && <Text>{validationError}</Text>}
           </View>
           <Pressable
             testID="deal-bar-select-worker-btn"

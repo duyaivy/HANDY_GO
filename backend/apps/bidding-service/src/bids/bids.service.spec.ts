@@ -60,6 +60,29 @@ describe('BidsService', () => {
   });
 
   describe('submitBid (BID-03)', () => {
+    afterEach(() => vi.useRealTimers());
+
+    it.each(['bid', 'round'])('rechecks the %s deadline after waiting for the transaction', async (deadline) => {
+      vi.useFakeTimers();
+      const start = Date.now();
+      const expires = new Date(start + 1000);
+      const future = new Date(start + 100000);
+      prismaMock.biddingRound.findUnique.mockResolvedValue({
+        id: 'round-1', status: 'open', opensAt: new Date(start - 1000),
+        closesAt: deadline === 'round' ? expires : future,
+      });
+      prismaMock.$transaction.mockImplementationOnce(async (callback) => {
+        vi.setSystemTime(expires);
+        return callback(prismaMock);
+      });
+      await expect(service.submitBid('worker-1', 'req-1', {
+        amount: 200000, validUntil: (deadline === 'bid' ? expires : future).toISOString(),
+      })).rejects.toBeInstanceOf(BadRequestException);
+      expect(prismaMock.bid.create).not.toHaveBeenCalled();
+      expect(prismaMock.biddingRound.update).not.toHaveBeenCalled();
+      expect(prismaMock.outboxEvent.create).not.toHaveBeenCalled();
+    });
+
     it('rejects a fractional bid on a legacy request before writing', async () => {
       await expect(service.submitBid('worker-1', 'req-1', { amount: 150000.50 }))
         .rejects.toThrow('Mức báo giá không hợp lệ.');
@@ -206,13 +229,18 @@ describe('BidsService', () => {
       expect(prismaMock.$transaction).not.toHaveBeenCalled();
     });
 
-    it.each([0, 1])('rejects a revision when price verification ends %i ms after its deadline', async (delay) => {
+    it.each([
+      ['inherited', 0],
+      ['inherited', 1],
+      ['supplied', 1],
+    ])('rejects a revision with a %s deadline when price verification ends %i ms after it', async (source, delay) => {
       vi.useFakeTimers();
       const start = Date.now();
       const validUntil = new Date(start + 1000);
       prismaMock.bid.findUnique.mockResolvedValue({
         id: 'bid-1', serviceRequestId: 'req-1', workerId: 'worker-1', status: 'active', version: 2,
-        amount: 175000, biddingRound: { status: 'open', closesAt: new Date(start + 100000) }, revisions: [],
+        amount: 175000, validUntil: source === 'inherited' ? validUntil : null,
+        biddingRound: { status: 'open', closesAt: new Date(start + 100000) }, revisions: [],
       });
       verifierMock.verifyEligibility.mockImplementationOnce(async () => {
         vi.setSystemTime(validUntil.getTime() + delay);
@@ -220,7 +248,8 @@ describe('BidsService', () => {
       });
 
       await expect(service.reviseBid('worker-1', 'bid-1', {
-        version: 2, amount: 180000, validUntil: validUntil.toISOString(),
+        version: 2, amount: 180000,
+        ...(source === 'supplied' ? { validUntil: validUntil.toISOString() } : {}),
       })).rejects.toThrow('Thời hạn báo giá (validUntil) phải lớn hơn thời điểm hiện tại');
       expect(prismaMock.$transaction).toHaveBeenCalledOnce();
       expect(prismaMock.bid.update).not.toHaveBeenCalled();
@@ -280,7 +309,9 @@ describe('BidsService', () => {
       ).rejects.toThrow(ConflictException);
     });
 
-    it('should revise bid, save revision history, increment version and emit bid.revised', async () => {
+    it.each(['supplied', 'inherited', 'none'])('revises a bid with a %s deadline and records one revision', async (source) => {
+      const futureDeadline = new Date(Date.now() + 60000);
+      const validUntil = source === 'none' ? null : futureDeadline;
       const existingBid = {
         id: 'bid-1',
         biddingRoundId: 'round-1',
@@ -288,7 +319,7 @@ describe('BidsService', () => {
         workerId: 'worker-1',
         amount: 250000,
         message: 'Gia cu',
-        validUntil: null,
+        validUntil: source === 'inherited' ? futureDeadline : null,
         status: 'active',
         version: 1,
         submittedAt: new Date(),
@@ -316,12 +347,11 @@ describe('BidsService', () => {
       };
       prismaMock.bid.update.mockResolvedValue(updatedBid);
 
-      const validUntil = new Date(Date.now() + 60000);
       const result = await service.reviseBid('worker-1', 'bid-1', {
         version: 1,
         amount: 220000,
         message: 'Gia moi',
-        validUntil: validUntil.toISOString(),
+        ...(source === 'supplied' ? { validUntil: futureDeadline.toISOString() } : {}),
       });
 
       expect(result.amount).toBe(220000);
@@ -392,14 +422,14 @@ describe('BidsService', () => {
   describe('checkEligibility (BID-06)', () => {
     it.each(['active', 'expired'])('allows acceptance of an expired %s bid while blocking creation', async (status) => {
       prismaMock.bid.findUnique.mockResolvedValue({
-        id: 'bid-1', serviceRequestId: 'req-1', workerId: 'worker-1', status, amount: 250000,
+        id: 'bid-1', serviceRequestId: 'req-1', workerId: 'worker-1', status, amount: 250000.5,
         validUntil: new Date(Date.now() - 1000), biddingRound: { status: 'closed' },
       });
       const identity = { requestId: 'req-1', workerId: 'worker-1' };
 
       await expect(service.checkEligibility('bid-1', identity)).resolves.toMatchObject({ eligible: false });
       await expect(service.checkEligibility('bid-1', { ...identity, purpose: 'accept-proposal' }))
-        .resolves.toMatchObject({ eligible: true, bid: { amount: 250000, status } });
+        .resolves.toMatchObject({ eligible: true, bid: { amount: 250000.5, status } });
     });
 
     it.each([

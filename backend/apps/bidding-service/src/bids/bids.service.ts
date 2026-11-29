@@ -46,6 +46,14 @@ export const MIN_REVISION_INTERVAL_MS =
       ? 0
       : 2 * 60 * 1000; // 2 phút
 
+function assertValidUntil(validUntil: Date | null, now: Date): void {
+  if (validUntil && !(validUntil > now)) {
+    throw new BadRequestException(
+      'Thời hạn báo giá (validUntil) phải lớn hơn thời điểm hiện tại',
+    );
+  }
+}
+
 @Injectable()
 export class BidsService {
   private readonly logger = new Logger(BidsService.name);
@@ -209,14 +217,8 @@ export class BidsService {
       );
     }
 
-    if (dto.validUntil) {
-      const validUntilDate = new Date(dto.validUntil);
-      if (validUntilDate <= now) {
-        throw new BadRequestException(
-          'Thời hạn báo giá (validUntil) phải lớn hơn thời điểm hiện tại',
-        );
-      }
-    }
+    const validUntil = dto.validUntil ? new Date(dto.validUntil) : null;
+    assertValidUntil(validUntil, now);
 
     // Check for existing bid by worker in this round before transaction
     const existingBid = await this.prisma.bid.findUnique({
@@ -243,19 +245,14 @@ export class BidsService {
             ? await tx.biddingRound.findUnique({ where: { id: round.id } })
             : round;
         let currentRound = roundInTx || round;
+        const activationTime = new Date();
 
-        if (currentRound.status === 'pending' && now >= currentRound.opensAt) {
+        if (currentRound.status === 'pending' && activationTime >= currentRound.opensAt) {
           const activated = await this.roundsService.activateRoundIfNeeded(
             currentRound,
-            now,
+            activationTime,
           );
           if (activated) currentRound = activated;
-        }
-
-        if (currentRound.status !== 'open' || now >= currentRound.closesAt) {
-          throw new BadRequestException(
-            'Phiên báo giá đã đóng hoặc đã kết thúc, không thể nộp báo giá',
-          );
         }
 
         // Re-verify worker unique bid under transaction
@@ -280,6 +277,14 @@ export class BidsService {
             'Bạn đã gửi báo giá cho yêu cầu này rồi. Vui lòng sử dụng chức năng điều chỉnh báo giá.',
           );
         }
+
+        const now = new Date();
+        if (currentRound.status !== 'open' || now < currentRound.opensAt || now >= currentRound.closesAt) {
+          throw new BadRequestException(
+            'Phiên báo giá đã đóng hoặc đã kết thúc, không thể nộp báo giá',
+          );
+        }
+        assertValidUntil(validUntil, now);
 
         // Anti-sniping: Nếu gửi báo giá trong 30 giây cuối cùng, tự động gia hạn thêm 2 phút (tối đa MAX_ANTI_SNIPING_EXTENSIONS lần)
         let currentClosesAt = currentRound.closesAt;
@@ -341,7 +346,7 @@ export class BidsService {
             where: {
               id: round.id,
               status: 'open',
-              closesAt: { gt: now },
+              closesAt: { gt: new Date() },
             },
             data: {
               bidCount: { increment: 1 },
@@ -363,6 +368,13 @@ export class BidsService {
         }
 
         // Now create bid under the acquired round lock
+        const submittedAt = new Date();
+        if (submittedAt >= currentClosesAt) {
+          throw new BadRequestException(
+            'Phiên báo giá đã đóng hoặc đã kết thúc, không thể nộp báo giá',
+          );
+        }
+        assertValidUntil(validUntil, submittedAt);
         const createdBid = await tx.bid.create({
           data: {
             biddingRoundId: round.id,
@@ -370,10 +382,10 @@ export class BidsService {
             workerId,
             amount: dto.amount,
             message: dto.message || null,
-            validUntil: dto.validUntil ? new Date(dto.validUntil) : null,
+            validUntil,
             status: 'active',
             version: 1,
-            submittedAt: now,
+            submittedAt,
           },
         });
 
@@ -468,11 +480,7 @@ export class BidsService {
     }
 
     const validUntil = dto.validUntil ? new Date(dto.validUntil) : null;
-    if (validUntil && validUntil <= now) {
-      throw new BadRequestException(
-        'Thời hạn báo giá (validUntil) phải lớn hơn thời điểm hiện tại',
-      );
-    }
+    assertValidUntil(validUntil, now);
 
     // Anti-Abuse: Giới hạn tối đa 5 lần điều chỉnh báo giá cho mỗi phiên
     if (bid.revisions.length >= MAX_BID_REVISIONS) {
@@ -519,11 +527,7 @@ export class BidsService {
             'Phiên báo giá đã kết thúc hoặc đã đóng, không thể điều chỉnh',
           );
         }
-        if (validUntil && validUntil <= revisedAt) {
-          throw new BadRequestException(
-            'Thời hạn báo giá (validUntil) phải lớn hơn thời điểm hiện tại',
-          );
-        }
+        assertValidUntil(newValidUntil, revisedAt);
 
         // Anti-sniping (tối đa MAX_ANTI_SNIPING_EXTENSIONS lần)
         const remainingMs = currentRound.closesAt.getTime() - revisedAt.getTime();
@@ -651,6 +655,7 @@ export class BidsService {
           });
         }
 
+        assertValidUntil(newValidUntil, new Date());
         // Write Outbox Event: bid.revised
         await tx.outboxEvent.create({
           data: {

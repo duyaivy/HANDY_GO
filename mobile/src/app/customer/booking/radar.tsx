@@ -34,13 +34,13 @@ import { useCandidates } from '@/features/candidates/hooks/use-candidates';
 import { useWorkerPublicProfile } from '@/features/catalog/hooks/use-worker-public-profile';
 import { ChatEntry } from '@/features/chat/chat-entry';
 import { OrdersApi } from '@/features/orders/api/orders.api';
+import { RequestPricingStatus } from '@/features/orders/components/request-pricing-status';
 import { ordersQueryKeys } from '@/features/orders/hooks/orders-query-keys';
 import { usePendingProposals } from '@/features/orders/hooks/use-pending-proposals';
-import { belowMinimumMessage, minimumPriceError, readMinimumPrice } from '@/features/orders/hooks/use-request-pricing';
+import { belowMinimumMessage, priceValidationError, useRequestPricing } from '@/features/orders/hooks/use-request-pricing';
 import { useBookingDraftStore } from '@/features/orders/stores/use-booking-draft-store';
 import { isValidBidPrice } from '@/features/orders/utils/bid-price';
 import { getCancelErrorMessage } from '@/features/orders/utils/cancel-error-message';
-import { formatPointsToVND } from '@/features/wallet/utils/formatters';
 import { isValidCoordinate } from '@/services/location/coordinates';
 import { DeviceLocationService } from '@/services/location/device-location';
 import { MapboxService } from '@/services/map/mapbox-service';
@@ -162,8 +162,8 @@ export default function CustomerBookingRadarRoute() {
 
   const {
     addressText,
-    aiRefPriceMax,
-    aiRefPriceMin,
+    aiRefPriceMax: draftAiMax,
+    aiRefPriceMin: draftAiMin,
     createdRequestId,
     description,
     latitude,
@@ -180,12 +180,15 @@ export default function CustomerBookingRadarRoute() {
   const activeRequestIdRef = React.useRef(activeRequestId);
   activeRequestIdRef.current = activeRequestId;
 
-  // PR62-04-P2: Ràng buộc serverRequestState theo requestId để tránh race condition
-  const [serverRequestState, setServerRequestState] = React.useState<{ requestId: string; data: any } | null>(null);
-  const serverRequest = (serverRequestState && serverRequestState.requestId === activeRequestId)
-    ? serverRequestState.data
-    : null;
-  const minimumPrice = readMinimumPrice(serverRequest?.minimumBidPriceSnapshot);
+  const validRequestId = activeRequestId && !activeRequestId.startsWith('req-mock') ? activeRequestId : null;
+  const pricing = useRequestPricing(validRequestId ?? '');
+  const serverRequest = pricing.request;
+  const minimumPrice = pricing.minimum;
+  const aiRefPriceMin = pricing.aiMin ?? (createdRequestId === activeRequestId ? draftAiMin : null);
+  const aiRefPriceMax = pricing.aiMax ?? (createdRequestId === activeRequestId ? draftAiMax : null);
+  const aiRange = aiRefPriceMin !== null && aiRefPriceMax !== null
+    ? `${aiRefPriceMin.toLocaleString('vi-VN')} - ${aiRefPriceMax.toLocaleString('vi-VN')}đ`
+    : 'Chưa có giá tham khảo';
 
   // Tọa độ GPS phiên hiện tại do người dùng chủ động nhấn nút định vị
   const [sessionGpsCoords, setSessionGpsCoords] = React.useState<{
@@ -234,7 +237,7 @@ export default function CustomerBookingRadarRoute() {
   const routeParamsBelongToCurrentRequest = !searchParams?.requestId || searchParams.requestId === activeRequestId;
   const hasParamCoords = isParamCoordsValid && routeParamsBelongToCurrentRequest;
 
-  const hasServerResponse = Boolean(serverRequestState && serverRequestState.requestId === activeRequestId);
+  const hasServerResponse = Boolean(serverRequest);
   const isServerCoordsValid = isValidCoordinate(serverRequest?.latitude, serverRequest?.longitude);
   const isDraftBelongToCurrentRequest = Boolean(createdRequestId && createdRequestId === activeRequestId);
   const isDraftLocationValid = isValidCoordinate(latitude, longitude);
@@ -253,8 +256,8 @@ export default function CustomerBookingRadarRoute() {
     if (hasServerResponse) {
       if (isServerCoordsValid) {
         return {
-          latitude: Number(serverRequest.latitude),
-          longitude: Number(serverRequest.longitude),
+          latitude: Number(serverRequest?.latitude),
+          longitude: Number(serverRequest?.longitude),
         };
       }
       // Server đã trả lời và không có tọa độ hợp lệ -> không xem tọa độ dự phòng là đã xác thực
@@ -302,83 +305,54 @@ export default function CustomerBookingRadarRoute() {
 
   // Đồng bộ tọa độ và thông tin chính xác từ yêu cầu thật trên máy chủ nếu có
   React.useEffect(() => {
-    let isMounted = true;
-    if (!activeRequestId || activeRequestId.startsWith('req-mock')) {
+    if (!serverRequest) {
       return;
     }
+    const req = serverRequest;
+    const hasValidCoords = isValidCoordinate(req.latitude, req.longitude);
+    const parsedLat = hasValidCoords ? Number(req.latitude) : null;
+    const parsedLng = hasValidCoords ? Number(req.longitude) : null;
 
-    const targetRequestId = activeRequestId;
+    // PR62-04-P2: Không ghi tọa độ mặc định Đà Nẵng vào draft store nếu backend thiếu tọa độ
+    if (hasValidCoords && parsedLat !== null && parsedLng !== null) {
+      useBookingDraftStore.getState().setAddress(
+        req.addressText || addressText,
+        parsedLat,
+        parsedLng,
+      );
+      mapRef.current?.flyTo({ latitude: parsedLat, longitude: parsedLng }, RADAR_ZOOM_LEVEL);
+    }
+    else if (req.addressText) {
+      useBookingDraftStore.setState({ addressText: req.addressText });
+    }
 
-    OrdersApi.getRequestDetail(targetRequestId)
-      .then((res) => {
-        if (!isMounted || activeRequestIdRef.current !== targetRequestId) {
-          // Bỏ qua response đến muộn của request trước (PR62-04-P2)
-          return;
-        }
-        const req = res?.data;
-        if (req) {
-          setServerRequestState({ requestId: targetRequestId, data: req });
-
-          const hasValidCoords = isValidCoordinate(req.latitude, req.longitude);
-          const parsedLat = hasValidCoords ? Number(req.latitude) : null;
-          const parsedLng = hasValidCoords ? Number(req.longitude) : null;
-
-          // PR62-04-P2: Không ghi tọa độ mặc định Đà Nẵng vào draft store nếu backend thiếu tọa độ
-          if (hasValidCoords && parsedLat !== null && parsedLng !== null) {
-            useBookingDraftStore.getState().setAddress(
-              req.addressText || addressText,
-              parsedLat,
-              parsedLng,
-            );
-            mapRef.current?.flyTo({ latitude: parsedLat, longitude: parsedLng }, RADAR_ZOOM_LEVEL);
-          }
-          else if (req.addressText) {
-            useBookingDraftStore.setState({ addressText: req.addressText });
-          }
-
-          if (req.description) {
-            useBookingDraftStore.getState().setDescription(req.description);
-          }
-          if (req.scheduledAt) {
-            useBookingDraftStore.getState().setScheduledAt(req.scheduledAt);
-          }
-          const detectedServiceName = (
-            (req as any)?.service?.name
-            || (req as any)?.serviceName
-            || (searchParams?.serviceName && searchParams.serviceName !== 'Dịch vụ tiện ích' ? searchParams.serviceName : undefined)
-            || (req.serviceId ? resolveServiceName(req.serviceId, undefined, req.description) : undefined)
-            || (req.description ? resolveServiceName(undefined, undefined, req.description) : undefined)
-          );
-          if (
-            detectedServiceName
-            && typeof detectedServiceName === 'string'
-            && detectedServiceName.trim()
-            && detectedServiceName.trim() !== 'Dịch vụ tiện ích'
-          ) {
-            useBookingDraftStore.getState().setService(req.serviceId || '', detectedServiceName.trim());
-          }
-          const minP = Number(req.aiRefPriceMin);
-          const maxP = Number(req.aiRefPriceMax);
-          if (!Number.isNaN(minP) && !Number.isNaN(maxP) && minP > 0) {
-            useBookingDraftStore.setState({
-              aiRefPriceMin: minP,
-              aiRefPriceMax: maxP,
-            });
-          }
-        }
-      })
-      .catch(() => {});
-
-    return () => {
-      isMounted = false;
-    };
-  }, [activeRequestId, addressText, searchParams?.serviceName]);
+    if (req.description) {
+      useBookingDraftStore.getState().setDescription(req.description);
+    }
+    if (req.scheduledAt) {
+      useBookingDraftStore.getState().setScheduledAt(req.scheduledAt);
+    }
+    const detectedServiceName = (
+      req.service?.name
+      || req.serviceName
+      || (searchParams?.serviceName && searchParams.serviceName !== 'Dịch vụ tiện ích' ? searchParams.serviceName : undefined)
+      || (req.serviceId ? resolveServiceName(req.serviceId, undefined, req.description) : undefined)
+      || (req.description ? resolveServiceName(undefined, undefined, req.description) : undefined)
+    );
+    if (
+      detectedServiceName
+      && typeof detectedServiceName === 'string'
+      && detectedServiceName.trim()
+      && detectedServiceName.trim() !== 'Dịch vụ tiện ích'
+    ) {
+      useBookingDraftStore.getState().setService(req.serviceId || '', detectedServiceName.trim());
+    }
+  }, [serverRequest, addressText, searchParams?.serviceName]);
   const orderCode = serverRequest?.requestCode || (activeRequestId ? (activeRequestId.length > 8 ? activeRequestId.slice(0, 8) : activeRequestId) : '---');
 
   const [isCancelling, setIsCancelling] = React.useState(false);
 
   // Real-time Candidates Aggregation Query (MOB-03)
-  const validRequestId = (activeRequestId && !activeRequestId.startsWith('req-mock') ? activeRequestId : null);
   const {
     bids,
     biddingStatus,
@@ -762,8 +736,8 @@ export default function CustomerBookingRadarRoute() {
     return [...bids]
       .filter((b: BidCandidate) => !b.status || b.status === 'active')
       .sort((a, b) => {
-        const isValidA = isValidBidPrice(a.amount) && Number.isInteger(Number(a.amount));
-        const isValidB = isValidBidPrice(b.amount) && Number.isInteger(Number(b.amount));
+        const isValidA = isValidBidPrice(a.amount) && priceValidationError(a.amount, null) === null;
+        const isValidB = isValidBidPrice(b.amount) && priceValidationError(b.amount, null) === null;
 
         // P2-06 & PR62-05-P2: Đặt giá không hợp lệ/thiếu giá ở cuối danh sách thay vì quy về 0
         if (isValidA && !isValidB)
@@ -798,7 +772,7 @@ export default function CustomerBookingRadarRoute() {
           completionRate,
           price: validPrice,
           priceText: isValidPrice ? `${validPrice.toLocaleString('vi-VN')}đ` : 'Không có giá hợp lệ',
-          isPriceValid: isValidPrice && Number.isInteger(validPrice) && (minimumPrice === null || validPrice >= minimumPrice),
+          isPriceValid: isValidPrice && priceValidationError(b.amount, minimumPrice) === null,
           distance: typeof b.workerProfile?.distanceKm === 'number'
             ? `${b.workerProfile.distanceKm.toFixed(1)}km`
             : 'Gần bạn',
@@ -812,7 +786,7 @@ export default function CustomerBookingRadarRoute() {
 
   // Map AI Recommendations (Section B)
   const mappedRecommendations: DisplayWorkerCandidate[] = React.useMemo(() => {
-    const advisoryPrice = typeof aiRefPriceMin === 'number' && aiRefPriceMin > 0 ? aiRefPriceMin : 200000;
+    const advisoryPrice = pricing.aiMin ?? 200000;
     const defaultRecPrice = Math.max(advisoryPrice, minimumPrice ?? 0);
     return recommendations.map((r: RecommendationCandidate) => {
       const completedOrders = r.workerProfile?.completedOrderCount ?? 0;
@@ -842,7 +816,7 @@ export default function CustomerBookingRadarRoute() {
         rank: r.rank,
       };
     });
-  }, [recommendations, aiRefPriceMin, minimumPrice]);
+  }, [recommendations, pricing.aiMin, minimumPrice]);
 
   // Combined candidates or test fallback
   const allCandidatesList = [...mappedBids, ...mappedRecommendations];
@@ -856,42 +830,16 @@ export default function CustomerBookingRadarRoute() {
       Alert.alert('Báo giá không hợp lệ', FRACTIONAL_BID_MESSAGE);
       return;
     }
-    if (minimumPrice !== null && worker.price < minimumPrice) {
-      Alert.alert('Giá đề xuất không hợp lệ', belowMinimumMessage(minimumPrice));
+    const priceError = priceValidationError(worker.price, minimumPrice);
+    if (priceError) {
+      Alert.alert('Giá đề xuất không hợp lệ', priceError);
       return;
     }
-    // PR62-05-P2: Báo giá không hợp lệ (null, 0, NaN, âm) không được phép tạo proposal
-    if (worker.selectionSource === 'bid' && (!isValidBidPrice(worker.price) || worker.isPriceValid === false)) {
-      Alert.alert(
-        'Báo giá không hợp lệ',
-        'Báo giá từ thợ không có giá hợp lệ (giá phải lớn hơn 0). Không thể tạo đề xuất từ báo giá này.',
-        [{ text: 'Đóng', style: 'cancel' }],
-      );
-      return;
-    }
-
-    if (!begin(worker.id))
+    const targetRequestId = validRequestId;
+    if (!targetRequestId || !pricing.canSubmit || worker.isPriceValid === false || !begin(worker.id))
       return;
     setIsSubmitting(true);
-    let targetRequestId = searchParams?.requestId || createdRequestId || resolvedRequestId;
     try {
-      if (!targetRequestId) {
-        const fallbackId = await fetchLatestActiveRequestId();
-        if (fallbackId) {
-          targetRequestId = fallbackId;
-        }
-      }
-
-      if (!targetRequestId || targetRequestId.startsWith('req-mock')) {
-        fail(worker.id);
-        Alert.alert(
-          'Không tìm thấy yêu cầu dịch vụ',
-          'Chưa xác định được yêu cầu dịch vụ hợp lệ để gửi đề xuất cho thợ. Vui lòng quay lại tạo yêu cầu.',
-          [{ text: 'Đóng', style: 'cancel' }],
-        );
-        return;
-      }
-
       // Enforce strict XOR validation for Proposal Source (MOB-06 / Contract Section 17)
       let proposalPayload: CreateBookingProposalPayload;
 
@@ -913,13 +861,12 @@ export default function CustomerBookingRadarRoute() {
         if (!worker.sourceMatchResultId) {
           throw new Error('Nguồn gợi ý không hợp lệ: thiếu sourceMatchResultId');
         }
-        const agreedPrice = worker.price > 0 ? worker.price : 200000;
         proposalPayload = {
           serviceRequestId: targetRequestId,
           workerUserId: worker.id,
           selectionSource: 'recommendation',
           sourceMatchResultId: worker.sourceMatchResultId,
-          agreedPrice,
+          agreedPrice: worker.price,
           agreedScope: displayServiceName || serviceName || description || `Khách hàng chọn thợ gợi ý AI ${worker.name}`,
           scheduledAt: scheduledAt || undefined,
         };
@@ -955,17 +902,9 @@ export default function CustomerBookingRadarRoute() {
       );
     }
     catch (err: unknown) {
-      const confirmedMinimum = minimumPriceError(err);
+      const confirmedMinimum = activeRequestIdRef.current === targetRequestId ? pricing.applyMinimumError(err) : null;
       if (confirmedMinimum !== null) {
         fail(worker.id);
-        const requestId = targetRequestId;
-        if (requestId) {
-          void OrdersApi.getRequestDetail(requestId).then(({ data }) => {
-            if (data && activeRequestIdRef.current === requestId) {
-              setServerRequestState({ requestId, data });
-            }
-          }).catch(() => {});
-        }
         Alert.alert('Không thể gửi đề xuất', belowMinimumMessage(confirmedMinimum));
         return;
       }
@@ -1306,13 +1245,9 @@ export default function CustomerBookingRadarRoute() {
             Khoảng giá AI tham khảo
           </Text>
           <Text className="mt-0.5 text-2xl font-black text-neutral-900 dark:text-white">
-            {aiRefPriceMin.toLocaleString('vi-VN')}
-            {' '}
-            -
-            {aiRefPriceMax.toLocaleString('vi-VN')}
-            đ
+            {aiRange}
           </Text>
-          {minimumPrice !== null && <Text>{`Giá báo tối thiểu ${formatPointsToVND(minimumPrice)}`}</Text>}
+          {validRequestId && <RequestPricingStatus pricing={pricing} />}
         </View>
 
         {/* Danh sách Ứng viên thực tế */}
@@ -1509,7 +1444,7 @@ export default function CustomerBookingRadarRoute() {
                                     <Pressable
                                       testID={idx === 0 ? 'radar-select-worker-btn' : undefined}
                                       onPress={() => handleSelectWorkerAndSendProposal(worker)}
-                                      disabled={isSubmitting || isWorkerProposed(worker.id) || worker.isPriceValid === false}
+                                      disabled={!pricing.canSubmit || isSubmitting || isWorkerProposed(worker.id) || worker.isPriceValid === false}
                                       className={`min-h-10 shrink-0 items-center justify-center rounded-xl px-4 ${
                                         worker.isPriceValid === false
                                           ? 'bg-neutral-200 opacity-60 dark:bg-neutral-800'
@@ -1693,7 +1628,7 @@ export default function CustomerBookingRadarRoute() {
                                       <Pressable
                                         testID={globalIdx === 0 ? 'radar-select-worker-btn' : undefined}
                                         onPress={() => handleSelectWorkerAndSendProposal(worker)}
-                                        disabled={isSubmitting || isWorkerProposed(worker.id)}
+                                        disabled={!pricing.canSubmit || isSubmitting || isWorkerProposed(worker.id)}
                                         className={`min-h-10 shrink-0 items-center justify-center rounded-xl px-4 ${
                                           isWorkerProposed(worker.id)
                                             ? 'bg-neutral-200 dark:bg-neutral-800'
@@ -1767,7 +1702,7 @@ export default function CustomerBookingRadarRoute() {
                                   <Pressable
                                     testID="radar-select-worker-btn"
                                     onPress={() => handleSelectWorkerAndSendProposal(displayList[0])}
-                                    disabled={isSubmitting || isWorkerProposed(displayList[0].id)}
+                                    disabled={!pricing.canSubmit || isSubmitting || isWorkerProposed(displayList[0].id)}
                                     className={`rounded-lg px-3 py-1.5 ${
                                       isWorkerProposed(displayList[0].id)
                                         ? 'bg-neutral-200 dark:bg-neutral-800'
@@ -1866,11 +1801,7 @@ export default function CustomerBookingRadarRoute() {
                   </Text>
                 </View>
                 <Text className="mt-2 text-lg font-extrabold text-neutral-900 dark:text-white">
-                  {aiRefPriceMin.toLocaleString('vi-VN')}
-                  {' '}
-                  -
-                  {aiRefPriceMax.toLocaleString('vi-VN')}
-                  đ
+                  {aiRange}
                 </Text>
               </View>
 

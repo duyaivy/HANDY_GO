@@ -13,7 +13,8 @@ import Svg, { Path } from 'react-native-svg';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
 import { ChatEntry } from '@/features/chat/chat-entry';
-import { belowMinimumMessage, LEGACY_MINIMUM_BID, MAX_VND_AMOUNT, minimumPriceError, useRequestPricing } from '@/features/orders/hooks/use-request-pricing';
+import { RequestPricingStatus } from '@/features/orders/components/request-pricing-status';
+import { MAX_VND_AMOUNT, priceValidationError, useRequestPricing } from '@/features/orders/hooks/use-request-pricing';
 import { formatPointsToVND } from '@/features/wallet/utils/formatters';
 import { isBeforeDeadline, useDeadlineClock } from '../hooks/use-deadline-clock';
 import {
@@ -52,8 +53,6 @@ function WorkerBidModalForm({
 }: WorkerBidModalProps & { bidQuery: ReturnType<typeof useMyBidForRequest> }) {
   const requestId = request?.id || '';
   const pricing = useRequestPricing(requestId, visible);
-  const [serverMinimum, setServerMinimum] = React.useState<number | null>(null);
-  const minimum = serverMinimum ?? (pricing.data ? (pricing.data.minimum ?? LEGACY_MINIMUM_BID) : null);
 
   const { data: roundStatus, isLoading: isLoadingStatus, isError: isStatusError } = useRoundStatus(
     requestId,
@@ -68,8 +67,8 @@ function WorkerBidModalForm({
   const [amountStr, setAmountStr] = React.useState(() => effectiveBid?.status === 'active' ? String(effectiveBid.amount) : '');
   const [message, setMessage] = React.useState(() => effectiveBid?.status === 'active' ? effectiveBid.message || '' : '');
   const amount = Number(amountStr);
-  const belowMinimum = minimum !== null && amountStr !== '' && amount < minimum;
-  const validAmount = Number.isSafeInteger(amount) && amount > 0 && amount <= MAX_VND_AMOUNT && !belowMinimum;
+  const validationError = amountStr ? priceValidationError(amountStr, pricing.minimum) : null;
+  const validAmount = amountStr !== '' && validationError === null;
 
   const deadline = roundStatus?.closesAt ?? request?.biddingClosesAt;
   const { now } = useDeadlineClock(visible ? [deadline] : []);
@@ -108,13 +107,7 @@ function WorkerBidModalForm({
   const isCooldownActive = cooldownRemainingSec > 0;
   const canRevise = Boolean(effectiveBid && effectiveBid.status === 'active' && revisionsLeft > 0 && !isCooldownActive);
 
-  const handleFormatAmount = (text: string) => {
-    // Only allow numbers
-    const clean = text.replace(/\D/g, '');
-    setAmountStr(clean);
-  };
-
-  const displayFormattedAmount = Number.isSafeInteger(amount) && amount > 0 ? formatPointsToVND(amount) : '';
+  const displayFormattedAmount = validAmount ? formatPointsToVND(amount) : '';
 
   const handleSubmit = async () => {
     // Recheck at the interaction boundary, including a deadline crossed before the timer rendered.
@@ -122,7 +115,7 @@ function WorkerBidModalForm({
       Alert.alert('Không thể gửi báo giá', 'Phiên đã kết thúc hoặc trạng thái báo giá chưa sẵn sàng. Vui lòng tải lại.');
       return;
     }
-    if (!validAmount || !pricing.data) {
+    if (!validAmount || !pricing.canSubmit) {
       return;
     }
 
@@ -166,10 +159,7 @@ function WorkerBidModalForm({
       onClose();
     }
     catch (err: any) {
-      const confirmedMinimum = minimumPriceError(err);
-      if (confirmedMinimum !== null) {
-        setServerMinimum(confirmedMinimum);
-        void pricing.refetch();
+      if (pricing.applyMinimumError(err) !== null) {
         return;
       }
       const msg = err?.response?.data?.message || err?.message || 'Có lỗi xảy ra, vui lòng thử lại';
@@ -278,9 +268,9 @@ function WorkerBidModalForm({
                 <Text className="mt-1 text-sm font-semibold text-neutral-900 dark:text-white">
                   {request.description || 'Không có mô tả chi tiết'}
                 </Text>
-                {minimum !== null && <Text>{`Giá báo tối thiểu ${formatPointsToVND(minimum)}`}</Text>}
-                {pricing.data?.aiMin && pricing.data.aiMax
-                  ? <Text>{`Khoảng giá AI tham khảo ${formatPointsToVND(pricing.data.aiMin)}–${formatPointsToVND(pricing.data.aiMax)}`}</Text>
+                <RequestPricingStatus pricing={pricing} />
+                {pricing.aiMin && pricing.aiMax
+                  ? <Text>{`Khoảng giá AI tham khảo ${formatPointsToVND(pricing.aiMin)}–${formatPointsToVND(pricing.aiMax)}`}</Text>
                   : null}
                 {request.addressText && (
                   <Text className="mt-1.5 text-xs text-neutral-500" numberOfLines={2}>
@@ -356,15 +346,15 @@ function WorkerBidModalForm({
                 editable={canEdit}
                 keyboardType="numeric"
                 value={amountStr}
-                onChangeText={handleFormatAmount}
+                onChangeText={setAmountStr}
                 placeholder="Nhập số tiền (VD: 250000)"
                 placeholderTextColor="#9CA3AF"
                 className={`h-12 rounded-xl border border-neutral-300 px-4 text-base font-bold dark:border-neutral-700 ${
                   effectiveBid?.status === 'withdrawn' ? 'bg-neutral-200 text-neutral-500 dark:bg-neutral-800 dark:text-neutral-500' : 'bg-neutral-50 text-neutral-900 dark:bg-neutral-800 dark:text-white'
                 }`}
               />
-              {belowMinimum
-                ? <Text className="mt-1 text-red-600">{belowMinimumMessage(minimum)}</Text>
+              {validationError
+                ? <Text className="mt-1 text-red-600">{validationError}</Text>
                 : displayFormattedAmount
                   ? (
                       <Text className="mt-1 text-sm font-black text-[#F5A524]">
@@ -376,7 +366,7 @@ function WorkerBidModalForm({
                 value={amountStr}
                 maxAmount={MAX_VND_AMOUNT}
                 disabled={!canEdit || isSubmitting || Boolean(effectiveBid && !canRevise)}
-                onSelect={handleFormatAmount}
+                onSelect={setAmountStr}
               />
             </View>
 
@@ -421,12 +411,6 @@ function WorkerBidModalForm({
                 {bidQuery.isError && <Button label="Thử lại" onPress={() => { void bidQuery.refetch(); }} />}
               </View>
             )}
-            {!pricing.data && (
-              <View>
-                <Text>{pricing.isError ? 'Không tải được giá của yêu cầu. Vui lòng thử lại.' : 'Đang kiểm tra giá của yêu cầu…'}</Text>
-                {pricing.isError && <Button label="Tải lại giá" onPress={() => { void pricing.refetch(); }} />}
-              </View>
-            )}
             <ChatEntry enabled={visible} bidId={effectiveBid?.id} name="Khách hàng" onOpen={onClose} />
             {/* Action Buttons */}
             <View className="gap-2.5 pb-4">
@@ -434,7 +418,7 @@ function WorkerBidModalForm({
                 variant="primary"
                 accessibilityRole="button"
                 onPress={handleSubmit}
-                disabled={isSubmitting || !canEdit || !pricing.data || !validAmount || (effectiveBid?.status === 'active' && !canRevise)}
+                disabled={isSubmitting || !canEdit || !pricing.canSubmit || !validAmount || (effectiveBid?.status === 'active' && !canRevise)}
                 loading={isSubmitting}
                 label={
                   effectiveBid?.status === 'withdrawn'

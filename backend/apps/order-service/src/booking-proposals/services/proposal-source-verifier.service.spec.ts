@@ -80,7 +80,7 @@ describe('ProposalSourceVerifierService (BE-10)', () => {
     it('uses the authenticated acceptance policy for a source bid that has expired', async () => {
       mockFetch.mockResolvedValueOnce({
         status: 200,
-        json: async () => ({ data: { eligible: true, bid: { status: 'expired', amount: 150000 } } }),
+        json: async () => ({ data: { eligible: true, bid: { status: 'expired', amount: 150000.5 } } }),
       });
 
       await expect(service.verifyProposalSource(acceptanceParams)).resolves.toBeUndefined();
@@ -90,14 +90,16 @@ describe('ProposalSourceVerifierService (BE-10)', () => {
     });
 
     it.each([
-      [150000.50, HttpStatus.SERVICE_UNAVAILABLE, 'SERVICE_UNAVAILABLE'],
+      [150000.50, HttpStatus.BAD_REQUEST, 'INVALID_STATE_TRANSITION'],
+      [10000000000, HttpStatus.BAD_REQUEST, 'INVALID_STATE_TRANSITION'],
       [500, HttpStatus.BAD_REQUEST, 'BID_PRICE_BELOW_MINIMUM'],
-    ])('rejects an invalid source amount of %s at acceptance on a legacy request', async (amount, status, code) => {
+      [undefined, HttpStatus.SERVICE_UNAVAILABLE, 'SERVICE_UNAVAILABLE'],
+    ])('rejects an invalid source amount of %s for a new legacy proposal', async (amount, status, code) => {
       mockFetch.mockResolvedValueOnce({
         status: 200,
         json: async () => ({ data: { eligible: true, bid: { amount } } }),
       });
-      await expect(service.verifyProposalSource(acceptanceParams)).rejects.toMatchObject({
+      await expect(service.verifyProposalSource(validParams)).rejects.toMatchObject({
         status, response: { code },
       });
     });
@@ -166,9 +168,9 @@ describe('ProposalSourceVerifierService (BE-10)', () => {
       });
     });
 
-    it('throws 503 fail-closed when Bidding Service returns 500 error', async () => {
+    it.each([403, 500])('throws 503 when Bidding Service cannot authenticate or respond (%s)', async (status) => {
       mockFetch.mockResolvedValueOnce({
-        status: 500,
+        status,
       });
 
       await expect(service.verifyProposalSource(validParams)).rejects.toMatchObject({

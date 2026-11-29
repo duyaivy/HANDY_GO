@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { ServiceUnavailableException } from '@nestjs/common';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '@prisma/order-client';
 import { expect, it, vi } from 'vitest';
@@ -37,6 +38,8 @@ it.skipIf(!connectionString)(
     const proposals = new BookingProposalsService(prisma, verifier, outbox);
     const orders = new OrdersService(prisma, outbox, undefined, verifier);
     const requestId = randomUUID();
+    const legacyRequestId = randomUUID();
+    const requestIds = [requestId, legacyRequestId];
     const customer = randomUUID();
     const worker = randomUUID();
 
@@ -113,21 +116,71 @@ it.skipIf(!connectionString)(
       });
       expect(events).toHaveLength(1);
       expect(events[0]?.payload).toMatchObject({ agreedPrice: '150000' });
+
+      await prisma.serviceRequest.create({
+        data: {
+          id: legacyRequestId,
+          requestCode: `PRICE-${legacyRequestId.slice(0, 12)}`,
+          customerUserId: customer,
+          serviceId: randomUUID(),
+          status: 'bidding_closed',
+          selectionExpiresAt: new Date(Date.now() + 60_000),
+        },
+      });
+      const historical = await prisma.bookingProposal.create({
+        data: {
+          ...terms,
+          serviceRequestId: legacyRequestId,
+          agreedPrice: 999,
+          customerUserId: customer,
+          status: 'proposed',
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+      });
+      const outboxCount = await prisma.outboxEvent.count();
+      vi.mocked(verifier.verifyProposalSource).mockRejectedValueOnce(new ServiceUnavailableException());
+      await expect(orders.acceptProposal(historical.id, worker)).rejects.toMatchObject({ status: 503 });
+
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.mocked(verifier.verifyProposalSource).mockImplementationOnce(async () => {
+          vi.setSystemTime(historical.expiresAt);
+        });
+        await expect(orders.acceptProposal(historical.id, worker)).rejects.toMatchObject({
+          response: { code: 'DEADLINE_EXPIRED' },
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(await prisma.order.count({ where: { serviceRequestId: legacyRequestId } })).toBe(0);
+      expect(await prisma.bookingProposal.findUnique({ where: { id: historical.id } })).toMatchObject({ status: 'proposed' });
+      expect(await prisma.serviceRequest.findUnique({ where: { id: legacyRequestId } })).toMatchObject({ status: 'bidding_closed' });
+      expect(await prisma.outboxEvent.count()).toBe(outboxCount);
+
+      await expect(orders.acceptProposal(historical.id, worker)).resolves.toMatchObject({ agreedPrice: '999' });
+      const legacyOrder = await prisma.order.findUniqueOrThrow({ where: { serviceRequestId: legacyRequestId } });
+      expect(legacyOrder.agreedPrice.toString()).toBe('999');
+      const legacyEvents = await prisma.outboxEvent.findMany({
+        where: { aggregateId: legacyOrder.id, eventType: 'order.created' },
+      });
+      expect(legacyEvents).toHaveLength(1);
+      expect(legacyEvents[0]?.payload).toMatchObject({ agreedPrice: '999' });
     } finally {
       try {
         const orders = await prisma.order.findMany({
-          where: { serviceRequestId: requestId },
+          where: { serviceRequestId: { in: requestIds } },
           select: { id: true },
         });
         const proposals = await prisma.bookingProposal.findMany({
-          where: { serviceRequestId: requestId },
+          where: { serviceRequestId: { in: requestIds } },
           select: { id: true },
         });
         await prisma.outboxEvent.deleteMany({
           where: {
             aggregateId: {
               in: [
-                requestId,
+                ...requestIds,
                 ...orders.map((row) => row.id),
                 ...proposals.map((row) => row.id),
               ],
@@ -138,12 +191,12 @@ it.skipIf(!connectionString)(
           where: { orderId: { in: orders.map((row) => row.id) } },
         });
         await prisma.order.deleteMany({
-          where: { serviceRequestId: requestId },
+          where: { serviceRequestId: { in: requestIds } },
         });
         await prisma.bookingProposal.deleteMany({
-          where: { serviceRequestId: requestId },
+          where: { serviceRequestId: { in: requestIds } },
         });
-        await prisma.serviceRequest.deleteMany({ where: { id: requestId } });
+        await prisma.serviceRequest.deleteMany({ where: { id: { in: requestIds } } });
       } finally {
         await prisma.$disconnect();
       }

@@ -46,6 +46,8 @@ export type ServiceRequest = {
   requestCode: string;
   customerUserId: string;
   serviceId?: string | null;
+  service?: { name?: string | null } | null;
+  serviceName?: string | null;
   description?: string | null;
   scheduledAt?: string | null;
   aiRefPriceMin?: number | string | null;

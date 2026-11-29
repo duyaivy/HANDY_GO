@@ -1,8 +1,10 @@
 import type { BidDetail } from '@/features/bidding/api/worker-bidding.api';
+import type { ServiceRequest } from '@/features/orders/types/order.types';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import * as React from 'react';
 import { Alert } from 'react-native';
+import { OrdersApi } from '@/features/orders/api/orders.api';
 import { ApiError } from '@/services/api/api-error';
 import { AdjustBidModal } from '../components/adjust-bid-modal';
 
@@ -11,13 +13,15 @@ let mockBidDetailData: any;
 let mockBidDetailLoading = false;
 let mockBidDetailError = false;
 const mockRefetchBidDetail = jest.fn();
-const mockRefetchPricing = jest.fn();
-let mockPricingData: { minimum?: number | null } | undefined;
-
-jest.mock('@/features/orders/hooks/use-request-pricing', () => ({
-  ...jest.requireActual('@/features/orders/hooks/use-request-pricing'),
-  useRequestPricing: () => ({ data: mockPricingData, refetch: mockRefetchPricing }),
-}));
+const pricingRequest: ServiceRequest = {
+  id: 'req-456',
+  requestCode: 'REQ',
+  customerUserId: 'customer',
+  status: 'open_for_bidding',
+  createdAt: '2026-11-16T10:00:00Z',
+  minimumBidPriceSnapshot: 150000,
+};
+const pricingKey = ['orders', 'request-pricing', 'req-456'];
 
 jest.mock('@/features/bidding/hooks/use-worker-bidding', () => ({
   useReviseBid: () => ({
@@ -65,15 +69,17 @@ describe('AdjustBidModal', () => {
     mockBidDetailData = undefined;
     mockBidDetailLoading = false;
     mockBidDetailError = false;
-    mockPricingData = { minimum: 150000 };
     queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+      defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } },
     });
+    queryClient.setQueryData(pricingKey, pricingRequest);
+    jest.spyOn(OrdersApi, 'getRequestDetail').mockResolvedValue({ statusCode: 200, message: 'OK', data: pricingRequest });
     jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   });
 
   afterEach(() => {
     queryClient.clear();
+    jest.restoreAllMocks();
   });
 
   it('renders current bid amount and remaining revisions', () => {
@@ -141,9 +147,8 @@ describe('AdjustBidModal', () => {
   it.each([
     [150000, 149999, '150.000'],
     [null, 500, '1.000'],
-    [undefined, 500, '1.000'],
   ])('enforces the correct floor for a loaded minimum of %s', async (minimum, belowFloor, displayFloor) => {
-    mockPricingData = { minimum };
+    queryClient.setQueryData(pricingKey, { ...pricingRequest, minimumBidPriceSnapshot: minimum });
     mockMutateAsync.mockResolvedValueOnce({ ...mockBid, amount: minimum ?? 1000 });
     render(
       <AdjustBidModal
@@ -173,10 +178,22 @@ describe('AdjustBidModal', () => {
   });
 
   it('waits for pricing before allowing a revision', () => {
-    mockPricingData = undefined;
+    queryClient.removeQueries({ queryKey: pricingKey });
+    jest.mocked(OrdersApi.getRequestDetail).mockImplementationOnce(() => new Promise(() => {}));
     render(<AdjustBidModal visible onClose={jest.fn()} bid={mockBid} requestId="req-456" />, { wrapper });
     expect(screen.getByTestId('submit-adjust-bid-btn')).toBeDisabled();
     expect(screen.queryByText(/Giá báo tối thiểu/)).toBeNull();
+  });
+
+  it('keeps a legacy fractional bid visible and blocks fractional input', () => {
+    render(<AdjustBidModal visible onClose={jest.fn()} bid={{ ...mockBid, amount: 250000.5 }} requestId="req-456" />, { wrapper });
+    const input = screen.getByPlaceholderText('Nhập số tiền (VNĐ)');
+    expect(input).toHaveDisplayValue('250000.5');
+    expect(screen.getByText('Báo giá hiện tại: 250.000,5 đ')).toBeTruthy();
+    fireEvent.changeText(input, '250000,5');
+    expect(input).toHaveDisplayValue('250000,5');
+    expect(screen.getByTestId('submit-adjust-bid-btn')).toBeDisabled();
+    expect(mockMutateAsync).not.toHaveBeenCalled();
   });
 
   it('uses the server-confirmed floor over the snapshot after a price rejection', async () => {
@@ -187,7 +204,7 @@ describe('AdjustBidModal', () => {
     render(<AdjustBidModal visible onClose={jest.fn()} bid={mockBid} requestId="req-456" />, { wrapper });
     fireEvent.press(screen.getByTestId('submit-adjust-bid-btn'));
     expect(await screen.findByText('Giá báo tối thiểu 300.000 đ')).toBeTruthy();
-    expect(mockRefetchPricing).toHaveBeenCalledTimes(1);
+    expect(OrdersApi.getRequestDetail).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('submit-adjust-bid-btn')).toBeDisabled();
   });
 

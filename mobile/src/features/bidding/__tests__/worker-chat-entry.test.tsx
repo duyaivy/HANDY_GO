@@ -5,7 +5,7 @@ import { WorkerBidModal } from '../components/worker-bid-modal';
 let mockBid: { id: string; status: string } | undefined;
 jest.mock('@/features/orders/hooks/use-request-pricing', () => ({
   ...jest.requireActual('@/features/orders/hooks/use-request-pricing'),
-  useRequestPricing: () => ({ data: { minimum: null } }),
+  useRequestPricing: () => ({ minimum: 1000, canSubmit: true, status: 'legacy' }),
 }));
 jest.mock('../hooks/use-worker-bidding', () => ({
   useRoundStatus: () => ({ data: { status: 'open' } }),

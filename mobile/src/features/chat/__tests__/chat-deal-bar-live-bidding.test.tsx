@@ -27,7 +27,10 @@ jest.mock('@/stores/use-auth-store', () => ({
 }));
 jest.mock('@/features/candidates/api/candidates.api', () => ({ CandidatesApi: { getCandidatesData: jest.fn() } }));
 jest.mock('@/features/orders/api/orders.api', () => ({
-  OrdersApi: { getProposalsForRequest: jest.fn().mockResolvedValue({ data: [] }) },
+  OrdersApi: {
+    getProposalsForRequest: jest.fn().mockResolvedValue({ data: [] }),
+    getRequestDetail: jest.fn().mockResolvedValue({ data: { minimumBidPriceSnapshot: null } }),
+  },
 }));
 jest.mock('@/features/bidding/hooks/use-worker-bidding', () => ({
   useMyBidForRequest: () => ({ data: undefined }),

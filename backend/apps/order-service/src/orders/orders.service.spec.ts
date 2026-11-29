@@ -275,6 +275,19 @@ describe('OrdersService', () => {
   describe('acceptProposal', () => {
     afterEach(() => vi.useRealTimers());
 
+    it('rejects a stored fractional legacy agreement before writing an order', async () => {
+      txMock.bookingProposal.findUnique.mockResolvedValue({
+        ...validProposal, agreedPrice: new Prisma.Decimal('1000.50'),
+      });
+      await expect(service.acceptProposal(mockProposalId, mockWorkerId)).rejects.toMatchObject({
+        status: 400, response: { code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION },
+      });
+      expect(verifyProposalSource).not.toHaveBeenCalled();
+      expect(txMock.order.create).not.toHaveBeenCalled();
+      expect(txMock.bookingProposal.updateMany).not.toHaveBeenCalled();
+      expect(outboxRepoMock.createEvent).not.toHaveBeenCalled();
+    });
+
     it.each([
       ['proposal', 'This booking proposal has expired'],
       ['selection', 'Selection deadline for this service request has expired'],

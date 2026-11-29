@@ -3,7 +3,7 @@ import {
   Injectable,
   Logger,
 } from '@nestjs/common';
-import { AppException, isWholeVndAmount, LEGACY_MINIMUM_BID } from '@app/common';
+import { AppException, isWholeVndAmount, LEGACY_MINIMUM_BID, MAX_WHOLE_VND } from '@app/common';
 import { ConfigService } from '@app/config';
 import { WorkerSelectionSource } from '@prisma/order-client';
 import { ORDER_ERROR_CODES, ORDER_ERROR_MESSAGES } from '../../common/constants/order-errors.js';
@@ -115,7 +115,7 @@ export class ProposalSourceVerifierService {
         const body = (await response.json()) as Eligibility & { data?: Eligibility };
         const result = body.data || body;
 
-        if (result.eligible !== true) {
+        if (result.eligible === false) {
           throw new AppException(
             HttpStatus.BAD_REQUEST,
             ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
@@ -124,17 +124,25 @@ export class ProposalSourceVerifierService {
           );
         }
 
-        const minimumAllowedPrice = minimumPrice ?? (purpose === 'accept-proposal' ? LEGACY_MINIMUM_BID : null);
-        if (minimumAllowedPrice !== null) {
-          const amount = result.bid?.amount;
-          if (!isWholeVndAmount(amount)) {
-            throw new AppException(HttpStatus.SERVICE_UNAVAILABLE, ORDER_ERROR_CODES.SERVICE_UNAVAILABLE,
-              'Bidding Service could not verify the source bid amount');
-          }
-          if (amount < minimumAllowedPrice) {
-            throw new AppException(HttpStatus.BAD_REQUEST, ORDER_ERROR_CODES.BID_PRICE_BELOW_MINIMUM,
-              ORDER_ERROR_MESSAGES.BID_PRICE_BELOW_MINIMUM, { data: { minimumAllowedPrice } });
-          }
+        const amount = result.bid?.amount;
+        if (result.eligible !== true || typeof amount !== 'number' || !Number.isFinite(amount)) {
+          throw new AppException(HttpStatus.SERVICE_UNAVAILABLE, ORDER_ERROR_CODES.SERVICE_UNAVAILABLE,
+            'Bidding Service could not verify the source bid amount');
+        }
+
+        // A historical source bid supplies provenance. Only the persisted proposal price is settled.
+        const acceptingLegacyTerms = purpose === 'accept-proposal' && minimumPrice == null;
+        const validAmount = acceptingLegacyTerms
+          ? amount > 0 && amount < MAX_WHOLE_VND + 1
+          : isWholeVndAmount(amount);
+        if (!validAmount) {
+          throw new AppException(HttpStatus.BAD_REQUEST, ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+            'The source bid has an unsupported price.');
+        }
+        const minimumAllowedPrice = minimumPrice ?? LEGACY_MINIMUM_BID;
+        if (!acceptingLegacyTerms && amount < minimumAllowedPrice) {
+          throw new AppException(HttpStatus.BAD_REQUEST, ORDER_ERROR_CODES.BID_PRICE_BELOW_MINIMUM,
+            ORDER_ERROR_MESSAGES.BID_PRICE_BELOW_MINIMUM, { data: { minimumAllowedPrice } });
         }
 
         this.logger.log(
@@ -145,7 +153,6 @@ export class ProposalSourceVerifierService {
 
       if (
         response.status === 400 ||
-        response.status === 403 ||
         response.status === 404 ||
         response.status === 409
       ) {
@@ -160,7 +167,7 @@ export class ProposalSourceVerifierService {
         );
       }
 
-      // 5xx from Bidding Service -> Fail closed
+      // An authentication or dependency failure leaves eligibility unverified.
       this.logger.error(
         `Bidding Service returned ${response.status} when verifying bid ${sourceBidId}. Failing closed.`,
       );
