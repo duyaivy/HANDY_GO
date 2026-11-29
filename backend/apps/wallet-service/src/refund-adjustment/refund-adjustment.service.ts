@@ -284,22 +284,69 @@ export class RefundAdjustmentService {
         }
       }
 
-      // --- Find original payment and lock it (A fix: lock prevents concurrent over-refund) ---
-      const original = await tx.walletTransfer.findFirst({ where: { operationId: { startsWith: `${dto.paymentId}:` }, kind: 'payment', status: 'completed' } });
-      if (!original) throw new AppException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Original payment transfer not found');
+      // --- Find all completed payment transfers (base + paid extra costs) and lock them ---
+      const originals = await tx.walletTransfer.findMany({
+        where: {
+          operationId: { startsWith: `${dto.paymentId}:` },
+          kind: 'payment',
+          status: 'completed',
+        },
+      });
+      if (originals.length === 0) {
+        throw new AppException(
+          HttpStatus.NOT_FOUND,
+          ERROR_CODES.NOT_FOUND,
+          'Original payment transfer not found',
+        );
+      }
 
-      // Lock the payment transfer row to serialize concurrent refunds on the same payment
-      await tx.$queryRaw`SELECT id FROM "wallet_service"."wallet_transfers" WHERE id = ${original.id}::uuid FOR UPDATE`;
+      const sortedOriginalIds = originals.map((o) => o.id).sort();
+      for (const transferId of sortedOriginalIds) {
+        await tx.$queryRaw`SELECT id FROM "wallet_service"."wallet_transfers" WHERE id = ${transferId}::uuid FOR UPDATE`;
+      }
 
-      const entries = await tx.walletTransaction.findMany({ where: { transferId: original.id }, orderBy: { walletId: 'asc' } });
-      const customerEntry = entries.find((entry) => entry.direction === 'debit');
-      const sources = entries.filter((entry) => entry.direction === 'credit');
-      if (!customerEntry || sources.length === 0) throw new RefundNeedsReviewException('Refund needs review: original payment postings/sources are incomplete');
+      const entries = await tx.walletTransaction.findMany({
+        where: {
+          transferId:
+            sortedOriginalIds.length === 1
+              ? sortedOriginalIds[0]!
+              : { in: sortedOriginalIds },
+        },
+        orderBy: { walletId: 'asc' },
+      });
+      const debitEntries = entries.filter((entry) => entry.direction === 'debit');
+      const creditEntries = entries.filter((entry) => entry.direction === 'credit');
+      if (debitEntries.length === 0 || creditEntries.length === 0) {
+        throw new RefundNeedsReviewException(
+          'Refund needs review: original payment postings/sources are incomplete',
+        );
+      }
 
-      const customerWallet = await tx.wallet.findUnique({ where: { id: customerEntry.walletId } });
-      if (!customerWallet || customerWallet.userId !== userId) throw new AppException(HttpStatus.FORBIDDEN, ERROR_CODES.FORBIDDEN, 'Refund owner does not match original payment');
+      const customerWalletIds = [
+        ...new Set(debitEntries.map((entry) => entry.walletId)),
+      ];
+      if (customerWalletIds.length !== 1) {
+        throw new RefundNeedsReviewException(
+          'Refund needs review: inconsistent customer wallets across payment transfers',
+        );
+      }
+      const customerWallet = await tx.wallet.findUnique({
+        where: { id: customerWalletIds[0]! },
+      });
+      if (!customerWallet || customerWallet.userId !== userId) {
+        throw new AppException(
+          HttpStatus.FORBIDDEN,
+          ERROR_CODES.FORBIDDEN,
+          'Refund owner does not match original payment',
+        );
+      }
 
-      // --- Cap check inside TX (A fix) ---
+      const totalPaid = debitEntries.reduce(
+        (sum, entry) => sum + entry.amount,
+        0n,
+      );
+
+      // --- Cap check inside TX across totalPaid (base + paid extra costs) ---
       const alreadyRefunded = await tx.walletTransfer.aggregate({
         where: {
           kind: 'refund',
@@ -308,59 +355,303 @@ export class RefundAdjustmentService {
         },
         _sum: { totalAmount: true },
       });
-      if ((alreadyRefunded._sum.totalAmount ?? 0n) + amount > customerEntry.amount) throw new AppException(HttpStatus.CONFLICT, ERROR_CODES.VALIDATION_ERROR, 'Refund exceeds original payment amount');
+      const refundedSoFar = alreadyRefunded._sum.totalAmount ?? 0n;
+      if (refundedSoFar + amount > totalPaid) {
+        throw new AppException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.VALIDATION_ERROR,
+          'Refund exceeds original payment amount',
+        );
+      }
 
-      // --- Rounding allocation (G fix: cumulative per-source) ---
-      const sourceTotal = sources.reduce((sum, e) => sum + e.amount, 0n);
-      const totalRefundedAfter = (alreadyRefunded._sum.totalAmount ?? 0n) + amount;
+      const escrowWallet = await tx.wallet.findUnique({
+        where: { systemKey: 'ORDER_ESCROW' },
+      });
+      const usesEscrow = creditEntries.some(
+        (entry) =>
+          entry.type === 'escrow_hold' ||
+          (escrowWallet !== null && entry.walletId === escrowWallet.id),
+      );
 
-      const sourceWalletIds = sources.map((s) => s.walletId);
-      const previousRecoveryRows = await tx.walletTransaction.groupBy({
+      let postings: Array<{
+        walletId: string;
+        direction: 'debit' | 'credit';
+        amount: bigint;
+        type: string;
+        referenceId: string;
+      }>;
+
+      if (!usesEscrow) {
+        // Branch A: Legacy direct-credit payment (worker + PLATFORM_FEES)
+        const legacySources = this.aggregateSourcesByWallet(creditEntries);
+        postings = await this.buildProportionalRecoveryPostings(tx, {
+          paymentId: dto.paymentId,
+          customerWalletId: customerWallet.id,
+          refundAmount: amount,
+          sources: legacySources,
+          targetCumulativeTotal: refundedSoFar + amount,
+        });
+      } else {
+        if (!escrowWallet) {
+          throw new RefundNeedsReviewException(
+            'Refund needs review: ORDER_ESCROW wallet is missing',
+          );
+        }
+        if (creditEntries.some((entry) => entry.walletId !== escrowWallet.id)) {
+          throw new RefundNeedsReviewException(
+            'Refund needs review: mixed escrow and direct payment postings are unsupported',
+          );
+        }
+
+        const settlementOperationId = `settlement:${dto.paymentId}`;
+        const settlementTransfer = await tx.walletTransfer.findUnique({
+          where: { operationId: settlementOperationId },
+        });
+
+        if (!settlementTransfer || settlementTransfer.status === 'failed') {
+          // Branch B: Escrow unsettled — recover directly from ORDER_ESCROW
+          const escrowEntries = await tx.walletTransaction.findMany({
+            where: {
+              walletId: escrowWallet.id,
+              referenceId: dto.paymentId,
+              status: 'completed',
+            },
+          });
+          const held = escrowEntries
+            .filter((e) => e.direction === 'credit' && e.type === 'escrow_hold')
+            .reduce((sum, e) => sum + e.amount, 0n);
+          const refundedFromEscrow = escrowEntries
+            .filter(
+              (e) => e.direction === 'debit' && e.type === 'refund_recovery',
+            )
+            .reduce((sum, e) => sum + e.amount, 0n);
+          const releasedFromEscrow = escrowEntries
+            .filter(
+              (e) => e.direction === 'debit' && e.type === 'escrow_release',
+            )
+            .reduce((sum, e) => sum + e.amount, 0n);
+
+          if (amount > held - refundedFromEscrow - releasedFromEscrow) {
+            throw new RefundNeedsReviewException(
+              'Refund needs review: requested refund exceeds remaining escrowed funds',
+            );
+          }
+
+          postings = [
+            {
+              walletId: escrowWallet.id,
+              direction: 'debit',
+              amount,
+              type: 'refund_recovery',
+              referenceId: dto.paymentId,
+            },
+            {
+              walletId: customerWallet.id,
+              direction: 'credit',
+              amount,
+              type: 'refund_credit',
+              referenceId: dto.paymentId,
+            },
+          ];
+        } else {
+          // Branch C: Escrow settled — recover proportionally from settlement credit wallets
+          if (
+            settlementTransfer.kind !== 'settlement' ||
+            settlementTransfer.status !== 'completed'
+          ) {
+            throw new RefundNeedsReviewException(
+              `Refund needs review: settlement transfer is in unexpected state ${settlementTransfer.kind}/${settlementTransfer.status}`,
+            );
+          }
+
+          await tx.$queryRaw`SELECT id FROM "wallet_service"."wallet_transfers" WHERE id = ${settlementTransfer.id}::uuid FOR UPDATE`;
+          const settlementEntries = await tx.walletTransaction.findMany({
+            where: { transferId: settlementTransfer.id },
+            orderBy: { walletId: 'asc' },
+          });
+          const settlementCreditEntries = settlementEntries.filter(
+            (entry) => entry.direction === 'credit',
+          );
+          if (settlementCreditEntries.length === 0) {
+            throw new RefundNeedsReviewException(
+              'Refund needs review: settlement postings are incomplete',
+            );
+          }
+
+          const settlementSources = this.aggregateSourcesByWallet(
+            settlementCreditEntries,
+          );
+          const settlementSourceTotal = settlementSources.reduce(
+            (sum, s) => sum + s.amount,
+            0n,
+          );
+          const sourceWalletIds = settlementSources.map((s) => s.walletId);
+          const previousPostSettlementRows =
+            await tx.walletTransaction.groupBy({
+              by: ['walletId'],
+              where: {
+                walletId: { in: sourceWalletIds },
+                direction: 'debit',
+                type: 'refund_recovery',
+                referenceId: dto.paymentId,
+              },
+              _sum: { amount: true },
+            });
+          const postSettlementRecoveredTotal =
+            previousPostSettlementRows.reduce(
+              (sum, row) => sum + (row._sum.amount ?? 0n),
+              0n,
+            );
+          const postSettlementTargetTotal =
+            postSettlementRecoveredTotal + amount;
+          if (postSettlementTargetTotal > settlementSourceTotal) {
+            throw new RefundNeedsReviewException(
+              'Refund needs review: post-settlement refund exceeds settled amount',
+            );
+          }
+
+          postings = await this.buildProportionalRecoveryPostings(tx, {
+            paymentId: dto.paymentId,
+            customerWalletId: customerWallet.id,
+            refundAmount: amount,
+            sources: settlementSources,
+            targetCumulativeTotal: postSettlementTargetTotal,
+            previousRecoveryRows: previousPostSettlementRows,
+          });
+        }
+      }
+
+      try {
+        return await this.ledger.createBalancedTransferInTx(tx, {
+          operationId,
+          idempotencyKey,
+          kind: 'refund',
+          postings,
+        });
+      } catch (error) {
+        if (this.isRetryableSerializationError(error)) throw error;
+        throw new RefundNeedsReviewException(
+          `Refund needs review because funds could not be recovered: ${(error as Error).message}`,
+        );
+      }
+    });
+  }
+
+  private aggregateSourcesByWallet(
+    entries: Array<{ walletId: string; amount: bigint }>,
+  ): Array<{ walletId: string; amount: bigint }> {
+    const sums = new Map<string, bigint>();
+    for (const entry of entries) {
+      sums.set(entry.walletId, (sums.get(entry.walletId) ?? 0n) + entry.amount);
+    }
+    return Array.from(sums.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([walletId, amount]) => ({ walletId, amount }));
+  }
+
+  private async buildProportionalRecoveryPostings(
+    tx: Parameters<Parameters<WalletLedgerService['prisma']['$transaction']>[0]>[0],
+    input: {
+      paymentId: string;
+      customerWalletId: string;
+      refundAmount: bigint;
+      sources: Array<{ walletId: string; amount: bigint }>;
+      targetCumulativeTotal: bigint;
+      previousRecoveryRows?: Array<{
+        walletId: string;
+        _sum: { amount: bigint | null };
+      }>;
+    },
+  ) {
+    const sourceTotal = input.sources.reduce((sum, e) => sum + e.amount, 0n);
+    if (sourceTotal <= 0n || input.targetCumulativeTotal > sourceTotal) {
+      throw new RefundNeedsReviewException(
+        'Refund needs review: recovery target exceeds source total',
+      );
+    }
+
+    const sourceWalletIds = input.sources.map((s) => s.walletId);
+    let previousRecoveryRows: Array<{
+      walletId: string;
+      _sum: { amount: bigint | null };
+    }>;
+    if (input.previousRecoveryRows) {
+      previousRecoveryRows = input.previousRecoveryRows;
+    } else {
+      const queriedRows = await tx.walletTransaction.groupBy({
         by: ['walletId'],
         where: {
           walletId: { in: sourceWalletIds },
+          direction: 'debit',
           type: 'refund_recovery',
-          referenceId: dto.paymentId,
+          referenceId: input.paymentId,
         },
         _sum: { amount: true },
       });
-      const previousRecoveryMap = new Map<string, bigint>(
-        previousRecoveryRows.map((r) => [r.walletId, r._sum.amount ?? 0n]),
+      previousRecoveryRows = queriedRows;
+    }
+
+    const previousRecoveryMap = new Map<string, bigint>(
+      previousRecoveryRows.map((r) => [r.walletId, r._sum.amount ?? 0n]),
+    );
+
+    const cumulativeTargets: bigint[] = [];
+    let runningTotal = 0n;
+    for (let i = 0; i < input.sources.length; i++) {
+      const source = input.sources[i]!;
+      if (i === input.sources.length - 1) {
+        cumulativeTargets.push(input.targetCumulativeTotal - runningTotal);
+      } else {
+        const target =
+          (input.targetCumulativeTotal * source.amount) / sourceTotal;
+        cumulativeTargets.push(target);
+        runningTotal += target;
+      }
+    }
+
+    const postings: Array<{
+      walletId: string;
+      direction: 'debit' | 'credit';
+      amount: bigint;
+      type: string;
+      referenceId: string;
+    }> = [];
+    let debitSum = 0n;
+    for (let i = 0; i < input.sources.length; i++) {
+      const source = input.sources[i]!;
+      const cumulativeTarget = cumulativeTargets[i]!;
+      const alreadyRecoveredFromSource =
+        previousRecoveryMap.get(source.walletId) ?? 0n;
+      const thisRefundRecovery = cumulativeTarget - alreadyRecoveredFromSource;
+      if (thisRefundRecovery < 0n) {
+        throw new RefundNeedsReviewException(
+          'Refund needs review: inconsistent cumulative source recovery',
+        );
+      }
+      if (thisRefundRecovery > 0n) {
+        postings.push({
+          walletId: source.walletId,
+          direction: 'debit',
+          amount: thisRefundRecovery,
+          type: 'refund_recovery',
+          referenceId: input.paymentId,
+        });
+        debitSum += thisRefundRecovery;
+      }
+    }
+    if (debitSum !== input.refundAmount) {
+      throw new RefundNeedsReviewException(
+        'Refund needs review: source recovery sum does not match refund amount',
       );
-
-      // Compute cumulative target recovery for each source based on totalRefundedAfter
-      const cumulativeTargets: bigint[] = [];
-      let runningTotal = 0n;
-      for (let i = 0; i < sources.length; i++) {
-        const source = sources[i]!;
-        if (i === sources.length - 1) {
-          cumulativeTargets.push(totalRefundedAfter - runningTotal);
-        } else {
-          const target = (totalRefundedAfter * source.amount) / sourceTotal;
-          cumulativeTargets.push(target);
-          runningTotal += target;
-        }
-      }
-
-      const postings: Array<{ walletId: string; direction: 'debit' | 'credit'; amount: bigint; type: string; referenceId: string }> = [];
-      for (let i = 0; i < sources.length; i++) {
-        const source = sources[i]!;
-        const cumulativeTarget = cumulativeTargets[i]!;
-        const alreadyRecoveredFromSource = previousRecoveryMap.get(source.walletId) ?? 0n;
-        const thisRefundRecovery = cumulativeTarget - alreadyRecoveredFromSource;
-        if (thisRefundRecovery > 0n) {
-          postings.push({ walletId: source.walletId, direction: 'debit', amount: thisRefundRecovery, type: 'refund_recovery', referenceId: dto.paymentId });
-        }
-      }
-      postings.push({ walletId: customerWallet.id, direction: 'credit', amount, type: 'refund_credit', referenceId: dto.paymentId });
-
-      try {
-        return await this.ledger.createBalancedTransferInTx(tx, { operationId, idempotencyKey, kind: 'refund', postings });
-      } catch (error) {
-        if (this.isRetryableSerializationError(error)) throw error;
-        throw new RefundNeedsReviewException(`Refund needs review because funds could not be recovered: ${(error as Error).message}`);
-      }
+    }
+    postings.push({
+      walletId: input.customerWalletId,
+      direction: 'credit',
+      amount: input.refundAmount,
+      type: 'refund_credit',
+      referenceId: input.paymentId,
     });
+    return postings;
   }
 
   /**
