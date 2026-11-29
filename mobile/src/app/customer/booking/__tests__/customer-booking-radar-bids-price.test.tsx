@@ -129,8 +129,11 @@ describe('customerBookingRadarScreen - Invalid Bid Price Handling (PR62-05-P2 / 
       bidding: {
         status: 'open_for_bidding',
         items: [{
-          selectionSource: 'bid', sourceBidId: 'fractional-bid', workerUserId: 'worker-fractional',
-          amount, status: 'active',
+          selectionSource: 'bid',
+          sourceBidId: 'fractional-bid',
+          workerUserId: 'worker-fractional',
+          amount,
+          status: 'active',
         }],
       },
       matching: { status: 'completed', recommendations: [] },

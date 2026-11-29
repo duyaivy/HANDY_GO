@@ -9,6 +9,7 @@ x-app: &app
     NODE_ENV: test
     API_PREFIX: api/v1
     DATABASE_URL: postgresql://hg64:hg64_local_test@postgres:5432/hg64
+    DATABASE_URL_CATALOG: postgresql://hg64:hg64_local_test@postgres:5432/hg64?schema=catalog_service
     DATABASE_URL_ORDER: postgresql://hg64:hg64_local_test@postgres:5432/hg64?schema=order_service
     DATABASE_URL_TRACKING: postgresql://hg64:hg64_local_test@postgres:5432/hg64?schema=tracking_service
     RABBITMQ_URL: amqp://hg64:hg64_local_test@rabbitmq:5672
@@ -61,9 +62,24 @@ services:
 
   migrate:
     <<: *app
-    command: [sh, -c, 'pnpm run prisma:migrate:order && pnpm run prisma:migrate:tracking']
+    command: [sh, -c, 'pnpm run prisma:migrate:catalog && pnpm run prisma:migrate:order && pnpm run prisma:migrate:tracking']
     depends_on:
       postgres: { condition: service_healthy }
+
+  catalog-service:
+    <<: *app
+    command: [node, dist/apps/catalog-service/main.js]
+    environment:
+      <<: *app-env
+      PORT: '3003'
+      JWT_PUBLIC_KEY_PATH: /run/keys/jwt-public.pem
+    volumes:
+      - ./keys/jwt-public.pem:/run/keys/jwt-public.pem:ro
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck: *http-health
 
   order-service:
     <<: *app
@@ -72,10 +88,12 @@ services:
       <<: *app-env
       PORT: '3004'
       ORDER_ENABLE_MOCK_VERIFIER: 'true'
+      CATALOG_SERVICE_URL: http://catalog-service:3003
     ports: ['3304:3004']
     depends_on:
       migrate: { condition: service_completed_successfully }
       rabbitmq: { condition: service_healthy }
+      catalog-service: { condition: service_healthy }
     healthcheck: *http-health
 
   tracking-service:
@@ -100,7 +118,7 @@ services:
       JWT_PUBLIC_KEY_PATH: /run/keys/jwt-public.pem
       AUTH_SERVICE_URL: http://order-service:3004
       USER_TRUST_SERVICE_URL: http://order-service:3004
-      CATALOG_SERVICE_URL: http://order-service:3004
+      CATALOG_SERVICE_URL: http://catalog-service:3003
       ORDER_SERVICE_URL: http://order-service:3004
       BIDDING_SERVICE_URL: http://order-service:3004
       MATCHING_SERVICE_URL: http://order-service:3004
