@@ -12,7 +12,21 @@ export interface PaymentEventPayload {
   payload?: {
     orderId?: string;
     paymentId?: string;
-    amount?: number;
+    amount?: number | string;
+    refundAmount?: number | string;
+    paymentStatus?: string;
+    resolutionId?: string;
+    disputeResolutionId?: string;
+    [key: string]: any;
+  };
+  data?: {
+    orderId?: string;
+    paymentId?: string;
+    amount?: number | string;
+    refundAmount?: number | string;
+    paymentStatus?: string;
+    resolutionId?: string;
+    disputeResolutionId?: string;
     [key: string]: any;
   };
   [key: string]: any;
@@ -106,6 +120,140 @@ export class PaymentEventsConsumer {
     );
   }
 
+  @EventPattern(ORDER_CONSTANTS.EVENT_PAYMENT_REFUNDED)
+  async handlePaymentRefunded(
+    @Payload() data: PaymentEventPayload,
+    @Ctx() context?: any,
+  ): Promise<void> {
+    const eventType = ORDER_CONSTANTS.EVENT_PAYMENT_REFUNDED;
+    const eventId = data?.eventId ?? (data as any)?.id;
+    const body = data?.payload ?? data?.data ?? data ?? {};
+    const orderId = body?.orderId ?? data?.orderId;
+
+    if (!eventId || !orderId) {
+      this.logger.warn(
+        `Received ${eventType} without valid eventId (${eventId}) or orderId (${orderId}), rejecting without requeue`,
+      );
+      this.nackMessage(context, false);
+      return;
+    }
+
+    const resolutionId =
+      typeof body?.resolutionId === 'string' && body.resolutionId.trim()
+        ? body.resolutionId.trim()
+        : typeof body?.disputeResolutionId === 'string' &&
+            body.disputeResolutionId.trim()
+          ? body.disputeResolutionId.trim()
+          : undefined;
+
+    const targetState = this.resolveRefundTargetState(body);
+
+    try {
+      const result = await this.prisma.$transaction(async (tx) => {
+        const isNew = await this.consumedEventRepo.recordEventIfNew(
+          eventId,
+          eventType,
+          tx,
+        );
+        if (!isNew) {
+          return { duplicate: true as const };
+        }
+
+        // HG-82 dispute refunds are reconciled exclusively via payment.dispute.refund.completed
+        if (resolutionId) {
+          return {
+            duplicate: false as const,
+            skippedReason: 'dispute_refund_owned_by_hg82',
+          };
+        }
+
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`
+            SELECT id FROM order_service.orders
+            WHERE id = ${orderId}::uuid
+            FOR UPDATE
+          `;
+        }
+
+        const currentOrder =
+          typeof tx.order.findUnique === 'function'
+            ? await tx.order.findUnique({
+                where: { id: orderId },
+                select: { id: true, paymentState: true },
+              })
+            : undefined;
+
+        if (currentOrder?.paymentState === 'refunded') {
+          return {
+            duplicate: false as const,
+            skippedReason: 'already_fully_refunded',
+          };
+        }
+
+        if (currentOrder && currentOrder.paymentState === targetState) {
+          return {
+            duplicate: false as const,
+            skippedReason: 'already_in_target_state',
+          };
+        }
+
+        await tx.order.update({
+          where: { id: orderId },
+          data: {
+            paymentState: targetState,
+          },
+        });
+
+        return { duplicate: false as const };
+      });
+
+      if (result.duplicate) {
+        this.logger.debug(`Duplicate ${eventType} event ${eventId} skipped`);
+        this.ackMessage(context);
+        return;
+      }
+
+      if (!result.skippedReason) {
+        this.logger.log(
+          `Order ${orderId} projection updated to paymentState: ${targetState} from ${eventType}`,
+        );
+      }
+      this.ackMessage(context);
+    } catch (error) {
+      this.logger.error(
+        `Failed to process ${eventType} for order ${orderId}: ${(error as Error).message}`,
+      );
+      this.nackMessage(context, true);
+      throw error;
+    }
+  }
+
+  private resolveRefundTargetState(
+    body: Record<string, any>,
+  ): 'refunded' | 'partially_refunded' {
+    if (body?.paymentStatus === 'partially_refunded') {
+      return 'partially_refunded';
+    }
+    if (body?.paymentStatus === 'refunded') {
+      return 'refunded';
+    }
+    const rawTotal = body?.amount;
+    const rawRefund = body?.refundAmount ?? body?.refundAmountVnd;
+    if (
+      rawTotal !== undefined &&
+      rawRefund !== undefined &&
+      /^\d+$/.test(String(rawTotal)) &&
+      /^\d+$/.test(String(rawRefund))
+    ) {
+      const total = BigInt(String(rawTotal));
+      const refunded = BigInt(String(rawRefund));
+      if (refunded > 0n && refunded < total) {
+        return 'partially_refunded';
+      }
+    }
+    return 'refunded';
+  }
+
   private async processPaymentEvent(
     eventType: string,
     targetPaymentState: 'paid' | 'failed',
@@ -113,7 +261,8 @@ export class PaymentEventsConsumer {
     context?: any,
   ): Promise<void> {
     const eventId = data?.eventId ?? (data as any)?.id;
-    const orderId = data?.payload?.orderId ?? data?.orderId;
+    const orderId =
+      data?.payload?.orderId ?? data?.data?.orderId ?? data?.orderId;
 
     if (!eventId || !orderId) {
       this.logger.warn(
@@ -132,7 +281,46 @@ export class PaymentEventsConsumer {
         );
 
         if (!isNew) {
-          return { duplicate: true };
+          return { duplicate: true as const };
+        }
+
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`
+            SELECT id FROM order_service.orders
+            WHERE id = ${orderId}::uuid
+            FOR UPDATE
+          `;
+        }
+
+        const currentOrder =
+          typeof tx.order.findUnique === 'function'
+            ? await tx.order.findUnique({
+                where: { id: orderId },
+                select: { id: true, paymentState: true },
+              })
+            : undefined;
+
+        if (currentOrder) {
+          if (
+            targetPaymentState === 'paid' &&
+            (currentOrder.paymentState === 'refunded' ||
+              currentOrder.paymentState === 'partially_refunded')
+          ) {
+            return {
+              duplicate: false as const,
+              skippedState: currentOrder.paymentState,
+            };
+          }
+
+          if (
+            targetPaymentState === 'failed' &&
+            !['unpaid', 'pending', 'failed'].includes(currentOrder.paymentState)
+          ) {
+            return {
+              duplicate: false as const,
+              skippedState: currentOrder.paymentState,
+            };
+          }
         }
 
         await tx.order.update({
@@ -142,12 +330,20 @@ export class PaymentEventsConsumer {
           },
         });
 
-        return { duplicate: false };
+        return { duplicate: false as const };
       });
 
       if (result.duplicate) {
         this.logger.debug(
           `Duplicate ${eventType} event ${eventId} skipped`,
+        );
+        this.ackMessage(context);
+        return;
+      }
+
+      if (result.skippedState) {
+        this.logger.warn(
+          `Skipped applying ${eventType} (${targetPaymentState}) to order ${orderId} in terminal/paid state '${result.skippedState}'`,
         );
         this.ackMessage(context);
         return;

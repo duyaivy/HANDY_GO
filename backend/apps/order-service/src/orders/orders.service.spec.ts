@@ -548,15 +548,17 @@ describe('OrdersService', () => {
   });
 
   describe('start', () => {
-    it('should start work (confirmed -> in_progress) with one status event', async () => {
+    it('should start work (confirmed -> in_progress) when paymentState is paid with one status event', async () => {
       prismaMock.order.findUnique.mockResolvedValue({
         ...validBaseOrder,
         status: 'confirmed',
+        paymentState: 'paid',
         scheduledAt: new Date(Date.now() + 15 * 60 * 1000), // Within 30 minutes
       });
       txMock.order.update.mockResolvedValue({
         ...validBaseOrder,
         status: 'in_progress',
+        paymentState: 'paid',
         startedAt: new Date(),
       });
       txMock.orderStatusHistory.create.mockResolvedValue({
@@ -575,10 +577,32 @@ describe('OrdersService', () => {
       expect(result.status).toBe('in_progress');
     });
 
+    it.each(['unpaid', 'pending', 'failed'] as const)(
+      'should throw ConflictException(INVALID_STATE_TRANSITION) if order paymentState is %s (HG-99 AC #2)',
+      async (paymentState) => {
+        prismaMock.order.findUnique.mockResolvedValue({
+          ...validBaseOrder,
+          status: 'confirmed',
+          paymentState,
+          scheduledAt: new Date(Date.now() + 15 * 60 * 1000),
+        });
+
+        await expect(service.start(mockOrderId, mockWorkerId)).rejects.toMatchObject({
+          status: 409,
+          response: expect.objectContaining({
+            code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+          }),
+        });
+        expect(txMock.order.updateMany).not.toHaveBeenCalled();
+        expect(outboxRepoMock.createEvent).not.toHaveBeenCalled();
+      },
+    );
+
     it('should throw ConflictException if order is not confirmed', async () => {
       prismaMock.order.findUnique.mockResolvedValue({
         ...validBaseOrder,
         status: 'created',
+        paymentState: 'paid',
       });
 
       await expect(service.start(mockOrderId, mockWorkerId)).rejects.toThrow(
@@ -590,6 +614,7 @@ describe('OrdersService', () => {
       prismaMock.order.findUnique.mockResolvedValue({
         ...validBaseOrder,
         status: 'confirmed',
+        paymentState: 'paid',
         scheduledAt: new Date(Date.now() + 15 * 60 * 1000),
       });
       txMock.order.findFirst.mockResolvedValue({
@@ -606,6 +631,7 @@ describe('OrdersService', () => {
       prismaMock.order.findUnique.mockResolvedValue({
         ...validBaseOrder,
         status: 'confirmed',
+        paymentState: 'paid',
         scheduledAt: new Date(Date.now() + 50 * 60 * 1000),
       });
       txMock.order.findFirst.mockResolvedValue(null);
@@ -696,11 +722,13 @@ describe('OrdersService', () => {
       prismaMock.order.findUnique.mockResolvedValue({
         ...validBaseOrder,
         status: 'awaiting_customer_confirmation',
+        paymentState: 'paid',
         firstCompletedAt: null,
       });
       txMock.order.update.mockResolvedValue({
         ...validBaseOrder,
         status: 'completed',
+        paymentState: 'paid',
         completedAt: new Date(),
         firstCompletedAt: new Date(),
       });
@@ -743,6 +771,7 @@ describe('OrdersService', () => {
       prismaMock.order.findUnique.mockResolvedValue({
         ...validBaseOrder,
         status: 'awaiting_customer_confirmation',
+        paymentState: 'paid',
         firstCompletedAt: initialFirstCompletedAt,
         completedAt: null,
       });
@@ -776,10 +805,33 @@ describe('OrdersService', () => {
       expect(result.firstCompletedAt).toEqual(initialFirstCompletedAt);
     });
 
+    it.each(['unpaid', 'pending', 'failed', 'refunded'] as const)(
+      'should throw ConflictException(INVALID_STATE_TRANSITION) when paymentState is %s (HG-99 AC #3)',
+      async (paymentState) => {
+        prismaMock.order.findUnique.mockResolvedValue({
+          ...validBaseOrder,
+          status: 'awaiting_customer_confirmation',
+          paymentState,
+        });
+
+        await expect(
+          service.confirmCompletion(mockOrderId, mockCustomerId),
+        ).rejects.toMatchObject({
+          status: 409,
+          response: expect.objectContaining({
+            code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+          }),
+        });
+        expect(txMock.order.updateMany).not.toHaveBeenCalled();
+        expect(outboxRepoMock.createEvent).not.toHaveBeenCalled();
+      },
+    );
+
     it('should throw ForbiddenException if caller is not the customer owner', async () => {
       prismaMock.order.findUnique.mockResolvedValue({
         ...validBaseOrder,
         status: 'awaiting_customer_confirmation',
+        paymentState: 'paid',
       });
 
       await expect(
@@ -880,10 +932,49 @@ describe('OrdersService', () => {
       expect(outboxRepoMock.createEvent).toHaveBeenCalledWith(
         expect.objectContaining({
           eventType: ORDER_CONSTANTS.EVENT_ORDER_CANCELLED,
+          payload: expect.objectContaining({
+            orderId: mockOrderId,
+            paymentState: 'unpaid',
+          }),
         }),
         txMock,
       );
       expect(result.status).toBe('cancelled');
+    });
+
+    it('should include paymentState=paid in order.cancelled payload when cancelling a paid confirmed order', async () => {
+      prismaMock.order.findUnique.mockResolvedValue({
+        ...validBaseOrder,
+        status: 'confirmed',
+        paymentState: 'paid',
+      });
+      txMock.order.update.mockResolvedValue({
+        ...validBaseOrder,
+        status: 'cancelled',
+        paymentState: 'paid',
+      });
+      txMock.orderStatusHistory.create.mockResolvedValue({
+        id: 'hist-paid-cancel',
+        toStatus: 'cancelled',
+      });
+
+      await service.cancel(
+        mockOrderId,
+        mockCustomerId,
+        { reason: 'Hủy đơn trước khi thợ bắt đầu làm' },
+        ['Customer'],
+      );
+
+      expect(outboxRepoMock.createEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          eventType: ORDER_CONSTANTS.EVENT_ORDER_CANCELLED,
+          payload: expect.objectContaining({
+            orderId: mockOrderId,
+            paymentState: 'paid',
+          }),
+        }),
+        txMock,
+      );
     });
 
     it('should throw ConflictException if trying to cancel an order in_progress', async () => {

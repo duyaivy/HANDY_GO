@@ -31,11 +31,26 @@ export class PaymentEligibilityResponseDto {
   @ApiProperty({ description: 'Currency code', example: 'VND' })
   currency: string;
 
+  @ApiProperty({ description: 'Whether the order can be paid upfront with Points right now' })
+  isEligibleForPayment: boolean;
+
+  @ApiPropertyOptional({ description: 'Reason if not eligible for upfront payment' })
+  paymentReason?: string;
+
   @ApiProperty({ description: 'Whether the order is eligible for final settlement payout' })
   isEligibleForSettlement: boolean;
 
+  @ApiProperty({ description: 'Whether the order has an open dispute or active dispute resolution' })
+  hasOpenDispute: boolean;
+
   @ApiPropertyOptional({ description: 'Original Order completion time', nullable: true })
   completedAt?: Date | null;
+
+  @ApiPropertyOptional({
+    description: 'Timestamp when escrowed funds become eligible for settlement release',
+    nullable: true,
+  })
+  settlementEligibleAt?: Date | null;
 
   @ApiPropertyOptional({ description: 'Reason if not eligible for settlement' })
   reason?: string;

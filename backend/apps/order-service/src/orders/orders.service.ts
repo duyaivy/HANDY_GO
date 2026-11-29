@@ -438,7 +438,7 @@ export class OrdersService {
 
   /**
    * Worker starts executing the order (confirmed -> in_progress) (ORD-07).
-   * Note: Order Service does NOT block start on payment holding.
+   * Enforces upfront Point payment (order.paymentState === 'paid') before starting work (HG-99).
    */
   async start(
     orderId: string,
@@ -458,6 +458,14 @@ export class OrdersService {
         throw new ConflictException({
           code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
           message: `Order in status '${order.status}' cannot be started. Status must be 'confirmed'.`,
+        });
+      }
+
+      if (order.paymentState !== 'paid') {
+        throw new ConflictException({
+          code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+          message:
+            'Đơn hàng chưa được thanh toán. Khách hàng cần thanh toán bằng Point trước khi thợ bắt đầu làm việc.',
         });
       }
 
@@ -658,6 +666,14 @@ export class OrdersService {
         throw new ConflictException({
           code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
           message: `Order in status '${order.status}' cannot be completed. Status must be 'awaiting_customer_confirmation'.`,
+        });
+      }
+
+      if (order.paymentState !== 'paid') {
+        throw new ConflictException({
+          code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+          message:
+            'Đơn hàng chưa được thanh toán, không thể xác nhận hoàn thành.',
         });
       }
 
@@ -911,6 +927,7 @@ export class OrdersService {
             customerId: order.customerUserId,
             workerUserId: order.workerUserId,
             workerId: order.workerUserId,
+            paymentState: order.paymentState,
             cancelledByUserId: userId,
             cancelReason: dto.reason,
             cancelledAt: now.toISOString(),
@@ -1801,6 +1818,7 @@ export class OrdersService {
               customerId: order.customerUserId,
               workerUserId: order.workerUserId,
               workerId: order.workerUserId,
+              paymentState: order.paymentState,
               cancelledByUserId: adminUserId,
               cancelReason: dto.resolutionNote,
               cancelledAt: now.toISOString(),

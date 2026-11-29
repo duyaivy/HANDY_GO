@@ -1,6 +1,7 @@
 import type { ChatRequestAuthority } from '@app/common';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { resolveSettlementHoldMs } from '../common/constants/order.constants.js';
 import {
   ORDER_ERROR_CODES,
   ORDER_ERROR_MESSAGES,
@@ -97,7 +98,9 @@ export class InternalOrderService {
   }
 
   /**
-   * Internal query for Payment Service to verify completed status and retrieve exact decimal price.
+   * Internal query for Payment Service & User-Trust Service:
+   * - Separates upfront payment eligibility (created/confirmed + unpaid/pending/failed)
+   *   from 36h escrow settlement payout eligibility (completed >= holdMs + paid/partially_refunded + no dispute).
    */
   async getPaymentEligibility(
     orderId: string,
@@ -113,15 +116,66 @@ export class InternalOrderService {
       });
     }
 
-    const isCompleted = order.status === 'completed';
-    const isNotPaid = order.paymentState !== 'paid';
-    const isEligibleForSettlement = isCompleted && isNotPaid;
+    const activeDisputeResolutionCount =
+      typeof this.prisma.orderDisputeResolution?.count === 'function'
+        ? await this.prisma.orderDisputeResolution.count({
+            where: {
+              orderId,
+              state: { in: ['refund_pending', 'needs_review'] },
+            },
+          })
+        : 0;
+    const hasActiveDisputeResolution = activeDisputeResolutionCount > 0;
+    const hasOpenDispute =
+      order.status === 'disputed' || hasActiveDisputeResolution;
+
+    const isStatusPayable =
+      order.status === 'created' || order.status === 'confirmed';
+    const isPaymentStatePayable =
+      order.paymentState === 'unpaid' ||
+      order.paymentState === 'pending' ||
+      order.paymentState === 'failed';
+    const isEligibleForPayment = isStatusPayable && isPaymentStatePayable;
+
+    let paymentReason: string | undefined;
+    if (!isStatusPayable) {
+      paymentReason = `Order status is '${order.status}', upfront payment is only allowed in 'created' or 'confirmed'`;
+    } else if (!isPaymentStatePayable) {
+      paymentReason = `Order is already in '${order.paymentState}' payment state`;
+    }
+
+    const holdMs = resolveSettlementHoldMs();
+    const completedAt = order.completedAt ?? null;
+    const settlementEligibleAt = completedAt
+      ? new Date(completedAt.getTime() + holdMs)
+      : null;
+    const isHoldElapsed =
+      completedAt !== null && Date.now() - completedAt.getTime() >= holdMs;
+    const isPaymentStateSettleable =
+      order.paymentState === 'paid' ||
+      order.paymentState === 'partially_refunded';
+
+    const isEligibleForSettlement =
+      order.status === 'completed' &&
+      completedAt !== null &&
+      isHoldElapsed &&
+      isPaymentStateSettleable &&
+      !hasActiveDisputeResolution;
 
     let reason: string | undefined;
-    if (!isCompleted) {
+    if (hasOpenDispute) {
+      reason =
+        order.status === 'disputed'
+          ? 'Order is currently in disputed status'
+           : 'Order has an active dispute refund resolution pending';
+    } else if (order.status !== 'completed') {
       reason = `Order status is '${order.status}', not completed`;
-    } else if (!isNotPaid) {
-      reason = `Order is already in '${order.paymentState}' payment state`;
+    } else if (!completedAt) {
+      reason = 'Order is missing completion timestamp';
+    } else if (!isPaymentStateSettleable) {
+      reason = `Order payment state '${order.paymentState}' is not eligible for settlement`;
+    } else if (!isHoldElapsed) {
+      reason = `Order completion hold window (${holdMs}ms) has not elapsed yet; eligible at ${settlementEligibleAt!.toISOString()}`;
     }
 
     const agreedPrice =
@@ -139,8 +193,12 @@ export class InternalOrderService {
       serviceId: order.serviceId,
       agreedPrice,
       currency: 'VND',
-      completedAt: order.completedAt ?? null,
+      completedAt,
+      settlementEligibleAt,
+      isEligibleForPayment,
+      paymentReason,
       isEligibleForSettlement,
+      hasOpenDispute,
       reason,
     };
   }

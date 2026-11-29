@@ -26,6 +26,7 @@ export const ORDER_ERROR_CODES = {
   PROPOSAL_NOT_FOUND: 'PROPOSAL_NOT_FOUND',
   ORDER_NOT_FOUND: 'ORDER_NOT_FOUND',
   EVIDENCE_NOT_FOUND: 'EVIDENCE_NOT_FOUND',
+  EXTRA_COST_NOT_FOUND: 'EXTRA_COST_NOT_FOUND',
   MEDIA_NOT_FOUND: 'MEDIA_NOT_FOUND',
   RECONCILIATION_EVENT_NOT_FOUND: 'RECONCILIATION_EVENT_NOT_FOUND',
 
@@ -98,6 +99,8 @@ export const ORDER_ERROR_MESSAGES: Record<OrderErrorCode, string> = {
     'The requested order could not be found',
   EVIDENCE_NOT_FOUND:
     'The requested order evidence could not be found',
+  EXTRA_COST_NOT_FOUND:
+    'The requested order extra cost could not be found',
   MEDIA_NOT_FOUND:
     'The requested service request media could not be found',
   RECONCILIATION_EVENT_NOT_FOUND:
