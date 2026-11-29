@@ -6,7 +6,7 @@ import { interpretWalletResult, type DebitOutcome } from '../common/clients/wall
 import { WalletClient } from '../common/clients/wallet.client.js';
 import { PaymentPrismaService } from '../common/database/payment-prisma.service.js';
 import { assertPaymentTransition } from '../common/domain/payment-state.js';
-import { markOrderCompleted } from '../common/domain/order-completion.js';
+import { resolveSettlementHoldMs } from '../common/domain/settlement-hold.js';
 import { paymentFailedEvent, paymentSucceededEvent, type PaymentTx } from '../common/outbox/payment-events.js';
 import { PaymentOutboxService } from '../common/outbox/payment-outbox.service.js';
 import { PaymentQueryService } from '../payment-query/payment-query.service.js';
@@ -49,16 +49,20 @@ export class PaymentOrdersService {
   async open(userId: string, dto: CreatePaymentDto) {
     const eligibility = await this.orders.getEligibility(dto.orderId);
     if (eligibility.customerUserId !== userId) throw notFound();
+    if (dto.method === 'cash') {
+      throw conflict('Cash payment is not supported; orders must be paid upfront with Points');
+    }
 
     const paymentId = await this.database.client.$transaction(async (tx) => {
       const found = await tx.payment.findUnique({ where: { orderId: dto.orderId } });
       if (!found) throw conflict('Payment is not ready for this order yet');
       const payment = await this.lock(tx, found.id);
       if (!payment) throw notFound();
+      const baseAmount = payment.baseAmount ?? payment.amount;
       if (
         payment.customerUserId !== userId ||
         payment.workerUserId !== eligibility.workerUserId ||
-        payment.amount !== eligibility.amount
+        baseAmount !== eligibility.amount
       ) {
         throw conflict('Order data does not match the payment snapshot');
       }
@@ -68,10 +72,8 @@ export class PaymentOrdersService {
         if (payment.method === dto.method) return payment.id;
         throw conflict('Payment is already settled with another method');
       }
-      if (!eligibility.isEligibleForSettlement) throw conflict('Order is not eligible for payment');
+      if (!eligibility.isEligibleForPayment) throw conflict('Order is not eligible for payment');
       if (!OPEN_STATUSES.includes(payment.status)) throw conflict(`Payment is ${payment.status} and cannot change method`);
-      if (!payment.orderCompletedAt && !eligibility.completedAt) throw conflict('Order completion timestamp is not available yet');
-      await markOrderCompleted(tx, payment, eligibility.completedAt ?? payment.orderCompletedAt!, this.outbox);
       if (payment.method !== dto.method) {
         await tx.payment.update({
           where: { id: payment.id },
@@ -160,17 +162,30 @@ export class PaymentOrdersService {
 
   // PAY-04: customer-confirmed Point payment. One fixed attempt/operation; never a blind retry.
   async payWithPoints(userId: string, paymentId: string) {
+    const snapshot = await this.database.client.payment.findUnique({ where: { id: paymentId } });
+    if (!snapshot || snapshot.customerUserId !== userId) throw notFound();
+    if (snapshot.status === 'succeeded' && snapshot.method === 'point') {
+      return this.query.findById(paymentId, userId);
+    }
+    if (snapshot.method !== 'point') throw conflict('Payment method is not point');
+    if (snapshot.workerEarning <= 0n) throw conflict('Point payment is unavailable for this allocation');
+
+    if (OPEN_STATUSES.includes(snapshot.status)) {
+      const eligibility = await this.orders.getEligibility(snapshot.orderId);
+      if (eligibility.customerUserId !== userId) throw notFound();
+      if (!eligibility.isEligibleForPayment) throw conflict('Order is not eligible for payment');
+    }
+
     const prepared = await this.database.client.$transaction(async (tx) => {
       const payment = await this.lock(tx, paymentId);
       if (!payment || payment.customerUserId !== userId) throw notFound();
       if (payment.status === 'succeeded' && payment.method === 'point') return null;
       if (payment.method !== 'point') throw conflict('Payment method is not point');
-      if (!payment.orderCompletedAt) throw conflict('Order has not been completed yet');
       // Wallet rejects zero earnings, so this allocation cannot be settled in Points yet.
       if (payment.workerEarning <= 0n) throw conflict('Point payment is unavailable for this allocation');
 
       const inFlight = await tx.paymentAttempt.findFirst({
-        where: { paymentId, method: 'point', status: 'processing' },
+        where: { paymentId, extraChargeId: null, method: 'point', status: 'processing' },
         orderBy: { attemptNo: 'desc' },
       });
       if (inFlight) return { payment, attempt: inFlight };
@@ -222,19 +237,30 @@ export class PaymentOrdersService {
       const attempt = await tx.paymentAttempt.findUnique({ where: { id: attemptId } });
       if (!payment || attempt?.status !== 'processing' || payment.status !== 'processing') return;
       const now = new Date();
+      const releaseAt = payment.orderCompletedAt
+        ? new Date(payment.orderCompletedAt.getTime() + resolveSettlementHoldMs())
+        : null;
       await tx.paymentAttempt.update({ where: { id: attemptId }, data: { status: 'succeeded', completedAt: now } });
       const succeeded = await tx.payment.update({ where: { id: paymentId }, data: { status: 'succeeded', paidAt: now } });
       await tx.paymentSettlement.upsert({
         where: { paymentId },
         create: {
           paymentId,
-          status: 'settled',
+          status: 'pending',
           grossAmount: payment.amount,
           platformFee: payment.platformFee,
           workerEarning: payment.workerEarning,
-          settledAt: now,
+          releaseAt,
+          settledAt: null,
         },
-        update: { status: 'settled', settledAt: now },
+        update: {
+          status: 'pending',
+          grossAmount: payment.amount,
+          platformFee: payment.platformFee,
+          workerEarning: payment.workerEarning,
+          releaseAt,
+          settledAt: null,
+        },
       });
       await this.outbox.enqueue(tx, paymentSucceededEvent(succeeded));
     });

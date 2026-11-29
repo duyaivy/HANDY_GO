@@ -6,16 +6,38 @@ import { OrderEligibilityClient } from './order-eligibility.client.js';
 const orderId = randomUUID();
 const customerUserId = randomUUID();
 const workerUserId = randomUUID();
-const valid = {
+const validUpfront = {
+  orderId,
+  customerUserId,
+  workerUserId,
+  status: 'created',
+  completedAt: null,
+  settlementEligibleAt: null,
+  paymentState: 'unpaid',
+  agreedPrice: '350000.00',
+  currency: 'VND',
+  isEligibleForPayment: true,
+  isEligibleForSettlement: false,
+  hasOpenDispute: false,
+};
+
+const validSettlement = {
   orderId,
   customerUserId,
   workerUserId,
   status: 'completed',
   completedAt: '2026-11-01T00:00:00.000Z',
-  paymentState: 'unpaid',
+  settlementEligibleAt: '2026-11-02T12:00:00.000Z',
+  paymentState: 'paid',
   agreedPrice: '350000.00',
+  extraCostsTotal: '50000.00',
+  finalTotalAmount: '400000.00',
+  unpaidApprovedExtraCostCount: 0,
   currency: 'VND',
+  isEligibleForPayment: false,
+  paymentReason: "Order status is 'completed', upfront payment is only allowed in 'created' or 'confirmed'",
   isEligibleForSettlement: true,
+  hasOpenDispute: false,
 };
 
 function client(overrides: Partial<ConfigService> = {}) {
@@ -32,11 +54,21 @@ function client(overrides: Partial<ConfigService> = {}) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('OrderEligibilityClient', () => {
-  it('uses the trusted internal endpoint and preserves the exact VND amount', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: valid }), { status: 200 }));
+  it('uses the trusted internal endpoint and parses upfront payment eligibility on created/confirmed orders', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: validUpfront }), { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
     await expect(client().getEligibility(orderId)).resolves.toMatchObject({
-      orderId, customerUserId, workerUserId, amount: 350000n, isEligibleForSettlement: true, completedAt: new Date(valid.completedAt),
+      orderId,
+      customerUserId,
+      workerUserId,
+      status: 'created',
+      paymentState: 'unpaid',
+      amount: 350000n,
+      isEligibleForPayment: true,
+      isEligibleForSettlement: false,
+      hasOpenDispute: false,
+      completedAt: null,
+      settlementEligibleAt: null,
     });
     expect(fetchMock).toHaveBeenCalledWith(
       new URL(`http://order-service:3004/api/v1/internal/orders/${orderId}/payment-eligibility`),
@@ -44,8 +76,27 @@ describe('OrderEligibilityClient', () => {
     );
   });
 
+  it('parses 36h settlement eligibility, dispute flag, and optional extra-cost totals when completed and paid', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: validSettlement }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(client().getEligibility(orderId)).resolves.toMatchObject({
+      orderId,
+      status: 'completed',
+      paymentState: 'paid',
+      amount: 350000n,
+      isEligibleForPayment: false,
+      isEligibleForSettlement: true,
+      hasOpenDispute: false,
+      completedAt: new Date(validSettlement.completedAt),
+      settlementEligibleAt: new Date(validSettlement.settlementEligibleAt),
+      extraCostsTotal: 50000n,
+      finalTotalAmount: 400000n,
+      unpaidApprovedExtraCostCount: 0,
+    });
+  });
+
   it('does not duplicate the API prefix in configured URLs', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: valid }), { status: 200 }));
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: validUpfront }), { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
     await client({ getUrl: () => 'http://order-service:3004/api/v1/' }).getEligibility(orderId);
     expect(fetchMock.mock.calls[0][0].toString()).toContain('/api/v1/internal/orders/');
@@ -53,21 +104,49 @@ describe('OrderEligibilityClient', () => {
   });
 
   it.each([
-    { ...valid, orderId: randomUUID() },
-    { ...valid, customerUserId: workerUserId },
-    { ...valid, agreedPrice: '1.50' },
-    { ...valid, currency: 'USD' },
-    { ...valid, isEligibleForSettlement: 'true' },
-    { ...valid, status: 'created' },
-    { ...valid, paymentState: 'paid' },
+    { ...validUpfront, orderId: randomUUID() },
+    { ...validUpfront, customerUserId: workerUserId },
+    { ...validUpfront, agreedPrice: '1.50' },
+    { ...validUpfront, currency: 'USD' },
+    { ...validUpfront, isEligibleForPayment: 'true' },
+    { ...validUpfront, isEligibleForSettlement: 'false' },
+    { ...validUpfront, hasOpenDispute: 'false' },
+    { ...validUpfront, status: 'in_progress', isEligibleForPayment: true },
+    { ...validUpfront, paymentState: 'paid', isEligibleForPayment: true },
+    { ...validSettlement, status: 'created', isEligibleForSettlement: true },
+    { ...validSettlement, paymentState: 'unpaid', isEligibleForSettlement: true },
+    { ...validSettlement, hasOpenDispute: true, isEligibleForSettlement: true },
+    { ...validSettlement, settlementEligibleAt: 'not-a-date' },
+    { ...validSettlement, extraCostsTotal: '-10' },
+    { ...validSettlement, finalTotalAmount: '0' },
+    { ...validSettlement, unpaidApprovedExtraCostCount: -1 },
   ])('fails closed on invalid Order response', async (data) => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ data }), { status: 200 })));
     await expect(client().getEligibility(orderId)).rejects.toMatchObject({ status: 503 });
   });
 
   it('preserves an explicit ineligible result without treating it as success', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: { ...valid, status: 'created', isEligibleForSettlement: false } }), { status: 200 })));
-    await expect(client().getEligibility(orderId)).resolves.toMatchObject({ status: 'created', isEligibleForSettlement: false });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            data: {
+              ...validUpfront,
+              status: 'cancelled',
+              isEligibleForPayment: false,
+              isEligibleForSettlement: false,
+            },
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+    await expect(client().getEligibility(orderId)).resolves.toMatchObject({
+      status: 'cancelled',
+      isEligibleForPayment: false,
+      isEligibleForSettlement: false,
+    });
   });
 
   it('fails closed when the secret is missing, upstream errors or the response is malformed', async () => {

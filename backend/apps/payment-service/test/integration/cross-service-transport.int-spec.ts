@@ -537,7 +537,7 @@ describe('Gateway + real HTTP + RabbitMQ + isolated service schemas', () => {
     try {
       const orderPublisher = new OrderOutboxPublisherService(orderOutbox, rabbit);
       for (let i = 0; i < 10; i++) {
-        if ((await orderPublisher.triggerPublish()) === 0) break;
+        if ((await orderPublisher.publishPendingEvents()) === 0) break;
       }
       await eventually(async () => (await paymentDb.client.refund.count({ where: { disputeResolutionId: decision.resolutionId } })) === 1);
       await eventually(async () => (await paymentDb.client.outboxEvent.count({ where: {

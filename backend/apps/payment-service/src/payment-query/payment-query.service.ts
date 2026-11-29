@@ -7,11 +7,19 @@ import {
   PaymentQueryDto,
 } from './dto/payment-query.dto.js';
 
+export type EscrowStatus =
+  | 'not_held'
+  | 'held'
+  | 'frozen_dispute'
+  | 'released'
+  | 'refunded';
+
 const paymentSelect = {
   id: true,
   orderId: true,
   customerUserId: true,
   workerUserId: true,
+  baseAmount: true,
   amount: true,
   currency: true,
   method: true,
@@ -22,10 +30,41 @@ const paymentSelect = {
   paidAt: true,
   createdAt: true,
   updatedAt: true,
+  settlement: {
+    select: {
+      status: true,
+      grossAmount: true,
+      platformFee: true,
+      workerEarning: true,
+      releaseAt: true,
+      settledAt: true,
+      disputeFrozenAt: true,
+    },
+  },
   refunds: { where: { status: 'completed' }, select: { amountVnd: true } },
 } satisfies Prisma.PaymentSelect;
 
 type PaymentRecord = Prisma.PaymentGetPayload<{ select: typeof paymentSelect }>;
+
+function deriveEscrowStatus(payment: PaymentRecord): EscrowStatus {
+  const settlement = payment.settlement ?? null;
+  if (payment.method === 'cash' || settlement?.status === 'receivable') {
+    return 'not_held';
+  }
+  if (payment.status === 'refunded' || settlement?.status === 'cancelled') {
+    return 'refunded';
+  }
+  if (settlement?.status === 'settled') {
+    return 'released';
+  }
+  if (
+    settlement &&
+    ['pending', 'processing', 'failed'].includes(settlement.status)
+  ) {
+    return settlement.disputeFrozenAt ? 'frozen_dispute' : 'held';
+  }
+  return 'not_held';
+}
 
 @Injectable()
 export class PaymentQueryService {
@@ -36,13 +75,26 @@ export class PaymentQueryService {
   }
 
   private serialize(payment: PaymentRecord) {
-    const { refunds, ...fields } = payment;
+    const { refunds, settlement, ...fields } = payment;
     return {
       ...fields,
+      baseAmount: (payment.baseAmount ?? payment.amount).toString(),
       amount: payment.amount.toString(),
       platformFee: payment.platformFee.toString(),
       workerEarning: payment.workerEarning.toString(),
       refundedAmount: refunds.reduce((sum, refund) => sum + refund.amountVnd, 0n).toString(),
+      settlement: settlement
+        ? {
+            status: settlement.status,
+            grossAmount: settlement.grossAmount.toString(),
+            platformFee: settlement.platformFee.toString(),
+            workerEarning: settlement.workerEarning.toString(),
+            releaseAt: settlement.releaseAt ?? null,
+            settledAt: settlement.settledAt ?? null,
+            disputeFrozenAt: settlement.disputeFrozenAt ?? null,
+          }
+        : null,
+      escrowStatus: deriveEscrowStatus(payment),
     };
   }
 

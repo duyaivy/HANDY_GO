@@ -36,9 +36,28 @@ export class WalletClient {
 
   debitPayment(
     customerId: string,
-    body: { paymentId: string; attemptId: string; workerUserId: string; grossAmount: string; workerEarning: string; platformFee: string },
+    body: {
+      paymentId: string;
+      attemptId: string;
+      workerUserId: string;
+      grossAmount: string;
+      workerEarning?: string;
+      platformFee?: string;
+      isExtraCost?: boolean;
+      extraCostId?: string;
+    },
   ) {
     return this.post(`/internal/wallets/${customerId}/debit-payment`, body);
+  }
+
+  disburseSettlement(body: {
+    paymentId: string;
+    workerUserId: string;
+    grossAmount: string;
+    workerEarning: string;
+    platformFee: string;
+  }) {
+    return this.post('/internal/wallets/settlements/disburse', body);
   }
 
   async getOperation(operationId: string): Promise<WalletCallResult<WalletOperationStatus> | { outcome: 'missing' }> {

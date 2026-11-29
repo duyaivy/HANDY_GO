@@ -2,32 +2,96 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { PermanentInboundError, RetryableInboundError } from '../common/inbound/inbound-event.js';
 import { CommissionRuleMissingError } from '../commission-rules/commission-rule.service.js';
+import { OrderEventsConsumer } from './order-events.consumer.js';
 import { OrderEventsService, parseOrderEvent } from './order-events.service.js';
 
 const orderId = randomUUID();
 const customerUserId = randomUUID();
 const workerUserId = randomUUID();
-const created = { orderId, customerUserId, workerUserId, agreedPrice: '350000.00', currency: 'VND', createdAt: '2026-11-05T01:00:00.000Z' };
+const created = {
+  orderId,
+  customerUserId,
+  workerUserId,
+  agreedPrice: '350000.00',
+  currency: 'VND',
+  createdAt: '2026-11-05T01:00:00.000Z',
+};
 
-function setup(payment: Record<string, unknown> | null = null) {
+function setup(
+  payment: Record<string, unknown> | null = null,
+  options: {
+    settlement?: Record<string, unknown> | null;
+    existingRefund?: Record<string, unknown> | null;
+    reservedSum?: bigint;
+  } = {},
+) {
+  const createdPaymentId = randomUUID();
   const tx = {
     $queryRaw: vi.fn(),
     payment: {
       findUnique: vi.fn().mockResolvedValue(payment),
-      create: vi.fn().mockResolvedValue({}),
+      create: vi.fn().mockImplementation(async ({ data }) => ({
+        id: createdPaymentId,
+        method: null,
+        paidAt: null,
+        ...data,
+      })),
       update: vi.fn().mockImplementation(async ({ data }) => ({ ...payment, ...data })),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
+    paymentSettlement: {
+      findUnique: vi.fn().mockResolvedValue(options.settlement ?? null),
+    },
+    refund: {
+      findUnique: vi.fn().mockResolvedValue(options.existingRefund ?? null),
+      aggregate: vi.fn().mockResolvedValue({ _sum: { amountVnd: options.reservedSum ?? 0n } }),
+      create: vi.fn().mockImplementation(async ({ data }) => ({ id: randomUUID(), ...data })),
+    },
   };
-  const commission = { snapshotFor: vi.fn().mockResolvedValue({ commissionRuleId: 'rule', commissionRatePercent: '10.00', platformFee: 35000n, workerEarning: 315000n }) };
+  const database = {
+    client: {
+      refund: {
+        findUnique: vi.fn(),
+      },
+    },
+  };
+  const refunds = {
+    execute: vi.fn().mockResolvedValue(undefined),
+  };
+  const commission = {
+    snapshotFor: vi.fn().mockResolvedValue({
+      commissionRuleId: 'rule',
+      commissionRatePercent: '10.00',
+      platformFee: 35000n,
+      workerEarning: 315000n,
+    }),
+  };
   const outbox = { enqueue: vi.fn().mockResolvedValue(undefined) };
-  const inbox = { register: vi.fn() };
-  const service = new OrderEventsService(inbox as never, commission as never, outbox as never);
-  return { service, tx: tx as never, txMock: tx, commission, outbox, inbox };
+  const inbox = { register: vi.fn(), consume: vi.fn().mockResolvedValue(undefined) };
+  const service = new OrderEventsService(
+    inbox as never,
+    commission as never,
+    outbox as never,
+    database as never,
+    refunds as never,
+  );
+  return { service, tx: tx as never, txMock: tx, commission, outbox, inbox, database, refunds };
 }
 
 const stored = (status = 'pending', extra: Record<string, unknown> = {}) => ({
-  id: randomUUID(), orderId, customerUserId, workerUserId, amount: 350000n, status, method: null, orderCompletedAt: null, ...extra,
+  id: randomUUID(),
+  orderId,
+  customerUserId,
+  workerUserId,
+  baseAmount: 350000n,
+  amount: 350000n,
+  platformFee: 35000n,
+  workerEarning: 315000n,
+  status,
+  method: null,
+  paidAt: null,
+  orderCompletedAt: null,
+  ...extra,
 });
 
 describe('parseOrderEvent', () => {
@@ -48,16 +112,39 @@ describe('OrderEventsService', () => {
   it('registers the three order handlers', () => {
     const { service, inbox } = setup();
     service.onModuleInit();
-    expect(inbox.register.mock.calls.map(([type]) => type)).toEqual(['order.created', 'order.completed', 'order.cancelled']);
+    expect(inbox.register.mock.calls.map(([type]) => type)).toEqual([
+      'order.created',
+      'order.completed',
+      'order.cancelled',
+    ]);
   });
 
-  it('pre-creates the payment with the commission snapshot and does not charge', async () => {
-    const { service, tx, txMock, commission } = setup(null);
+  it('pre-creates the payment with baseAmount + commission snapshot and emits payment.pending immediately', async () => {
+    const { service, tx, txMock, commission, outbox } = setup(null);
     await service.onCreated(created, tx);
     expect(commission.snapshotFor).toHaveBeenCalledWith(tx, 350000n, new Date('2026-11-05T01:00:00.000Z'));
     expect(txMock.payment.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ orderId, amount: 350000n, platformFee: 35000n, workerEarning: 315000n, commissionRuleId: 'rule' }),
+      data: expect.objectContaining({
+        orderId,
+        baseAmount: 350000n,
+        amount: 350000n,
+        platformFee: 35000n,
+        workerEarning: 315000n,
+        commissionRuleId: 'rule',
+      }),
     });
+    expect(outbox.enqueue).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({
+        eventType: 'payment.pending',
+        payload: expect.objectContaining({
+          orderId,
+          customerUserId,
+          workerUserId,
+          amount: '350000',
+        }),
+      }),
+    );
   });
 
   it('fails closed (retryable) while no commission rule exists', async () => {
@@ -67,18 +154,22 @@ describe('OrderEventsService', () => {
     expect(txMock.payment.create).not.toHaveBeenCalled();
   });
 
-  it('treats a replayed order.created as a no-op but rejects a contradicting one', async () => {
+  it('treats a replayed order.created as a no-op but rejects a contradicting baseAmount', async () => {
     const same = setup(stored());
     await same.service.onCreated(created, same.tx);
     expect(same.txMock.payment.create).not.toHaveBeenCalled();
-    const different = setup(stored('pending', { amount: 1n }));
+    expect(same.outbox.enqueue).not.toHaveBeenCalled();
+
+    const different = setup(stored('pending', { baseAmount: 1n, amount: 1n }));
     await expect(different.service.onCreated(created, different.tx)).rejects.toBeInstanceOf(PermanentInboundError);
   });
 
-  it('opens the payment on order.completed and emits payment.pending once', async () => {
+  it('stamps orderCompletedAt on order.completed for legacy pending payments', async () => {
     const { service, tx, txMock, outbox } = setup(stored());
     await service.onCompleted({ ...created, completedAt: '2026-11-05T02:00:00.000Z' }, tx);
-    expect(txMock.payment.update).toHaveBeenCalledWith(expect.objectContaining({ data: { orderCompletedAt: new Date('2026-11-05T02:00:00.000Z') } }));
+    expect(txMock.payment.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { orderCompletedAt: new Date('2026-11-05T02:00:00.000Z') } }),
+    );
     expect(outbox.enqueue).toHaveBeenCalledWith(tx, expect.objectContaining({ eventType: 'payment.pending' }));
 
     const again = setup(stored('pending', { orderCompletedAt: new Date() }));
@@ -91,20 +182,80 @@ describe('OrderEventsService', () => {
     await expect(service.onCompleted(created, tx)).rejects.toBeInstanceOf(RetryableInboundError);
   });
 
-  it('cancels only open payments using compare-and-set', async () => {
+  it('cancels open pending/failed payments using compare-and-set', async () => {
     const open = setup(stored('pending'));
     await open.service.onCancelled(created, open.tx);
     expect(open.txMock.payment.updateMany).toHaveBeenCalledWith({
       where: { id: expect.any(String), status: { in: ['pending', 'failed'] } },
       data: { status: 'cancelled' },
     });
-    expect(open.outbox.enqueue).toHaveBeenCalledWith(open.tx, expect.objectContaining({ eventType: 'payment.cancelled' }));
-
-    const settled = setup(stored('succeeded'));
-    await settled.service.onCancelled(created, settled.tx);
-    expect(settled.txMock.payment.updateMany).not.toHaveBeenCalled();
+    expect(open.outbox.enqueue).toHaveBeenCalledWith(
+      open.tx,
+      expect.objectContaining({ eventType: 'payment.cancelled' }),
+    );
 
     const inFlight = setup(stored('processing'));
     await expect(inFlight.service.onCancelled(created, inFlight.tx)).rejects.toBeInstanceOf(RetryableInboundError);
+  });
+
+  it('creates an approved 100% escrow Refund on order.cancelled when point payment is succeeded and settlement is pending', async () => {
+    const payment = stored('succeeded', { method: 'point', paidAt: new Date('2026-11-05T01:05:00.000Z') });
+    const h = setup(payment, {
+      settlement: { id: randomUUID(), paymentId: payment.id, status: 'pending', grossAmount: 350000n },
+    });
+
+    await h.service.onCancelled({ ...created, cancelledAt: '2026-11-05T01:10:00.000Z' }, h.tx);
+
+    expect(h.txMock.refund.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        paymentId: payment.id,
+        amountVnd: 350000n,
+        idempotencyKey: `cancel:${orderId}`,
+        status: 'needs_review',
+        approvedAt: expect.any(Date),
+        approvedByUserId: '00000000-0000-0000-0000-000000000000',
+        reason: 'Order cancelled before work started',
+      }),
+    });
+    expect(h.txMock.payment.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('is idempotent on replayed order.cancelled and ignores already-settled payments', async () => {
+    const payment = stored('succeeded', { method: 'point' });
+    const replayed = setup(payment, {
+      settlement: { id: randomUUID(), paymentId: payment.id, status: 'pending' },
+      existingRefund: { id: 'ref-existing', idempotencyKey: `cancel:${orderId}`, status: 'needs_review' },
+    });
+    await replayed.service.onCancelled(created, replayed.tx);
+    expect(replayed.txMock.refund.create).not.toHaveBeenCalled();
+
+    const alreadySettled = setup(payment, {
+      settlement: { id: randomUUID(), paymentId: payment.id, status: 'settled' },
+    });
+    await alreadySettled.service.onCancelled(created, alreadySettled.tx);
+    expect(alreadySettled.txMock.refund.create).not.toHaveBeenCalled();
+  });
+
+  it('triggers refunds.execute after order.cancelled inbox commit and tolerates transient wallet errors', async () => {
+    const h = setup();
+    const refundId = randomUUID();
+    h.database.client.refund.findUnique.mockResolvedValue({
+      id: refundId,
+      idempotencyKey: `cancel:${orderId}`,
+      status: 'needs_review',
+    });
+    const consumer = new OrderEventsConsumer(h.inbox as never, undefined, h.service);
+    const envelope = {
+      eventId: randomUUID(),
+      eventType: 'order.cancelled',
+      data: { orderId, customerUserId, workerUserId },
+    };
+
+    await consumer.cancelled(envelope, {});
+    expect(h.inbox.consume).toHaveBeenCalledWith('order.cancelled', envelope, {});
+    expect(h.refunds.execute).toHaveBeenCalledWith(refundId);
+
+    h.refunds.execute.mockRejectedValueOnce(new Error('wallet busy'));
+    await expect(consumer.cancelled(envelope, {})).resolves.toBeUndefined();
   });
 });

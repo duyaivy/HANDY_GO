@@ -463,6 +463,18 @@ export class RefundsService {
               : 'partially_refunded',
         },
       });
+      if (
+        updated.status === 'refunded' &&
+        typeof tx.paymentSettlement?.updateMany === 'function'
+      ) {
+        await tx.paymentSettlement.updateMany({
+          where: { paymentId, status: 'pending' },
+          data: {
+            status: 'cancelled',
+            failureReason: 'Order payment fully refunded from escrow',
+          },
+        });
+      }
       await this.outbox.enqueue(tx, paymentRefundedEvent(updated, completed));
       if (current.disputeResolutionId) {
         await this.outbox.enqueue(tx, {
