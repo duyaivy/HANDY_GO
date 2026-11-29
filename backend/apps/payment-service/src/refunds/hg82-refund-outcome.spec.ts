@@ -30,8 +30,15 @@ const basePayment = {
 function fixture(
   walletResult: unknown,
   refundOverrides: Partial<Record<string, any>> = {},
+  settlementInitial: Record<string, any> | null = null,
 ) {
-  const payment = { ...basePayment };
+  const payment: Record<string, any> = {
+    ...basePayment,
+    commissionRatePercent: '10.00',
+  };
+  let settlement: Record<string, any> | null = settlementInitial
+    ? { ...settlementInitial }
+    : null;
   const refundRow: Record<string, any> = {
     id: refundId,
     paymentId,
@@ -64,6 +71,20 @@ function fixture(
       update: vi.fn(async ({ data }: any) => {
         Object.assign(payment, data);
         return payment;
+      }),
+    },
+    paymentSettlement: {
+      findUnique: vi.fn(async () => settlement),
+      update: vi.fn(async ({ data }: any) => {
+        if (!settlement) throw new Error('Settlement not found');
+        Object.assign(settlement, data);
+        return settlement;
+      }),
+      updateMany: vi.fn(async ({ where, data }: any) => {
+        if (!settlement) return { count: 0 };
+        if (where.status && settlement.status !== where.status) return { count: 0 };
+        Object.assign(settlement, data);
+        return { count: 1 };
       }),
     },
     refund: {
@@ -164,6 +185,9 @@ function fixture(
     outbox,
     audit,
     payment,
+    get settlement() {
+      return settlement;
+    },
     refundRow,
     refundsById,
   };
@@ -571,6 +595,124 @@ describe('HG-82 refund outcome', () => {
           action: 'refund.completed_late_after_cancel',
         }),
       );
+    });
+  });
+
+  describe('HG-99 escrow PaymentSettlement synchronization on refund commit', () => {
+    it('cancels pending PaymentSettlement while keeping grossAmount > 0 on 100% escrow refund', async () => {
+      const f = fixture(
+        {
+          outcome: 'ok',
+          data: {
+            operationId: `${paymentId}:refund:${refundId}`,
+            kind: 'refund',
+            status: 'completed',
+            amount: '500000',
+            transferId,
+          },
+        },
+        { amountVnd: 500000n },
+        {
+          id: randomUUID(),
+          paymentId,
+          status: 'pending',
+          grossAmount: 500000n,
+          platformFee: 50000n,
+          workerEarning: 450000n,
+          releaseAt: new Date('2026-11-30T12:00:00.000Z'),
+          disputeFrozenAt: new Date('2026-11-29T08:00:00.000Z'),
+          nextRetryAt: new Date('2026-11-29T08:00:00.000Z'),
+        },
+      );
+      f.payment.method = 'point';
+
+      await f.service.execute(refundId);
+
+      expect(f.payment.status).toBe('refunded');
+      expect(f.settlement).toMatchObject({
+        status: 'cancelled',
+        grossAmount: 500000n,
+        platformFee: 50000n,
+        workerEarning: 450000n,
+        failureReason: 'Order payment fully refunded from escrow',
+      });
+    });
+
+    it('recalculates net grossAmount, platformFee, workerEarning and unfreezes pending PaymentSettlement on partial refund', async () => {
+      const f = fixture(
+        {
+          outcome: 'ok',
+          data: {
+            operationId: `${paymentId}:refund:${refundId}`,
+            kind: 'refund',
+            status: 'completed',
+            amount: '200000',
+            transferId,
+          },
+        },
+        { amountVnd: 200000n },
+        {
+          id: randomUUID(),
+          paymentId,
+          status: 'pending',
+          grossAmount: 500000n,
+          platformFee: 50000n,
+          workerEarning: 450000n,
+          releaseAt: new Date('2026-11-30T12:00:00.000Z'),
+          disputeFrozenAt: new Date('2026-11-29T08:00:00.000Z'),
+          nextRetryAt: new Date('2026-11-29T00:00:00.000Z'),
+        },
+      );
+      f.payment.method = 'point';
+
+      await f.service.execute(refundId);
+
+      expect(f.payment.status).toBe('partially_refunded');
+      expect(f.settlement).toMatchObject({
+        status: 'pending',
+        grossAmount: 300000n,
+        platformFee: 30000n,
+        workerEarning: 270000n,
+        disputeFrozenAt: null,
+        nextRetryAt: expect.any(Date),
+      });
+    });
+
+    it('leaves already-settled legacy PaymentSettlement untouched on post-settlement refund', async () => {
+      const settledAt = new Date('2026-11-25T12:00:00.000Z');
+      const f = fixture(
+        {
+          outcome: 'ok',
+          data: {
+            operationId: `${paymentId}:refund:${refundId}`,
+            kind: 'refund',
+            status: 'completed',
+            amount: '200000',
+            transferId,
+          },
+        },
+        { amountVnd: 200000n },
+        {
+          id: randomUUID(),
+          paymentId,
+          status: 'settled',
+          grossAmount: 500000n,
+          platformFee: 50000n,
+          workerEarning: 450000n,
+          settledAt,
+          releaseAt: null,
+          disputeFrozenAt: null,
+        },
+      );
+      f.payment.method = 'point';
+
+      await f.service.execute(refundId);
+
+      expect(f.settlement).toMatchObject({
+        status: 'settled',
+        grossAmount: 500000n,
+        settledAt,
+      });
     });
   });
 });

@@ -41,6 +41,7 @@ function setup(
     },
     paymentSettlement: {
       findUnique: vi.fn().mockResolvedValue(options.settlement ?? null),
+      updateMany: vi.fn().mockResolvedValue({ count: options.settlement ? 1 : 0 }),
     },
     refund: {
       findUnique: vi.fn().mockResolvedValue(options.existingRefund ?? null),
@@ -109,13 +110,16 @@ describe('parseOrderEvent', () => {
 });
 
 describe('OrderEventsService', () => {
-  it('registers the three order handlers', () => {
+  it('registers all six order lifecycle and dispute handlers', () => {
     const { service, inbox } = setup();
     service.onModuleInit();
     expect(inbox.register.mock.calls.map(([type]) => type)).toEqual([
       'order.created',
       'order.completed',
       'order.cancelled',
+      'order.warranty.completed',
+      'order.disputed',
+      'order.dispute.resolved',
     ]);
   });
 
@@ -257,5 +261,104 @@ describe('OrderEventsService', () => {
 
     h.refunds.execute.mockRejectedValueOnce(new Error('wallet busy'));
     await expect(consumer.cancelled(envelope, {})).resolves.toBeUndefined();
+  });
+
+  it('starts the 36h settlement timer on order.completed for upfront succeeded payments without re-emitting payment.pending, accepting finalTotalAmount', async () => {
+    const payment = stored('succeeded', {
+      method: 'point',
+      baseAmount: 350000n,
+      amount: 400000n,
+      paidAt: new Date('2026-11-05T01:05:00.000Z'),
+    });
+    const h = setup(payment, {
+      settlement: { id: randomUUID(), paymentId: payment.id, status: 'pending', releaseAt: null },
+    });
+    const completedAt = '2026-11-05T10:00:00.000Z';
+
+    await h.service.onCompleted(
+      { ...created, agreedPrice: '350000.00', finalTotalAmount: '400000.00', completedAt },
+      h.tx,
+    );
+
+    expect(h.txMock.payment.update).toHaveBeenCalledWith({
+      where: { id: payment.id },
+      data: { orderCompletedAt: new Date(completedAt) },
+    });
+    expect(h.txMock.paymentSettlement.updateMany).toHaveBeenCalledWith({
+      where: { paymentId: payment.id, status: 'pending' },
+      data: {
+        releaseAt: new Date(new Date(completedAt).getTime() + 36 * 60 * 60 * 1000),
+        disputeFrozenAt: null,
+      },
+    });
+    expect(h.outbox.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('freezes pending settlement on order.disputed, unfreezes on dismiss, clears releaseAt on rework, and restarts 36h on order.warranty.completed', async () => {
+    const payment = stored('succeeded', {
+      method: 'point',
+      orderCompletedAt: new Date('2026-11-05T10:00:00.000Z'),
+    });
+    const settlement = {
+      id: randomUUID(),
+      paymentId: payment.id,
+      status: 'pending',
+      releaseAt: new Date('2026-11-06T22:00:00.000Z'),
+      disputeFrozenAt: null,
+    };
+    const h = setup(payment, { settlement });
+
+    const disputedAt = '2026-11-05T14:00:00.000Z';
+    await h.service.onDisputed(
+      { orderId, customerUserId, workerUserId, disputedAt },
+      h.tx,
+    );
+    expect(h.txMock.paymentSettlement.updateMany).toHaveBeenLastCalledWith({
+      where: { paymentId: payment.id, status: 'pending' },
+      data: { disputeFrozenAt: new Date(disputedAt) },
+    });
+
+    await h.service.onDisputeResolved(
+      { orderId, customerUserId, workerUserId, action: 'dismiss', resolvedAt: '2026-11-06T01:00:00.000Z' },
+      h.tx,
+    );
+    expect(h.txMock.paymentSettlement.updateMany).toHaveBeenLastCalledWith({
+      where: { paymentId: payment.id, status: 'pending' },
+      data: { disputeFrozenAt: null, nextRetryAt: expect.any(Date) },
+    });
+
+    await h.service.onDisputeResolved(
+      { orderId, customerUserId, workerUserId, action: 'rework', resolvedAt: '2026-11-06T02:00:00.000Z' },
+      h.tx,
+    );
+    expect(h.txMock.paymentSettlement.updateMany).toHaveBeenLastCalledWith({
+      where: { paymentId: payment.id, status: 'pending' },
+      data: { disputeFrozenAt: expect.any(Date), releaseAt: null },
+    });
+
+    const warrantyCompletedAt = '2026-11-07T08:00:00.000Z';
+    await h.service.onWarrantyCompleted(
+      { ...created, completedAt: warrantyCompletedAt },
+      h.tx,
+    );
+    expect(h.txMock.payment.update).toHaveBeenCalledWith({
+      where: { id: payment.id },
+      data: { orderCompletedAt: new Date(warrantyCompletedAt) },
+    });
+    expect(h.txMock.paymentSettlement.updateMany).toHaveBeenLastCalledWith({
+      where: { paymentId: payment.id, status: 'pending' },
+      data: {
+        disputeFrozenAt: null,
+        releaseAt: new Date(new Date(warrantyCompletedAt).getTime() + 36 * 60 * 60 * 1000),
+      },
+    });
+
+    const consumer = new OrderEventsConsumer(h.inbox as never, undefined, h.service);
+    await consumer.warrantyCompleted({ eventId: 'e1' }, {});
+    await consumer.disputed({ eventId: 'e2' }, {});
+    await consumer.disputeResolved({ eventId: 'e3' }, {});
+    expect(h.inbox.consume).toHaveBeenCalledWith('order.warranty.completed', { eventId: 'e1' }, {});
+    expect(h.inbox.consume).toHaveBeenCalledWith('order.disputed', { eventId: 'e2' }, {});
+    expect(h.inbox.consume).toHaveBeenCalledWith('order.dispute.resolved', { eventId: 'e3' }, {});
   });
 });

@@ -3,7 +3,11 @@ import { AppException, ERROR_CODES } from '@app/common';
 import type { Prisma, Refund } from '@prisma/payment-client';
 import { AdminAuditService } from '../common/audit/admin-audit.service.js';
 import { PaymentPrismaService } from '../common/database/payment-prisma.service.js';
-import { parseOrderAmount } from '../common/money/payment-money.js';
+import {
+  calculateAllocation,
+  formatCommissionRate,
+  parseOrderAmount,
+} from '../common/money/payment-money.js';
 import type { PaymentTx } from '../common/outbox/payment-events.js';
 import { paymentRefundedEvent } from '../common/outbox/payment-events.js';
 import { PaymentOutboxService } from '../common/outbox/payment-outbox.service.js';
@@ -463,17 +467,42 @@ export class RefundsService {
               : 'partially_refunded',
         },
       });
-      if (
-        updated.status === 'refunded' &&
-        typeof tx.paymentSettlement?.updateMany === 'function'
-      ) {
-        await tx.paymentSettlement.updateMany({
-          where: { paymentId, status: 'pending' },
-          data: {
-            status: 'cancelled',
-            failureReason: 'Order payment fully refunded from escrow',
-          },
-        });
+      if (typeof tx.paymentSettlement?.updateMany === 'function') {
+        if (updated.status === 'refunded') {
+          await tx.paymentSettlement.updateMany({
+            where: { paymentId, status: 'pending' },
+            data: {
+              status: 'cancelled',
+              failureReason: 'Order payment fully refunded from escrow',
+            },
+          });
+        } else if (updated.status === 'partially_refunded') {
+          const netGross = locked.amount - completedTotal;
+          if (netGross > 0n) {
+            const { platformFee, workerEarning } = calculateAllocation(
+              netGross,
+              formatCommissionRate(locked.commissionRatePercent),
+            );
+            await tx.paymentSettlement.updateMany({
+              where: { paymentId, status: 'pending' },
+              data: {
+                grossAmount: netGross,
+                platformFee,
+                workerEarning,
+                disputeFrozenAt: null,
+                nextRetryAt: new Date(),
+              },
+            });
+          } else {
+            await tx.paymentSettlement.updateMany({
+              where: { paymentId, status: 'pending' },
+              data: {
+                status: 'cancelled',
+                failureReason: 'Order payment fully refunded from escrow',
+              },
+            });
+          }
+        }
       }
       await this.outbox.enqueue(tx, paymentRefundedEvent(updated, completed));
       if (current.disputeResolutionId) {

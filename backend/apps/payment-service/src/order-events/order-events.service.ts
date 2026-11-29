@@ -1,6 +1,8 @@
 import { Injectable, Logger, Optional, type OnModuleInit } from '@nestjs/common';
+import { EVENT_PATTERNS } from '@app/common';
 import { PaymentPrismaService } from '../common/database/payment-prisma.service.js';
 import { markOrderCompleted } from '../common/domain/order-completion.js';
+import { resolveSettlementHoldMs } from '../common/domain/settlement-hold.js';
 import { PaymentInboxService } from '../common/inbound/payment-inbox.service.js';
 import {
   PermanentInboundError,
@@ -18,9 +20,12 @@ import { PaymentOutboxService } from '../common/outbox/payment-outbox.service.js
 import { CommissionRuleService } from '../commission-rules/commission-rule.service.js';
 import { RefundsService } from '../refunds/refunds.service.js';
 
-export const ORDER_CREATED = 'order.created';
-export const ORDER_COMPLETED = 'order.completed';
-export const ORDER_CANCELLED = 'order.cancelled';
+export const ORDER_CREATED = EVENT_PATTERNS.ORDER_CREATED;
+export const ORDER_COMPLETED = EVENT_PATTERNS.ORDER_COMPLETED;
+export const ORDER_CANCELLED = EVENT_PATTERNS.ORDER_CANCELLED;
+export const ORDER_WARRANTY_COMPLETED = EVENT_PATTERNS.ORDER_WARRANTY_COMPLETED;
+export const ORDER_DISPUTED = EVENT_PATTERNS.ORDER_DISPUTED;
+export const ORDER_DISPUTE_RESOLVED = EVENT_PATTERNS.ORDER_DISPUTE_RESOLVED;
 export const SYSTEM_ACTOR_ID = '00000000-0000-0000-0000-000000000000';
 
 export interface OrderEventData {
@@ -37,15 +42,24 @@ function parseDate(value: unknown): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
-export function parseOrderEvent(data: Record<string, unknown>, timestampKey: string, requireAmount = true): OrderEventData {
+export function parseOrderEvent(
+  data: Record<string, unknown>,
+  timestampKey: string,
+  requireAmount = true,
+  preferFinalTotal = false,
+): OrderEventData {
   const customerUserId = requireUuid(data, 'customerUserId', 'customerId');
   const workerUserId = requireUuid(data, 'workerUserId', 'workerId');
   if (customerUserId === workerUserId) throw new PermanentInboundError('Customer and worker must be different users');
   let amount = 0n;
   if (requireAmount) {
-    if (typeof data.agreedPrice !== 'string') throw new PermanentInboundError('agreedPrice is required');
+    const rawAmount =
+      preferFinalTotal && typeof data.finalTotalAmount === 'string'
+        ? data.finalTotalAmount
+        : data.agreedPrice;
+    if (typeof rawAmount !== 'string') throw new PermanentInboundError('agreedPrice is required');
     try {
-      amount = parseOrderAmount(data.agreedPrice);
+      amount = parseOrderAmount(rawAmount);
     } catch {
       throw new PermanentInboundError('agreedPrice must be an exact whole VND amount');
     }
@@ -76,6 +90,9 @@ export class OrderEventsService implements OnModuleInit {
     this.inbox.register(ORDER_CREATED, (data, tx) => this.onCreated(data, tx));
     this.inbox.register(ORDER_COMPLETED, (data, tx) => this.onCompleted(data, tx));
     this.inbox.register(ORDER_CANCELLED, (data, tx) => this.onCancelled(data, tx));
+    this.inbox.register(ORDER_WARRANTY_COMPLETED, (data, tx) => this.onWarrantyCompleted(data, tx));
+    this.inbox.register(ORDER_DISPUTED, (data, tx) => this.onDisputed(data, tx));
+    this.inbox.register(ORDER_DISPUTE_RESOLVED, (data, tx) => this.onDisputeResolved(data, tx));
   }
 
   // order.created pre-creates the payment with baseAmount + commission snapshot and emits payment.pending immediately.
@@ -123,16 +140,115 @@ export class OrderEventsService implements OnModuleInit {
     );
   }
 
+  // order.completed marks the start of the 36h escrow hold window for upfront-paid orders
+  // (while preserving legacy completion stamping for historical pending/failed orders).
   async onCompleted(data: Record<string, unknown>, tx: PaymentTx): Promise<void> {
-    const order = parseOrderEvent(data, 'completedAt');
+    const order = parseOrderEvent(data, 'completedAt', true, true);
     await tx.$queryRaw`SELECT id FROM payment_service.payments WHERE order_id = ${order.orderId}::uuid FOR UPDATE`;
     const payment = await tx.payment.findUnique({ where: { orderId: order.orderId } });
     if (!payment) throw new RetryableInboundError('Payment for the completed order is not created yet');
-    if (payment.customerUserId !== order.customerUserId || payment.workerUserId !== order.workerUserId || payment.amount !== order.amount) {
+    if (payment.status === 'processing') {
+      throw new RetryableInboundError('Payment is being processed; completion deferred');
+    }
+    if (
+      payment.customerUserId !== order.customerUserId ||
+      payment.workerUserId !== order.workerUserId ||
+      payment.amount !== order.amount
+    ) {
       throw new PermanentInboundError('order.completed contradicts the payment snapshot');
     }
     if (!order.occurredAt) throw new PermanentInboundError('completedAt is required for order.completed');
+
+    if (['succeeded', 'partially_refunded'].includes(payment.status)) {
+      await tx.payment.update({
+        where: { id: payment.id },
+        data: { orderCompletedAt: order.occurredAt },
+      });
+      if (typeof tx.paymentSettlement?.updateMany === 'function') {
+        await tx.paymentSettlement.updateMany({
+          where: { paymentId: payment.id, status: 'pending' },
+          data: {
+            releaseAt: new Date(order.occurredAt.getTime() + resolveSettlementHoldMs()),
+            disputeFrozenAt: null,
+          },
+        });
+      }
+      return;
+    }
+
     await markOrderCompleted(tx, payment, order.occurredAt, this.outbox);
+  }
+
+  async onWarrantyCompleted(data: Record<string, unknown>, tx: PaymentTx): Promise<void> {
+    const order = parseOrderEvent(data, 'completedAt', false);
+    if (typeof tx.$queryRaw === 'function') {
+      await tx.$queryRaw`SELECT id FROM payment_service.payments WHERE order_id = ${order.orderId}::uuid FOR UPDATE`;
+    }
+    const payment = await tx.payment.findUnique({ where: { orderId: order.orderId } });
+    if (!payment) throw new RetryableInboundError('Payment for the warranty-completed order is not created yet');
+    if (payment.customerUserId !== order.customerUserId || payment.workerUserId !== order.workerUserId) {
+      throw new PermanentInboundError('order.warranty.completed contradicts the payment snapshot');
+    }
+    if (!order.occurredAt) throw new PermanentInboundError('completedAt is required for order.warranty.completed');
+
+    await tx.payment.update({
+      where: { id: payment.id },
+      data: { orderCompletedAt: order.occurredAt },
+    });
+    if (typeof tx.paymentSettlement?.updateMany === 'function') {
+      await tx.paymentSettlement.updateMany({
+        where: { paymentId: payment.id, status: 'pending' },
+        data: {
+          disputeFrozenAt: null,
+          releaseAt: new Date(order.occurredAt.getTime() + resolveSettlementHoldMs()),
+        },
+      });
+    }
+  }
+
+  async onDisputed(data: Record<string, unknown>, tx: PaymentTx): Promise<void> {
+    const order = parseOrderEvent(data, 'disputedAt', false);
+    if (typeof tx.$queryRaw === 'function') {
+      await tx.$queryRaw`SELECT id FROM payment_service.payments WHERE order_id = ${order.orderId}::uuid FOR UPDATE`;
+    }
+    const payment = await tx.payment.findUnique({ where: { orderId: order.orderId } });
+    if (!payment) throw new RetryableInboundError('Payment for the disputed order is not created yet');
+    if (payment.customerUserId !== order.customerUserId || payment.workerUserId !== order.workerUserId) {
+      throw new PermanentInboundError('order.disputed contradicts the payment snapshot');
+    }
+
+    if (typeof tx.paymentSettlement?.updateMany === 'function') {
+      await tx.paymentSettlement.updateMany({
+        where: { paymentId: payment.id, status: 'pending' },
+        data: { disputeFrozenAt: order.occurredAt ?? new Date() },
+      });
+    }
+  }
+
+  async onDisputeResolved(data: Record<string, unknown>, tx: PaymentTx): Promise<void> {
+    const order = parseOrderEvent(data, 'resolvedAt', false);
+    if (typeof tx.$queryRaw === 'function') {
+      await tx.$queryRaw`SELECT id FROM payment_service.payments WHERE order_id = ${order.orderId}::uuid FOR UPDATE`;
+    }
+    const payment = await tx.payment.findUnique({ where: { orderId: order.orderId } });
+    if (!payment) throw new RetryableInboundError('Payment for the resolved dispute is not created yet');
+    if (payment.customerUserId !== order.customerUserId || payment.workerUserId !== order.workerUserId) {
+      throw new PermanentInboundError('order.dispute.resolved contradicts the payment snapshot');
+    }
+
+    if (typeof tx.paymentSettlement?.updateMany !== 'function') return;
+
+    if (data.action === 'dismiss') {
+      await tx.paymentSettlement.updateMany({
+        where: { paymentId: payment.id, status: 'pending' },
+        data: { disputeFrozenAt: null, nextRetryAt: new Date() },
+      });
+    } else if (data.action === 'rework') {
+      await tx.paymentSettlement.updateMany({
+        where: { paymentId: payment.id, status: 'pending' },
+        data: { disputeFrozenAt: new Date(), releaseAt: null },
+      });
+    }
   }
 
   async onCancelled(data: Record<string, unknown>, tx: PaymentTx): Promise<void> {

@@ -7,6 +7,9 @@ import {
   ORDER_CANCELLED,
   ORDER_COMPLETED,
   ORDER_CREATED,
+  ORDER_DISPUTED,
+  ORDER_DISPUTE_RESOLVED,
+  ORDER_WARRANTY_COMPLETED,
   OrderEventsService,
 } from './order-events.service.js';
 
@@ -32,6 +35,21 @@ export class OrderEventsConsumer {
   @EventPattern(ORDER_COMPLETED)
   completed(@Payload() payload: unknown, @Ctx() context: unknown) {
     return this.inbox.consume(ORDER_COMPLETED, payload, context as RmqContext);
+  }
+
+  @EventPattern(ORDER_WARRANTY_COMPLETED)
+  warrantyCompleted(@Payload() payload: unknown, @Ctx() context: unknown) {
+    return this.inbox.consume(ORDER_WARRANTY_COMPLETED, payload, context as RmqContext);
+  }
+
+  @EventPattern(ORDER_DISPUTED)
+  disputed(@Payload() payload: unknown, @Ctx() context: unknown) {
+    return this.inbox.consume(ORDER_DISPUTED, payload, context as RmqContext);
+  }
+
+  @EventPattern(ORDER_DISPUTE_RESOLVED)
+  disputeResolved(@Payload() payload: unknown, @Ctx() context: unknown) {
+    return this.inbox.consume(ORDER_DISPUTE_RESOLVED, payload, context as RmqContext);
   }
 
   @EventPattern(ORDER_CANCELLED)
