@@ -20,6 +20,10 @@ describe('InternalOrderService (BE-03)', () => {
     orderDisputeResolution: {
       count: ReturnType<typeof vi.fn>;
     };
+    orderExtraCost: {
+      count: ReturnType<typeof vi.fn>;
+      findFirst: ReturnType<typeof vi.fn>;
+    };
   };
 
   const mockRequestId = '11111111-1111-1111-1111-111111111111';
@@ -37,6 +41,10 @@ describe('InternalOrderService (BE-03)', () => {
       },
       orderDisputeResolution: {
         count: vi.fn().mockResolvedValue(0),
+      },
+      orderExtraCost: {
+        count: vi.fn().mockResolvedValue(0),
+        findFirst: vi.fn(),
       },
     };
 
@@ -338,6 +346,73 @@ describe('InternalOrderService (BE-03)', () => {
 
       prismaMock.order.findUnique.mockResolvedValue(null);
       await expect(service.getPaymentEligibility('missing')).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+
+    it('returns extraCostsTotal + finalTotalAmount, blocks settlement when unpaidApprovedExtraCostCount > 0, and exposes getExtraCost', async () => {
+      const now = new Date('2026-11-29T12:00:00.000Z');
+      vi.useFakeTimers();
+      vi.setSystemTime(now);
+
+      prismaMock.order.findUnique.mockResolvedValue({
+        ...baseOrder,
+        agreedPrice: { toString: () => '350000' },
+        extraCostsTotal: { toString: () => '100000' },
+        status: 'completed',
+        paymentState: 'paid',
+        completedAt: new Date(now.getTime() - 40 * 3600 * 1000),
+      });
+      prismaMock.orderExtraCost.count.mockResolvedValueOnce(1);
+
+      const blocked = await service.getPaymentEligibility(mockOrderId);
+      expect(blocked).toMatchObject({
+        agreedPrice: '350000',
+        extraCostsTotal: '100000',
+        finalTotalAmount: '450000',
+        unpaidApprovedExtraCostCount: 1,
+        isEligibleForSettlement: false,
+      });
+
+      prismaMock.orderExtraCost.count.mockResolvedValueOnce(0);
+      const unblocked = await service.getPaymentEligibility(mockOrderId);
+      expect(unblocked).toMatchObject({
+        finalTotalAmount: '450000',
+        unpaidApprovedExtraCostCount: 0,
+        isEligibleForSettlement: true,
+      });
+
+      // getExtraCost live lookup
+      const extraCostId = '88888888-8888-8888-8888-888888888888';
+      prismaMock.order.findUnique.mockResolvedValue({
+        ...baseOrder,
+        status: 'in_progress',
+      });
+      prismaMock.orderExtraCost.findFirst.mockResolvedValueOnce({
+        id: extraCostId,
+        orderId: mockOrderId,
+        itemName: 'Thay tụ quạt',
+        amount: { toString: () => '120000' },
+        status: 'approved',
+        paymentState: 'unpaid',
+        approvedAt: now,
+      });
+
+      await expect(service.getExtraCost(mockOrderId, extraCostId)).resolves.toEqual({
+        orderId: mockOrderId,
+        orderStatus: 'in_progress',
+        customerUserId: mockCustomerId,
+        workerUserId: mockWorkerId,
+        extraCostId,
+        itemName: 'Thay tụ quạt',
+        amount: '120000',
+        status: 'approved',
+        paymentState: 'unpaid',
+        approvedAt: now,
+      });
+
+      prismaMock.orderExtraCost.findFirst.mockResolvedValueOnce(null);
+      await expect(service.getExtraCost(mockOrderId, extraCostId)).rejects.toThrow(
         NotFoundException,
       );
     });

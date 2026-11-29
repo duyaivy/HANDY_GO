@@ -1,5 +1,6 @@
 import type { ChatRequestAuthority } from '@app/common';
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/order-client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { resolveSettlementHoldMs } from '../common/constants/order.constants.js';
 import {
@@ -7,7 +8,19 @@ import {
   ORDER_ERROR_MESSAGES,
 } from '../common/constants/order-errors.js';
 import type { BiddingEligibilityResponseDto } from './dto/bidding-eligibility-response.dto.js';
-import type { PaymentEligibilityResponseDto } from './dto/payment-eligibility-response.dto.js';
+import type {
+  InternalOrderExtraCostResponseDto,
+  PaymentEligibilityResponseDto,
+} from './dto/payment-eligibility-response.dto.js';
+
+function toDecimal(value: unknown): Prisma.Decimal {
+  if (value instanceof Prisma.Decimal) return value;
+  if (value === null || value === undefined) return new Prisma.Decimal(0);
+  if (typeof (value as { toString?: () => string }).toString === 'function') {
+    return new Prisma.Decimal((value as { toString: () => string }).toString());
+  }
+  return new Prisma.Decimal(String(value));
+}
 
 @Injectable()
 export class InternalOrderService {
@@ -100,7 +113,7 @@ export class InternalOrderService {
   /**
    * Internal query for Payment Service & User-Trust Service:
    * - Separates upfront payment eligibility (created/confirmed + unpaid/pending/failed)
-   *   from 36h escrow settlement payout eligibility (completed >= holdMs + paid/partially_refunded + no dispute).
+   *   from 36h escrow settlement payout eligibility (completed >= holdMs + paid/partially_refunded + no dispute + no unpaid approved extra costs).
    */
   async getPaymentEligibility(
     orderId: string,
@@ -125,6 +138,17 @@ export class InternalOrderService {
             },
           })
         : 0;
+    const unpaidApprovedExtraCostCount =
+      typeof this.prisma.orderExtraCost?.count === 'function'
+        ? await this.prisma.orderExtraCost.count({
+            where: {
+              orderId,
+              status: 'approved',
+              paymentState: { not: 'paid' },
+            },
+          })
+        : 0;
+
     const hasActiveDisputeResolution = activeDisputeResolutionCount > 0;
     const hasOpenDispute =
       order.status === 'disputed' || hasActiveDisputeResolution;
@@ -160,14 +184,17 @@ export class InternalOrderService {
       completedAt !== null &&
       isHoldElapsed &&
       isPaymentStateSettleable &&
-      !hasActiveDisputeResolution;
+      !hasActiveDisputeResolution &&
+      unpaidApprovedExtraCostCount === 0;
 
     let reason: string | undefined;
     if (hasOpenDispute) {
       reason =
         order.status === 'disputed'
           ? 'Order is currently in disputed status'
-           : 'Order has an active dispute refund resolution pending';
+          : 'Order has an active dispute refund resolution pending';
+    } else if (unpaidApprovedExtraCostCount > 0) {
+      reason = 'Order still has approved extra costs awaiting payment';
     } else if (order.status !== 'completed') {
       reason = `Order status is '${order.status}', not completed`;
     } else if (!completedAt) {
@@ -178,10 +205,14 @@ export class InternalOrderService {
       reason = `Order completion hold window (${holdMs}ms) has not elapsed yet; eligible at ${settlementEligibleAt!.toISOString()}`;
     }
 
+    const agreedDec = toDecimal(order.agreedPrice);
+    const extraDec = toDecimal((order as { extraCostsTotal?: unknown }).extraCostsTotal);
     const agreedPrice =
       typeof order.agreedPrice?.toString === 'function'
         ? order.agreedPrice.toString()
         : String(order.agreedPrice);
+    const extraCostsTotal = extraDec.toString();
+    const finalTotalAmount = agreedDec.plus(extraDec).toString();
 
     return {
       orderId: order.id,
@@ -192,6 +223,9 @@ export class InternalOrderService {
       workerUserId: order.workerUserId,
       serviceId: order.serviceId,
       agreedPrice,
+      extraCostsTotal,
+      finalTotalAmount,
+      unpaidApprovedExtraCostCount,
       currency: 'VND',
       completedAt,
       settlementEligibleAt,
@@ -200,6 +234,52 @@ export class InternalOrderService {
       isEligibleForSettlement,
       hasOpenDispute,
       reason,
+    };
+  }
+
+  /**
+   * Internal query for Payment Service to verify an approved extra cost live before charging Points.
+   */
+  async getExtraCost(
+    orderId: string,
+    extraCostId: string,
+  ): Promise<InternalOrderExtraCostResponseDto> {
+    const order = await this.prisma.order.findUnique({
+      where: { id: orderId },
+    });
+
+    if (!order) {
+      throw new NotFoundException({
+        code: ORDER_ERROR_CODES.ORDER_NOT_FOUND,
+        message: ORDER_ERROR_MESSAGES.ORDER_NOT_FOUND,
+      });
+    }
+
+    const extraCost = await this.prisma.orderExtraCost.findFirst({
+      where: { id: extraCostId, orderId },
+    });
+
+    if (!extraCost) {
+      throw new NotFoundException({
+        code: ORDER_ERROR_CODES.EXTRA_COST_NOT_FOUND,
+        message: ORDER_ERROR_MESSAGES.EXTRA_COST_NOT_FOUND,
+      });
+    }
+
+    return {
+      orderId: order.id,
+      orderStatus: order.status,
+      customerUserId: order.customerUserId,
+      workerUserId: order.workerUserId,
+      extraCostId: extraCost.id,
+      itemName: extraCost.itemName,
+      amount:
+        typeof extraCost.amount?.toString === 'function'
+          ? extraCost.amount.toString()
+          : String(extraCost.amount),
+      status: extraCost.status,
+      paymentState: extraCost.paymentState,
+      approvedAt: extraCost.approvedAt ?? null,
     };
   }
 }

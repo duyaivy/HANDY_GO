@@ -28,6 +28,23 @@ export class PaymentEligibilityResponseDto {
   })
   agreedPrice: string;
 
+  @ApiProperty({
+    description: 'Total paid upfront extra costs as exact Decimal string',
+    example: '0',
+  })
+  extraCostsTotal: string;
+
+  @ApiProperty({
+    description: 'Final cumulative total = agreedPrice + extraCostsTotal as exact Decimal string',
+    example: '350000.00',
+  })
+  finalTotalAmount: string;
+
+  @ApiProperty({
+    description: 'Number of approved extra costs still awaiting payment',
+  })
+  unpaidApprovedExtraCostCount: number;
+
   @ApiProperty({ description: 'Currency code', example: 'VND' })
   currency: string;
 
@@ -54,4 +71,36 @@ export class PaymentEligibilityResponseDto {
 
   @ApiPropertyOptional({ description: 'Reason if not eligible for settlement' })
   reason?: string;
+}
+
+export class InternalOrderExtraCostResponseDto {
+  @ApiProperty({ description: 'Order UUID' })
+  orderId: string;
+
+  @ApiProperty({ description: 'Current Order lifecycle status' })
+  orderStatus: string;
+
+  @ApiProperty({ description: 'Customer user UUID' })
+  customerUserId: string;
+
+  @ApiProperty({ description: 'Worker user UUID' })
+  workerUserId: string;
+
+  @ApiProperty({ description: 'Extra cost UUID' })
+  extraCostId: string;
+
+  @ApiProperty({ description: 'Extra cost item name' })
+  itemName: string;
+
+  @ApiProperty({ description: 'Exact VND amount as Decimal string' })
+  amount: string;
+
+  @ApiProperty({ description: 'Extra cost approval status' })
+  status: string;
+
+  @ApiProperty({ description: 'Extra cost payment state' })
+  paymentState: string;
+
+  @ApiPropertyOptional({ description: 'Timestamp customer approved this extra cost', nullable: true })
+  approvedAt?: Date | null;
 }

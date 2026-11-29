@@ -29,6 +29,9 @@ import {
 import type { AdminDisputeListResponseDto } from './dto/admin-dispute-list-response.dto.js';
 import type { CreateOrderEvidenceDto } from './dto/create-order-evidence.dto.js';
 import type { OrderEvidenceResponseDto } from './dto/order-evidence-response.dto.js';
+import type { CreateOrderExtraCostDto } from './dto/create-order-extra-cost.dto.js';
+import type { RejectOrderExtraCostDto } from './dto/reject-order-extra-cost.dto.js';
+import type { OrderExtraCostResponseDto } from './dto/order-extra-cost-response.dto.js';
 import type { RequestReworkDto } from './dto/request-rework.dto.js';
 import type { CancelOrderDto } from './dto/cancel-order.dto.js';
 import type { DisputeOrderDto } from './dto/dispute-order.dto.js';
@@ -575,6 +578,27 @@ export class OrdersService {
         });
       }
 
+      const blockingExtraCount =
+        typeof tx.orderExtraCost?.count === 'function'
+          ? await tx.orderExtraCost.count({
+              where: {
+                orderId,
+                OR: [
+                  { status: 'pending_approval' },
+                  { status: 'approved', paymentState: { not: 'paid' } },
+                ],
+              },
+            })
+          : 0;
+
+      if (blockingExtraCount > 0) {
+        throw new ConflictException({
+          code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+          message:
+            'Đơn hàng còn khoản chi phí phát sinh đang chờ duyệt hoặc chưa thanh toán. Vui lòng hoàn tất thanh toán hoặc hủy khoản phát sinh trước khi báo xong việc.',
+        });
+      }
+
       // ORD-10 Guard: Verify at least one work evidence image/video exists inside the locked transaction
       const evidenceCount = await tx.orderEvidence.count({
         where: {
@@ -677,6 +701,25 @@ export class OrdersService {
         });
       }
 
+      const unpaidApprovedExtraCount =
+        typeof tx.orderExtraCost?.count === 'function'
+          ? await tx.orderExtraCost.count({
+              where: {
+                orderId,
+                status: 'approved',
+                paymentState: { not: 'paid' },
+              },
+            })
+          : 0;
+
+      if (unpaidApprovedExtraCount > 0) {
+        throw new ConflictException({
+          code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+          message:
+            'Đơn hàng còn khoản chi phí phát sinh đã duyệt nhưng chưa thanh toán, không thể xác nhận hoàn thành.',
+        });
+      }
+
       const now = new Date();
       const updateResult = await tx.order.updateMany({
         where: {
@@ -712,6 +755,10 @@ export class OrdersService {
         },
       });
 
+      const completionAmounts = this.computeOrderFinancialStrings(
+        updatedOrder ?? order,
+      );
+
       // Warranty completion does not open a second payment cycle.
       await this.outboxRepo.createEvent(
         {
@@ -727,7 +774,9 @@ export class OrdersService {
             workerUserId: order.workerUserId,
             workerId: order.workerUserId,
             serviceId: order.serviceId,
-            agreedPrice: order.agreedPrice.toString(),
+            agreedPrice: completionAmounts.agreedPrice,
+            extraCostsTotal: completionAmounts.extraCostsTotal,
+            finalTotalAmount: completionAmounts.finalTotalAmount,
             currency: 'VND',
             completedAt: now.toISOString(),
           },
@@ -1140,6 +1189,411 @@ export class OrdersService {
       this.logger.log(
         `Evidence ${evidenceId} deleted from order ${orderId} by worker ${workerUserId}`,
       );
+    });
+  }
+
+  /**
+   * Worker proposes an upfront extra cost item while the order is in_progress and paid (HG-99).
+   */
+  async createExtraCost(
+    orderId: string,
+    workerUserId: string,
+    dto: CreateOrderExtraCostDto,
+  ): Promise<OrderExtraCostResponseDto> {
+    return this.prisma.$transaction(async (tx) => {
+      const order = await this.lockAndGetOrderOrThrow(orderId, tx);
+
+      if (order.workerUserId !== workerUserId) {
+        throw new ForbiddenException({
+          code: ORDER_ERROR_CODES.NOT_ORDER_OWNER,
+          message: 'Only the assigned worker can create extra costs for this order',
+        });
+      }
+
+      if (order.status !== 'in_progress') {
+        throw new ConflictException({
+          code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+          message: `Extra costs can only be created while the order is in 'in_progress' status. Current status is '${order.status}'.`,
+        });
+      }
+
+      if (order.paymentState !== 'paid') {
+        throw new ConflictException({
+          code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+          message: 'Base order payment must be completed (paid) before creating extra costs.',
+        });
+      }
+
+      const created = await tx.orderExtraCost.create({
+        data: {
+          orderId,
+          itemName: dto.itemName.trim(),
+          amount: new Prisma.Decimal(dto.amount),
+          reason: dto.reason.trim(),
+          createdByUserId: workerUserId,
+          status: 'pending_approval',
+          paymentState: 'unpaid',
+        },
+      });
+
+      await this.outboxRepo.createEvent(
+        {
+          aggregateType: ORDER_CONSTANTS.AGGREGATE_ORDER,
+          aggregateId: orderId,
+          eventType: ORDER_CONSTANTS.EVENT_ORDER_EXTRA_COST_CREATED,
+          eventVersion: 1,
+          payload: {
+            orderId,
+            orderCode: order.orderCode,
+            extraCostId: created.id,
+            customerUserId: order.customerUserId,
+            customerId: order.customerUserId,
+            workerUserId: order.workerUserId,
+            workerId: order.workerUserId,
+            itemName: created.itemName,
+            amount: created.amount.toString(),
+            currency: 'VND',
+            reason: created.reason,
+            createdAt: created.createdAt.toISOString(),
+          },
+        },
+        tx,
+      );
+
+      this.logger.log(
+        `Extra cost ${created.id} (${created.amount.toString()} VND) created on order ${orderId} by worker ${workerUserId}`,
+      );
+
+      return this.formatExtraCostResponse(created);
+    });
+  }
+
+  /**
+   * List all extra costs on an order for Customer, Worker, or Admin (HG-99).
+   */
+  async listExtraCosts(
+    orderId: string,
+    userId: string,
+    roles: string[] = [],
+  ): Promise<OrderExtraCostResponseDto[]> {
+    const order = await this.getOrderOrThrow(orderId);
+    const isAdmin = roles.some((r) => r.toLowerCase() === 'admin');
+    const isParticipant =
+      order.customerUserId === userId || order.workerUserId === userId;
+
+    if (!isAdmin && !isParticipant) {
+      throw new ForbiddenException({
+        code: ORDER_ERROR_CODES.NOT_ORDER_OWNER,
+        message: ORDER_ERROR_MESSAGES.NOT_ORDER_OWNER,
+      });
+    }
+
+    const rows = await this.prisma.orderExtraCost.findMany({
+      where: { orderId },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    return rows.map((row) => this.formatExtraCostResponse(row));
+  }
+
+  /**
+   * Customer approves a pending extra cost item on an in_progress order (HG-99).
+   */
+  async approveExtraCost(
+    orderId: string,
+    extraCostId: string,
+    customerUserId: string,
+  ): Promise<OrderExtraCostResponseDto> {
+    return this.prisma.$transaction(async (tx) => {
+      const order = await this.lockAndGetOrderOrThrow(orderId, tx);
+
+      if (order.customerUserId !== customerUserId) {
+        throw new ForbiddenException({
+          code: ORDER_ERROR_CODES.NOT_ORDER_OWNER,
+          message: 'Only the ordering customer can approve extra costs',
+        });
+      }
+
+      if (order.status !== 'in_progress') {
+        throw new ConflictException({
+          code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+          message: `Extra costs can only be approved while the order is 'in_progress'. Current status is '${order.status}'.`,
+        });
+      }
+
+      const extraCost = await tx.orderExtraCost.findFirst({
+        where: { id: extraCostId, orderId },
+      });
+
+      if (!extraCost) {
+        throw new NotFoundException({
+          code: ORDER_ERROR_CODES.EXTRA_COST_NOT_FOUND,
+          message: ORDER_ERROR_MESSAGES.EXTRA_COST_NOT_FOUND,
+        });
+      }
+
+      if (extraCost.status !== 'pending_approval') {
+        throw new ConflictException({
+          code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+          message: `Extra cost in status '${extraCost.status}' cannot be approved. Status must be 'pending_approval'.`,
+        });
+      }
+
+      const now = new Date();
+      const updatedRes = await tx.orderExtraCost.updateMany({
+        where: {
+          id: extraCostId,
+          orderId,
+          status: 'pending_approval',
+        },
+        data: {
+          status: 'approved',
+          approvedAt: now,
+          version: { increment: 1 },
+        },
+      });
+
+      if (updatedRes.count === 0) {
+        throw new ConflictException({
+          code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+          message: 'Extra cost status changed concurrently and cannot be approved',
+        });
+      }
+
+      const updated = await tx.orderExtraCost.findUniqueOrThrow({
+        where: { id: extraCostId },
+      });
+
+      await this.outboxRepo.createEvent(
+        {
+          aggregateType: ORDER_CONSTANTS.AGGREGATE_ORDER,
+          aggregateId: orderId,
+          eventType: ORDER_CONSTANTS.EVENT_ORDER_EXTRA_COST_APPROVED,
+          eventVersion: 1,
+          payload: {
+            orderId,
+            orderCode: order.orderCode,
+            extraCostId: updated.id,
+            customerUserId: order.customerUserId,
+            customerId: order.customerUserId,
+            workerUserId: order.workerUserId,
+            workerId: order.workerUserId,
+            itemName: updated.itemName,
+            amount: updated.amount.toString(),
+            currency: 'VND',
+            reason: updated.reason,
+            approvedAt: now.toISOString(),
+          },
+        },
+        tx,
+      );
+
+      this.logger.log(
+        `Extra cost ${extraCostId} on order ${orderId} approved by customer ${customerUserId}`,
+      );
+
+      return this.formatExtraCostResponse(updated);
+    });
+  }
+
+  /**
+   * Customer rejects a pending extra cost item (HG-99).
+   */
+  async rejectExtraCost(
+    orderId: string,
+    extraCostId: string,
+    customerUserId: string,
+    dto: RejectOrderExtraCostDto = {},
+  ): Promise<OrderExtraCostResponseDto> {
+    return this.prisma.$transaction(async (tx) => {
+      const order = await this.lockAndGetOrderOrThrow(orderId, tx);
+
+      if (order.customerUserId !== customerUserId) {
+        throw new ForbiddenException({
+          code: ORDER_ERROR_CODES.NOT_ORDER_OWNER,
+          message: 'Only the ordering customer can reject extra costs',
+        });
+      }
+
+      const extraCost = await tx.orderExtraCost.findFirst({
+        where: { id: extraCostId, orderId },
+      });
+
+      if (!extraCost) {
+        throw new NotFoundException({
+          code: ORDER_ERROR_CODES.EXTRA_COST_NOT_FOUND,
+          message: ORDER_ERROR_MESSAGES.EXTRA_COST_NOT_FOUND,
+        });
+      }
+
+      if (extraCost.status !== 'pending_approval') {
+        throw new ConflictException({
+          code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+          message: `Extra cost in status '${extraCost.status}' cannot be rejected. Status must be 'pending_approval'.`,
+        });
+      }
+
+      const now = new Date();
+      const rejectionNote = dto.rejectionNote?.trim() || null;
+      const updatedRes = await tx.orderExtraCost.updateMany({
+        where: {
+          id: extraCostId,
+          orderId,
+          status: 'pending_approval',
+        },
+        data: {
+          status: 'rejected',
+          rejectedAt: now,
+          rejectionNote,
+          version: { increment: 1 },
+        },
+      });
+
+      if (updatedRes.count === 0) {
+        throw new ConflictException({
+          code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+          message: 'Extra cost status changed concurrently and cannot be rejected',
+        });
+      }
+
+      const updated = await tx.orderExtraCost.findUniqueOrThrow({
+        where: { id: extraCostId },
+      });
+
+      await this.outboxRepo.createEvent(
+        {
+          aggregateType: ORDER_CONSTANTS.AGGREGATE_ORDER,
+          aggregateId: orderId,
+          eventType: ORDER_CONSTANTS.EVENT_ORDER_EXTRA_COST_REJECTED,
+          eventVersion: 1,
+          payload: {
+            orderId,
+            orderCode: order.orderCode,
+            extraCostId: updated.id,
+            customerUserId: order.customerUserId,
+            customerId: order.customerUserId,
+            workerUserId: order.workerUserId,
+            workerId: order.workerUserId,
+            itemName: updated.itemName,
+            amount: updated.amount.toString(),
+            currency: 'VND',
+            rejectionNote: updated.rejectionNote,
+            rejectedAt: now.toISOString(),
+          },
+        },
+        tx,
+      );
+
+      this.logger.log(
+        `Extra cost ${extraCostId} on order ${orderId} rejected by customer ${customerUserId}`,
+      );
+
+      return this.formatExtraCostResponse(updated);
+    });
+  }
+
+  /**
+   * Customer or Worker cancels an unpaid extra cost item (pending_approval or approved+unpaid/failed)
+   * to prevent order execution deadlock if customer lacks wallet funds (HG-99).
+   */
+  async cancelExtraCost(
+    orderId: string,
+    extraCostId: string,
+    userId: string,
+  ): Promise<OrderExtraCostResponseDto> {
+    return this.prisma.$transaction(async (tx) => {
+      const order = await this.lockAndGetOrderOrThrow(orderId, tx);
+
+      const isParticipant =
+        order.customerUserId === userId || order.workerUserId === userId;
+      if (!isParticipant) {
+        throw new ForbiddenException({
+          code: ORDER_ERROR_CODES.NOT_ORDER_OWNER,
+          message: ORDER_ERROR_MESSAGES.NOT_ORDER_OWNER,
+        });
+      }
+
+      const extraCost = await tx.orderExtraCost.findFirst({
+        where: { id: extraCostId, orderId },
+      });
+
+      if (!extraCost) {
+        throw new NotFoundException({
+          code: ORDER_ERROR_CODES.EXTRA_COST_NOT_FOUND,
+          message: ORDER_ERROR_MESSAGES.EXTRA_COST_NOT_FOUND,
+        });
+      }
+
+      const canCancel =
+        extraCost.status === 'pending_approval' ||
+        (extraCost.status === 'approved' &&
+          (extraCost.paymentState === 'unpaid' ||
+            extraCost.paymentState === 'failed'));
+
+      if (!canCancel) {
+        throw new ConflictException({
+          code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+          message: `Extra cost in status '${extraCost.status}' (paymentState='${extraCost.paymentState}') cannot be cancelled.`,
+        });
+      }
+
+      const now = new Date();
+      const updatedRes = await tx.orderExtraCost.updateMany({
+        where: {
+          id: extraCostId,
+          orderId,
+          OR: [
+            { status: 'pending_approval' },
+            { status: 'approved', paymentState: { in: ['unpaid', 'failed'] } },
+          ],
+        },
+        data: {
+          status: 'cancelled',
+          cancelledAt: now,
+          version: { increment: 1 },
+        },
+      });
+
+      if (updatedRes.count === 0) {
+        throw new ConflictException({
+          code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+          message: 'Extra cost changed concurrently and can no longer be cancelled',
+        });
+      }
+
+      const updated = await tx.orderExtraCost.findUniqueOrThrow({
+        where: { id: extraCostId },
+      });
+
+      await this.outboxRepo.createEvent(
+        {
+          aggregateType: ORDER_CONSTANTS.AGGREGATE_ORDER,
+          aggregateId: orderId,
+          eventType: ORDER_CONSTANTS.EVENT_ORDER_EXTRA_COST_CANCELLED,
+          eventVersion: 1,
+          payload: {
+            orderId,
+            orderCode: order.orderCode,
+            extraCostId: updated.id,
+            customerUserId: order.customerUserId,
+            customerId: order.customerUserId,
+            workerUserId: order.workerUserId,
+            workerId: order.workerUserId,
+            cancelledByUserId: userId,
+            itemName: updated.itemName,
+            amount: updated.amount.toString(),
+            currency: 'VND',
+            cancelledAt: now.toISOString(),
+          },
+        },
+        tx,
+      );
+
+      this.logger.log(
+        `Extra cost ${extraCostId} on order ${orderId} cancelled by user ${userId}`,
+      );
+
+      return this.formatExtraCostResponse(updated);
     });
   }
 
@@ -1846,6 +2300,9 @@ export class OrdersService {
         orderUpdateData.completedAt = now;
         if (!order.firstCompletedAt) orderUpdateData.firstCompletedAt = now;
 
+        const disputeCompletionAmounts =
+          this.computeOrderFinancialStrings(order);
+
         // Warranty completion emits order.warranty.completed to avoid reopening Payment settlement
         await this.outboxRepo.createEvent(
           {
@@ -1863,7 +2320,9 @@ export class OrdersService {
               workerUserId: order.workerUserId,
               workerId: order.workerUserId,
               serviceId: order.serviceId,
-              agreedPrice: order.agreedPrice.toString(),
+              agreedPrice: disputeCompletionAmounts.agreedPrice,
+              extraCostsTotal: disputeCompletionAmounts.extraCostsTotal,
+              finalTotalAmount: disputeCompletionAmounts.finalTotalAmount,
               currency: 'VND',
               completedAt: now.toISOString(),
               ...(isWarrantyCompletion
@@ -1947,6 +2406,9 @@ export class OrdersService {
         },
         evidences: {
           orderBy: { createdAt: 'desc' },
+        },
+        extraCosts: {
+          orderBy: { createdAt: 'asc' },
         },
       },
     });
@@ -2087,7 +2549,7 @@ export class OrdersService {
         this.prisma.order.aggregate({
           where: { AND: [whereRole, { status: 'completed' }] },
           _count: { id: true },
-          _sum: { agreedPrice: true },
+          _sum: { agreedPrice: true, extraCostsTotal: true },
         }),
         this.prisma.order.count({
           where: { AND: [whereRole, { status: 'cancelled' }] },
@@ -2105,14 +2567,16 @@ export class OrdersService {
               { OR: [{ status: 'completed' }, { paymentState: 'paid' }] },
             ],
           },
-          _sum: { agreedPrice: true },
+          _sum: { agreedPrice: true, extraCostsTotal: true },
         }),
       ]);
 
     const revenueByServiceId = new Map<string, number>();
     let totalServiceRevenue = 0;
     for (const row of serviceRevenueRows) {
-      const rev = Number(row._sum.agreedPrice || 0);
+      const rev =
+        Number(row._sum.agreedPrice || 0) +
+        Number(row._sum.extraCostsTotal || 0);
       revenueByServiceId.set(row.serviceId, rev);
       totalServiceRevenue += rev;
     }
@@ -2141,7 +2605,9 @@ export class OrdersService {
     return {
       completedCount: completedAgg._count.id ?? 0,
       cancelledCount: cancelledCount ?? 0,
-      totalCompletedAmount: Number(completedAgg._sum.agreedPrice || 0),
+      totalCompletedAmount:
+        Number(completedAgg._sum.agreedPrice || 0) +
+        Number(completedAgg._sum.extraCostsTotal || 0),
       totalServiceRevenue,
       byService: Array.from(serviceStatsMap.values()),
     };
@@ -2429,10 +2895,72 @@ export class OrdersService {
     return order;
   }
 
+  private computeOrderFinancialStrings(order: any): {
+    agreedPrice: string;
+    extraCostsTotal: string;
+    finalTotalAmount: string;
+  } {
+    const agreedStr =
+      typeof order.agreedPrice?.toString === 'function'
+        ? order.agreedPrice.toString()
+        : String(order.agreedPrice ?? '0');
+    const extraRaw = order.extraCostsTotal;
+    const extraDec =
+      extraRaw instanceof Prisma.Decimal
+        ? extraRaw
+        : extraRaw === null || extraRaw === undefined
+          ? new Prisma.Decimal(0)
+          : new Prisma.Decimal(
+              typeof extraRaw.toString === 'function'
+                ? extraRaw.toString()
+                : String(extraRaw),
+            );
+    const agreedDec =
+      order.agreedPrice instanceof Prisma.Decimal
+        ? order.agreedPrice
+        : new Prisma.Decimal(agreedStr);
+    return {
+      agreedPrice: agreedStr,
+      extraCostsTotal: extraDec.toString(),
+      finalTotalAmount: agreedDec.plus(extraDec).toString(),
+    };
+  }
+
+  private formatExtraCostResponse(row: any): OrderExtraCostResponseDto {
+    return {
+      id: row.id,
+      orderId: row.orderId,
+      itemName: row.itemName,
+      amount:
+        typeof row.amount?.toString === 'function'
+          ? row.amount.toString()
+          : String(row.amount),
+      reason: row.reason,
+      createdByUserId: row.createdByUserId,
+      status: row.status,
+      paymentState: row.paymentState,
+      approvedAt: row.approvedAt ?? null,
+      rejectedAt: row.rejectedAt ?? null,
+      rejectionNote: row.rejectionNote ?? null,
+      paidAt: row.paidAt ?? null,
+      cancelledAt: row.cancelledAt ?? null,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+  }
+
   /**
    * Internal mapper to format Prisma order into OrderResponseDto.
    */
   private formatOrderResponse(order: any): OrderResponseDto {
+    const { agreedPrice, extraCostsTotal, finalTotalAmount } =
+      this.computeOrderFinancialStrings(order);
+    const hasUnpaidApprovedExtraCosts = Array.isArray(order.extraCosts)
+      ? order.extraCosts.some(
+          (ec: any) => ec.status === 'approved' && ec.paymentState !== 'paid',
+        )
+      : Boolean(order.hasUnpaidApprovedExtraCosts);
+
     return {
       id: order.id,
       orderCode: order.orderCode,
@@ -2444,10 +2972,10 @@ export class OrdersService {
       selectionSource: order.selectionSource,
       selectedBidId: order.selectedBidId,
       selectedMatchResultId: order.selectedMatchResultId,
-      agreedPrice:
-        typeof order.agreedPrice?.toString === 'function'
-          ? order.agreedPrice.toString()
-          : String(order.agreedPrice),
+      agreedPrice,
+      extraCostsTotal,
+      finalTotalAmount,
+      hasUnpaidApprovedExtraCosts,
       agreedScope: order.agreedScope,
       scheduledAt: order.scheduledAt,
       addressText: order.addressText,
@@ -2477,6 +3005,9 @@ export class OrdersService {
         description: e.description,
         createdAt: e.createdAt,
       })),
+      extraCosts: order.extraCosts?.map((ec: any) =>
+        this.formatExtraCostResponse(ec),
+      ),
       statusHistory: order.statusHistory?.map((h: any) => ({
         id: h.id,
         fromStatus: h.fromStatus,

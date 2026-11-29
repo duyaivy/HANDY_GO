@@ -1925,7 +1925,7 @@ describe('OrdersService', () => {
             { OR: [{ status: 'completed' }, { paymentState: 'paid' }] },
           ],
         },
-        _sum: { agreedPrice: true },
+        _sum: { agreedPrice: true, extraCostsTotal: true },
       });
       expect(prismaMock.order.aggregate).toHaveBeenCalledWith(
         expect.objectContaining({

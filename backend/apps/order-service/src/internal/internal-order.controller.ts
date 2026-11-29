@@ -18,7 +18,10 @@ import { buildSuccessResponse } from '@app/common';
 import { InternalSecretGuard } from './guards/internal-secret.guard.js';
 import { InternalOrderService } from './internal-order.service.js';
 import { BiddingEligibilityResponseDto } from './dto/bidding-eligibility-response.dto.js';
-import { PaymentEligibilityResponseDto } from './dto/payment-eligibility-response.dto.js';
+import {
+  InternalOrderExtraCostResponseDto,
+  PaymentEligibilityResponseDto,
+} from './dto/payment-eligibility-response.dto.js';
 import { ORDER_CONSTANTS } from '../common/constants/order.constants.js';
 
 @ApiTags('Internal Orders & Requests')
@@ -85,6 +88,33 @@ export class InternalOrderController {
     return buildSuccessResponse(
       data,
       'Payment eligibility retrieved successfully',
+    );
+  }
+
+  @Get('orders/:orderId/extra-costs/:extraCostId')
+  @ApiOperation({
+    summary: 'Internal check for order extra cost state (Payment Service)',
+    description:
+      'Verifies an order extra cost approval status and exact VND amount before charging Points.',
+  })
+  @ApiParam({ name: 'orderId', description: 'Order UUID' })
+  @ApiParam({ name: 'extraCostId', description: 'Extra Cost UUID' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Order extra cost retrieved successfully',
+    type: InternalOrderExtraCostResponseDto,
+  })
+  async getExtraCost(
+    @Param('orderId', ParseUUIDPipe) orderId: string,
+    @Param('extraCostId', ParseUUIDPipe) extraCostId: string,
+  ) {
+    const data = await this.internalOrderService.getExtraCost(
+      orderId,
+      extraCostId,
+    );
+    return buildSuccessResponse(
+      data,
+      'Order extra cost retrieved successfully',
     );
   }
 }

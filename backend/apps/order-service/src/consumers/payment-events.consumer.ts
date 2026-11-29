@@ -228,6 +228,170 @@ export class PaymentEventsConsumer {
     }
   }
 
+  @EventPattern(ORDER_CONSTANTS.EVENT_PAYMENT_EXTRA_COST_SUCCEEDED)
+  async handlePaymentExtraCostSucceeded(
+    @Payload() data: PaymentEventPayload,
+    @Ctx() context?: any,
+  ): Promise<void> {
+    const eventType = ORDER_CONSTANTS.EVENT_PAYMENT_EXTRA_COST_SUCCEEDED;
+    const eventId = data?.eventId ?? (data as any)?.id;
+    const body = data?.payload ?? data?.data ?? data ?? {};
+    const orderId = body?.orderId ?? data?.orderId;
+    const extraCostId = body?.extraCostId ?? (data as any)?.extraCostId;
+
+    if (!eventId || !orderId || !extraCostId) {
+      this.logger.warn(
+        `Received ${eventType} without valid eventId (${eventId}), orderId (${orderId}) or extraCostId (${extraCostId}), rejecting without requeue`,
+      );
+      this.nackMessage(context, false);
+      return;
+    }
+
+    const paidAt =
+      typeof body?.paidAt === 'string' && !Number.isNaN(Date.parse(body.paidAt))
+        ? new Date(body.paidAt)
+        : new Date();
+
+    try {
+      const result = await this.prisma.$transaction(async (tx) => {
+        const isNew = await this.consumedEventRepo.recordEventIfNew(
+          eventId,
+          eventType,
+          tx,
+        );
+        if (!isNew) {
+          return { duplicate: true as const };
+        }
+
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`
+            SELECT id FROM order_service.orders
+            WHERE id = ${orderId}::uuid
+            FOR UPDATE
+          `;
+        }
+
+        const extraCost = await tx.orderExtraCost.findFirst({
+          where: { id: extraCostId, orderId },
+        });
+        if (!extraCost) {
+          return { duplicate: false as const, missing: true as const };
+        }
+
+        await tx.orderExtraCost.update({
+          where: { id: extraCost.id },
+          data: {
+            paymentState: 'paid',
+            paidAt: extraCost.paidAt ?? paidAt,
+            version: { increment: 1 },
+          },
+        });
+
+        const agg = await tx.orderExtraCost.aggregate({
+          where: { orderId, paymentState: 'paid' },
+          _sum: { amount: true },
+        });
+
+        await tx.order.update({
+          where: { id: orderId },
+          data: {
+            extraCostsTotal: agg._sum.amount ?? 0,
+          },
+        });
+
+        return { duplicate: false as const };
+      });
+
+      if (result.duplicate) {
+        this.logger.debug(`Duplicate ${eventType} event ${eventId} skipped`);
+      } else if (result.missing) {
+        this.logger.warn(
+          `Extra cost ${extraCostId} for order ${orderId} not found on ${eventType}`,
+        );
+      } else {
+        this.logger.log(
+          `Extra cost ${extraCostId} on order ${orderId} marked paid and extraCostsTotal recalculated`,
+        );
+      }
+      this.ackMessage(context);
+    } catch (error) {
+      this.logger.error(
+        `Failed to process ${eventType} for order ${orderId}: ${(error as Error).message}`,
+      );
+      this.nackMessage(context, true);
+      throw error;
+    }
+  }
+
+  @EventPattern(ORDER_CONSTANTS.EVENT_PAYMENT_EXTRA_COST_FAILED)
+  async handlePaymentExtraCostFailed(
+    @Payload() data: PaymentEventPayload,
+    @Ctx() context?: any,
+  ): Promise<void> {
+    const eventType = ORDER_CONSTANTS.EVENT_PAYMENT_EXTRA_COST_FAILED;
+    const eventId = data?.eventId ?? (data as any)?.id;
+    const body = data?.payload ?? data?.data ?? data ?? {};
+    const orderId = body?.orderId ?? data?.orderId;
+    const extraCostId = body?.extraCostId ?? (data as any)?.extraCostId;
+
+    if (!eventId || !orderId || !extraCostId) {
+      this.logger.warn(
+        `Received ${eventType} without valid eventId (${eventId}), orderId (${orderId}) or extraCostId (${extraCostId}), rejecting without requeue`,
+      );
+      this.nackMessage(context, false);
+      return;
+    }
+
+    try {
+      const result = await this.prisma.$transaction(async (tx) => {
+        const isNew = await this.consumedEventRepo.recordEventIfNew(
+          eventId,
+          eventType,
+          tx,
+        );
+        if (!isNew) {
+          return { duplicate: true as const };
+        }
+
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`
+            SELECT id FROM order_service.orders
+            WHERE id = ${orderId}::uuid
+            FOR UPDATE
+          `;
+        }
+
+        const extraCost = await tx.orderExtraCost.findFirst({
+          where: { id: extraCostId, orderId },
+        });
+        if (!extraCost || extraCost.paymentState === 'paid') {
+          return { duplicate: false as const, skipped: true as const };
+        }
+
+        await tx.orderExtraCost.update({
+          where: { id: extraCost.id },
+          data: {
+            paymentState: 'failed',
+            version: { increment: 1 },
+          },
+        });
+
+        return { duplicate: false as const };
+      });
+
+      if (result.duplicate) {
+        this.logger.debug(`Duplicate ${eventType} event ${eventId} skipped`);
+      }
+      this.ackMessage(context);
+    } catch (error) {
+      this.logger.error(
+        `Failed to process ${eventType} for order ${orderId}: ${(error as Error).message}`,
+      );
+      this.nackMessage(context, true);
+      throw error;
+    }
+  }
+
   private resolveRefundTargetState(
     body: Record<string, any>,
   ): 'refunded' | 'partially_refunded' {
