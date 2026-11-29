@@ -167,4 +167,66 @@ describe('OrderEligibilityClient', () => {
     await expect(client().getEligibility(orderId)).rejects.toMatchObject({ status: 404 });
     await expect(client().getEligibility('not-a-uuid')).rejects.toMatchObject({ status: 400 });
   });
+
+  describe('getExtraCost', () => {
+    const extraCostId = randomUUID();
+    const validExtraCost = {
+      orderId,
+      orderStatus: 'in_progress',
+      customerUserId,
+      workerUserId,
+      extraCostId,
+      itemName: 'Thay tụ điều hòa',
+      amount: '150000.00',
+      status: 'approved',
+      paymentState: 'unpaid',
+      approvedAt: '2026-11-29T10:00:00.000Z',
+    };
+
+    it('fetches and parses approved extra cost details from the trusted internal endpoint', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValue(new Response(JSON.stringify({ data: validExtraCost }), { status: 200 }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      await expect(client().getExtraCost(orderId, extraCostId)).resolves.toEqual({
+        orderId,
+        orderStatus: 'in_progress',
+        customerUserId,
+        workerUserId,
+        extraCostId,
+        itemName: 'Thay tụ điều hòa',
+        amount: 150000n,
+        status: 'approved',
+        paymentState: 'unpaid',
+        approvedAt: new Date('2026-11-29T10:00:00.000Z'),
+      });
+      expect(fetchMock).toHaveBeenCalledWith(
+        new URL(`http://order-service:3004/api/v1/internal/orders/${orderId}/extra-costs/${extraCostId}`),
+        expect.objectContaining({ method: 'GET', headers: { 'x-internal-secret': 'test-secret' } }),
+      );
+    });
+
+    it('rejects invalid UUID inputs with 400 and maps upstream 404 to Not Found', async () => {
+      await expect(client().getExtraCost('bad-order', extraCostId)).rejects.toMatchObject({ status: 400 });
+      await expect(client().getExtraCost(orderId, 'bad-extra')).rejects.toMatchObject({ status: 400 });
+
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 404 })));
+      await expect(client().getExtraCost(orderId, extraCostId)).rejects.toMatchObject({ status: 404 });
+    });
+
+    it.each([
+      { ...validExtraCost, orderId: randomUUID() },
+      { ...validExtraCost, extraCostId: randomUUID() },
+      { ...validExtraCost, customerUserId: workerUserId },
+      { ...validExtraCost, amount: '0' },
+      { ...validExtraCost, amount: '1200.50' },
+      { ...validExtraCost, status: 'unknown_status' },
+      { ...validExtraCost, paymentState: '' },
+      { ...validExtraCost, approvedAt: 'invalid-date' },
+    ])('fails closed with 503 when Order extra cost contract is invalid', async (data) => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ data }), { status: 200 })));
+      await expect(client().getExtraCost(orderId, extraCostId)).rejects.toMatchObject({ status: 503 });
+    });
+  });
 });

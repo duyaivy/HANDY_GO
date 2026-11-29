@@ -23,6 +23,7 @@ function setup(
     settlement?: Record<string, unknown> | null;
     existingRefund?: Record<string, unknown> | null;
     reservedSum?: bigint;
+    extraCharge?: Record<string, unknown> | null;
   } = {},
 ) {
   const createdPaymentId = randomUUID();
@@ -38,6 +39,11 @@ function setup(
       })),
       update: vi.fn().mockImplementation(async ({ data }) => ({ ...payment, ...data })),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    },
+    paymentExtraCharge: {
+      findUnique: vi.fn().mockResolvedValue(options.extraCharge ?? null),
+      upsert: vi.fn().mockImplementation(async ({ create }) => ({ id: randomUUID(), ...create })),
+      update: vi.fn().mockImplementation(async ({ data }) => ({ ...options.extraCharge, ...data })),
     },
     paymentSettlement: {
       findUnique: vi.fn().mockResolvedValue(options.settlement ?? null),
@@ -110,7 +116,7 @@ describe('parseOrderEvent', () => {
 });
 
 describe('OrderEventsService', () => {
-  it('registers all six order lifecycle and dispute handlers', () => {
+  it('registers all eight order lifecycle, dispute, and extra-cost handlers', () => {
     const { service, inbox } = setup();
     service.onModuleInit();
     expect(inbox.register.mock.calls.map(([type]) => type)).toEqual([
@@ -120,6 +126,8 @@ describe('OrderEventsService', () => {
       'order.warranty.completed',
       'order.disputed',
       'order.dispute.resolved',
+      'order.extra_cost.approved',
+      'order.extra_cost.cancelled',
     ]);
   });
 
@@ -360,5 +368,99 @@ describe('OrderEventsService', () => {
     expect(h.inbox.consume).toHaveBeenCalledWith('order.warranty.completed', { eventId: 'e1' }, {});
     expect(h.inbox.consume).toHaveBeenCalledWith('order.disputed', { eventId: 'e2' }, {});
     expect(h.inbox.consume).toHaveBeenCalledWith('order.dispute.resolved', { eventId: 'e3' }, {});
+  });
+
+  it('registers PaymentExtraCharge on order.extra_cost.approved without overwriting already paid charges, and cancels pending/failed charges on order.extra_cost.cancelled', async () => {
+    const extraCostId = randomUUID();
+    const payment = stored('succeeded', { method: 'point', paidAt: new Date('2026-11-05T01:05:00.000Z') });
+    const h = setup(payment);
+
+    await h.service.onExtraCostApproved(
+      {
+        orderId,
+        extraCostId,
+        customerUserId,
+        workerUserId,
+        amount: '150000.00',
+        approvedAt: '2026-11-05T03:00:00.000Z',
+      },
+      h.tx,
+    );
+
+    expect(h.txMock.paymentExtraCharge.upsert).toHaveBeenCalledWith({
+      where: { extraCostId },
+      create: {
+        paymentId: payment.id,
+        extraCostId,
+        orderId,
+        amount: 150000n,
+        status: 'pending',
+      },
+      update: {},
+    });
+
+    // Delayed event arriving after synchronous HTTP payment already succeeded must be a safe no-op
+    const alreadyPaid = setup(payment, {
+      extraCharge: {
+        id: randomUUID(),
+        paymentId: payment.id,
+        extraCostId,
+        orderId,
+        amount: 150000n,
+        status: 'succeeded',
+      },
+    });
+    await alreadyPaid.service.onExtraCostApproved(
+      { orderId, extraCostId, customerUserId, workerUserId, amount: '150000' },
+      alreadyPaid.tx,
+    );
+    expect(alreadyPaid.txMock.paymentExtraCharge.upsert).not.toHaveBeenCalled();
+
+    // Contradicting amount on existing extra charge throws PermanentInboundError
+    await expect(
+      alreadyPaid.service.onExtraCostApproved(
+        { orderId, extraCostId, customerUserId, workerUserId, amount: '200000' },
+        alreadyPaid.tx,
+      ),
+    ).rejects.toBeInstanceOf(PermanentInboundError);
+
+    // Cancelling a pending or failed extra charge updates status to 'cancelled'
+    const chargeId = randomUUID();
+    const cancellable = setup(payment, {
+      extraCharge: {
+        id: chargeId,
+        paymentId: payment.id,
+        extraCostId,
+        orderId,
+        amount: 150000n,
+        status: 'failed',
+      },
+    });
+    await cancellable.service.onExtraCostCancelled({ orderId, extraCostId }, cancellable.tx);
+    expect(cancellable.txMock.paymentExtraCharge.update).toHaveBeenCalledWith({
+      where: { id: chargeId },
+      data: { status: 'cancelled' },
+    });
+
+    // Defer cancellation if extra charge attempt is currently processing
+    const inFlight = setup(payment, {
+      extraCharge: {
+        id: chargeId,
+        paymentId: payment.id,
+        extraCostId,
+        orderId,
+        amount: 150000n,
+        status: 'processing',
+      },
+    });
+    await expect(
+      inFlight.service.onExtraCostCancelled({ orderId, extraCostId }, inFlight.tx),
+    ).rejects.toBeInstanceOf(RetryableInboundError);
+
+    const consumer = new OrderEventsConsumer(h.inbox as never, undefined, h.service);
+    await consumer.extraCostApproved({ eventId: 'ec-1' }, {});
+    await consumer.extraCostCancelled({ eventId: 'ec-2' }, {});
+    expect(h.inbox.consume).toHaveBeenCalledWith('order.extra_cost.approved', { eventId: 'ec-1' }, {});
+    expect(h.inbox.consume).toHaveBeenCalledWith('order.extra_cost.cancelled', { eventId: 'ec-2' }, {});
   });
 });

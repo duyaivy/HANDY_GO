@@ -220,15 +220,18 @@ describe('SettlementDisbursementService', () => {
     const h = buildHarness([errRow, disputeRaceRow]);
     const past36h = new Date('2026-12-01T00:00:00.000Z');
 
-    h.orders.getEligibility
-      .mockRejectedValueOnce(new Error('Order service unreachable'))
-      .mockResolvedValueOnce({
+    h.orders.getEligibility.mockImplementation(async (targetOrderId: string) => {
+      if (targetOrderId === errRow.payment.orderId) {
+        throw new Error('Order service unreachable');
+      }
+      return {
         orderId: disputeRaceRow.payment.orderId,
         status: 'disputed',
         hasOpenDispute: true,
         isEligibleForSettlement: false,
         settlementEligibleAt: disputeRaceRow.settlement.releaseAt,
-      });
+      };
+    });
 
     await expect(h.service.processDueSettlements(20, past36h)).resolves.toBe(0);
     expect(h.wallet.disburseSettlement).not.toHaveBeenCalled();

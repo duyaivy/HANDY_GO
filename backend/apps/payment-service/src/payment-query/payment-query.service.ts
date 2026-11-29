@@ -41,6 +41,18 @@ const paymentSelect = {
       disputeFrozenAt: true,
     },
   },
+  extraCharges: {
+    orderBy: { createdAt: 'asc' },
+    select: {
+      id: true,
+      extraCostId: true,
+      amount: true,
+      status: true,
+      paidAt: true,
+      failureReason: true,
+      createdAt: true,
+    },
+  },
   refunds: { where: { status: 'completed' }, select: { amountVnd: true } },
 } satisfies Prisma.PaymentSelect;
 
@@ -75,10 +87,23 @@ export class PaymentQueryService {
   }
 
   private serialize(payment: PaymentRecord) {
-    const { refunds, settlement, ...fields } = payment;
+    const { refunds, settlement, extraCharges, ...fields } = payment;
+    const chargeList = extraCharges ?? [];
+    const extraCostsTotal =
+      extraCharges !== undefined
+        ? chargeList
+            .filter((charge) => charge.status === 'succeeded')
+            .reduce((sum, charge) => sum + charge.amount, 0n)
+        : payment.baseAmount !== null &&
+            payment.baseAmount !== undefined &&
+            payment.amount > payment.baseAmount
+          ? payment.amount - payment.baseAmount
+          : 0n;
+
     return {
       ...fields,
       baseAmount: (payment.baseAmount ?? payment.amount).toString(),
+      extraCostsTotal: extraCostsTotal.toString(),
       amount: payment.amount.toString(),
       platformFee: payment.platformFee.toString(),
       workerEarning: payment.workerEarning.toString(),
@@ -95,6 +120,15 @@ export class PaymentQueryService {
           }
         : null,
       escrowStatus: deriveEscrowStatus(payment),
+      extraCharges: chargeList.map((charge) => ({
+        id: charge.id,
+        extraCostId: charge.extraCostId,
+        amount: charge.amount.toString(),
+        status: charge.status,
+        paidAt: charge.paidAt ?? null,
+        failureReason: charge.failureReason ?? null,
+        createdAt: charge.createdAt,
+      })),
     };
   }
 

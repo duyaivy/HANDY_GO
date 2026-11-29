@@ -27,18 +27,23 @@ describe('PaymentQueryService', () => {
         select: expect.objectContaining({
           baseAmount: true,
           settlement: expect.any(Object),
+          extraCharges: expect.objectContaining({
+            orderBy: { createdAt: 'asc' },
+          }),
           refunds: { where: { status: 'completed' }, select: { amountVnd: true } },
         }),
       }),
     );
     expect(result.items[0]).toMatchObject({
       baseAmount: '200000',
+      extraCostsTotal: '0',
       amount: '200000',
       platformFee: '50000',
       workerEarning: '150000',
       refundedAmount: '100000',
       settlement: null,
       escrowStatus: 'not_held',
+      extraCharges: [],
     });
     expect(result.items[0]).not.toHaveProperty('refunds');
   });
@@ -201,6 +206,108 @@ describe('PaymentQueryService', () => {
       amount: row.amount.toString(),
       escrowStatus: expectedEscrow,
       settlement: expectedSettlement,
+    });
+  });
+
+  it('serializes extraCharges in chronological order and sums only succeeded extraCharges into extraCostsTotal', async () => {
+    const createdAt1 = new Date('2026-11-29T10:00:00.000Z');
+    const paidAt1 = new Date('2026-11-29T10:01:00.000Z');
+    const createdAt2 = new Date('2026-11-29T10:05:00.000Z');
+    const createdAt3 = new Date('2026-11-29T10:10:00.000Z');
+    const paidAt3 = new Date('2026-11-29T10:11:00.000Z');
+
+    const row = {
+      id: 'p-with-extras',
+      baseAmount: 350000n,
+      amount: 550000n,
+      platformFee: 55000n,
+      workerEarning: 495000n,
+      method: 'point',
+      status: 'succeeded',
+      settlement: {
+        status: 'pending',
+        grossAmount: 550000n,
+        platformFee: 55000n,
+        workerEarning: 495000n,
+        releaseAt: null,
+        settledAt: null,
+        disputeFrozenAt: null,
+      },
+      extraCharges: [
+        {
+          id: 'ec-charge-1',
+          extraCostId: 'ec-1',
+          amount: 150000n,
+          status: 'succeeded',
+          paidAt: paidAt1,
+          failureReason: null,
+          createdAt: createdAt1,
+        },
+        {
+          id: 'ec-charge-2',
+          extraCostId: 'ec-2',
+          amount: 80000n,
+          status: 'failed',
+          paidAt: null,
+          failureReason: 'INSUFFICIENT_FUNDS',
+          createdAt: createdAt2,
+        },
+        {
+          id: 'ec-charge-3',
+          extraCostId: 'ec-3',
+          amount: 50000n,
+          status: 'succeeded',
+          paidAt: paidAt3,
+          failureReason: null,
+          createdAt: createdAt3,
+        },
+      ],
+      refunds: [],
+    };
+
+    const client = {
+      payment: { findFirst: vi.fn().mockResolvedValue(row) },
+    };
+    const service = new PaymentQueryService({ client } as never);
+
+    const actual = await service.findById('p-with-extras', 'cust-1');
+    expect(actual).toMatchObject({
+      id: 'p-with-extras',
+      baseAmount: '350000',
+      extraCostsTotal: '200000',
+      amount: '550000',
+      platformFee: '55000',
+      workerEarning: '495000',
+      escrowStatus: 'held',
+      extraCharges: [
+        {
+          id: 'ec-charge-1',
+          extraCostId: 'ec-1',
+          amount: '150000',
+          status: 'succeeded',
+          paidAt: paidAt1,
+          failureReason: null,
+          createdAt: createdAt1,
+        },
+        {
+          id: 'ec-charge-2',
+          extraCostId: 'ec-2',
+          amount: '80000',
+          status: 'failed',
+          paidAt: null,
+          failureReason: 'INSUFFICIENT_FUNDS',
+          createdAt: createdAt2,
+        },
+        {
+          id: 'ec-charge-3',
+          extraCostId: 'ec-3',
+          amount: '50000',
+          status: 'succeeded',
+          paidAt: paidAt3,
+          failureReason: null,
+          createdAt: createdAt3,
+        },
+      ],
     });
   });
 });

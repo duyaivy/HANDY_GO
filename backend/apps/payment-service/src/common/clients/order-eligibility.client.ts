@@ -7,6 +7,7 @@ import { parseOrderAmount } from '../money/payment-money.js';
 const PAYABLE_ORDER_STATUSES = ['created', 'confirmed'];
 const PAYABLE_PAYMENT_STATES = ['unpaid', 'pending', 'failed'];
 const SETTLEABLE_PAYMENT_STATES = ['paid', 'partially_refunded'];
+const VALID_EXTRA_COST_STATUSES = ['pending_approval', 'approved', 'rejected', 'cancelled'];
 const MAX_BIGINT = 9223372036854775807n;
 
 function parseNonNegativeWholeVnd(value: string): bigint {
@@ -49,17 +50,30 @@ export interface OrderPaymentEligibility {
   unpaidApprovedExtraCostCount?: number;
 }
 
+export interface OrderExtraCostDetails {
+  orderId: string;
+  orderStatus: string;
+  customerUserId: string;
+  workerUserId: string;
+  extraCostId: string;
+  itemName?: string;
+  amount: bigint;
+  status: string;
+  paymentState: string;
+  approvedAt: Date | null;
+}
+
 @Injectable()
 export class OrderEligibilityClient {
   private readonly logger = new Logger(OrderEligibilityClient.name);
 
   constructor(private readonly config: ConfigService) {}
 
-  async getEligibility(orderId: string): Promise<OrderPaymentEligibility> {
-    if (!isUUID(orderId)) {
-      throw new AppException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, 'Invalid order ID');
-    }
-
+  private async fetchInternalOrderData(
+    path: string,
+    notFoundMessage: string,
+    failureContext: string,
+  ): Promise<Record<string, unknown>> {
     const secret = this.config.internalServiceSecret;
     if (!secret) throw this.unavailable('Order service authentication is not configured');
 
@@ -68,7 +82,7 @@ export class OrderEligibilityClient {
       const base = this.config.getUrl('ORDER_SERVICE_URL').replace(/\/+$/, '');
       const prefix = this.config.apiPrefix.replace(/^\/+|\/+$/g, '');
       const baseWithPrefix = base.endsWith(`/${prefix}`) ? base : `${base}/${prefix}`;
-      url = new URL(`${baseWithPrefix}/internal/orders/${orderId}/payment-eligibility`);
+      url = new URL(`${baseWithPrefix}${path}`);
       if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Unsupported protocol');
     } catch {
       this.logger.error('Order service URL configuration is invalid');
@@ -93,11 +107,11 @@ export class OrderEligibilityClient {
     }
 
     if (response.status === 404) {
-      throw new AppException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, 'Order not found');
+      throw new AppException(HttpStatus.NOT_FOUND, ERROR_CODES.NOT_FOUND, notFoundMessage);
     }
     if (!response.ok) {
       this.logger.error(`Order service returned HTTP ${response.status}`);
-      throw this.unavailable('Order service could not verify payment eligibility');
+      throw this.unavailable(failureContext);
     }
 
     let body: unknown;
@@ -110,8 +124,22 @@ export class OrderEligibilityClient {
       throw this.unavailable('Order service returned an invalid response');
     }
     const data: unknown = body.data;
-    if (!data || typeof data !== 'object') throw this.unavailable('Order service returned an invalid response');
-    const fields = data as Record<string, unknown>;
+    if (!data || typeof data !== 'object') {
+      throw this.unavailable('Order service returned an invalid response');
+    }
+    return data as Record<string, unknown>;
+  }
+
+  async getEligibility(orderId: string): Promise<OrderPaymentEligibility> {
+    if (!isUUID(orderId)) {
+      throw new AppException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, 'Invalid order ID');
+    }
+
+    const fields = await this.fetchInternalOrderData(
+      `/internal/orders/${orderId}/payment-eligibility`,
+      'Order not found',
+      'Order service could not verify payment eligibility',
+    );
 
     const parsedCompletedAt = parseOptionalIsoDate(fields.completedAt);
     const parsedSettlementEligibleAt = parseOptionalIsoDate(fields.settlementEligibleAt);
@@ -200,6 +228,64 @@ export class OrderEligibilityClient {
       ...(extraCostsTotal !== undefined ? { extraCostsTotal } : {}),
       ...(finalTotalAmount !== undefined ? { finalTotalAmount } : {}),
       ...(unpaidApprovedExtraCostCount !== undefined ? { unpaidApprovedExtraCostCount } : {}),
+    };
+  }
+
+  async getExtraCost(orderId: string, extraCostId: string): Promise<OrderExtraCostDetails> {
+    if (!isUUID(orderId) || !isUUID(extraCostId)) {
+      throw new AppException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        'Invalid order ID or extra cost ID',
+      );
+    }
+
+    const fields = await this.fetchInternalOrderData(
+      `/internal/orders/${orderId}/extra-costs/${extraCostId}`,
+      'Order or extra cost not found',
+      'Order service could not verify extra cost details',
+    );
+
+    const parsedApprovedAt = parseOptionalIsoDate(fields.approvedAt);
+
+    if (
+      fields.orderId !== orderId ||
+      fields.extraCostId !== extraCostId ||
+      typeof fields.orderStatus !== 'string' ||
+      fields.orderStatus.length === 0 ||
+      typeof fields.customerUserId !== 'string' ||
+      !isUUID(fields.customerUserId) ||
+      typeof fields.workerUserId !== 'string' ||
+      !isUUID(fields.workerUserId) ||
+      fields.customerUserId === fields.workerUserId ||
+      typeof fields.status !== 'string' ||
+      !VALID_EXTRA_COST_STATUSES.includes(fields.status) ||
+      typeof fields.paymentState !== 'string' ||
+      fields.paymentState.length === 0 ||
+      typeof fields.amount !== 'string' ||
+      !parsedApprovedAt.valid
+    ) {
+      throw this.unavailable('Order service returned an invalid extra cost contract');
+    }
+
+    let amount: bigint;
+    try {
+      amount = parseOrderAmount(fields.amount);
+    } catch {
+      throw this.unavailable('Order service returned an invalid extra cost VND amount');
+    }
+
+    return {
+      orderId,
+      orderStatus: fields.orderStatus,
+      customerUserId: fields.customerUserId,
+      workerUserId: fields.workerUserId,
+      extraCostId,
+      ...(typeof fields.itemName === 'string' ? { itemName: fields.itemName } : {}),
+      amount,
+      status: fields.status,
+      paymentState: fields.paymentState,
+      approvedAt: parsedApprovedAt.date,
     };
   }
 

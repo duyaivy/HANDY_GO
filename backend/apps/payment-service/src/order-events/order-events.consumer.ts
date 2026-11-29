@@ -9,6 +9,8 @@ import {
   ORDER_CREATED,
   ORDER_DISPUTED,
   ORDER_DISPUTE_RESOLVED,
+  ORDER_EXTRA_COST_APPROVED,
+  ORDER_EXTRA_COST_CANCELLED,
   ORDER_WARRANTY_COMPLETED,
   OrderEventsService,
 } from './order-events.service.js';
@@ -56,5 +58,15 @@ export class OrderEventsConsumer {
   async cancelled(@Payload() payload: unknown, @Ctx() context: unknown) {
     await this.inbox.consume(ORDER_CANCELLED, payload, context as RmqContext);
     await this.orderEvents?.executeCancelRefundAfterInbox(payload);
+  }
+
+  @EventPattern(ORDER_EXTRA_COST_APPROVED)
+  extraCostApproved(@Payload() payload: unknown, @Ctx() context: unknown) {
+    return this.inbox.consume(ORDER_EXTRA_COST_APPROVED, payload, context as RmqContext);
+  }
+
+  @EventPattern(ORDER_EXTRA_COST_CANCELLED)
+  extraCostCancelled(@Payload() payload: unknown, @Ctx() context: unknown) {
+    return this.inbox.consume(ORDER_EXTRA_COST_CANCELLED, payload, context as RmqContext);
   }
 }

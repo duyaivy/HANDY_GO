@@ -26,6 +26,8 @@ export const ORDER_CANCELLED = EVENT_PATTERNS.ORDER_CANCELLED;
 export const ORDER_WARRANTY_COMPLETED = EVENT_PATTERNS.ORDER_WARRANTY_COMPLETED;
 export const ORDER_DISPUTED = EVENT_PATTERNS.ORDER_DISPUTED;
 export const ORDER_DISPUTE_RESOLVED = EVENT_PATTERNS.ORDER_DISPUTE_RESOLVED;
+export const ORDER_EXTRA_COST_APPROVED = EVENT_PATTERNS.ORDER_EXTRA_COST_APPROVED;
+export const ORDER_EXTRA_COST_CANCELLED = EVENT_PATTERNS.ORDER_EXTRA_COST_CANCELLED;
 export const SYSTEM_ACTOR_ID = '00000000-0000-0000-0000-000000000000';
 
 export interface OrderEventData {
@@ -93,6 +95,8 @@ export class OrderEventsService implements OnModuleInit {
     this.inbox.register(ORDER_WARRANTY_COMPLETED, (data, tx) => this.onWarrantyCompleted(data, tx));
     this.inbox.register(ORDER_DISPUTED, (data, tx) => this.onDisputed(data, tx));
     this.inbox.register(ORDER_DISPUTE_RESOLVED, (data, tx) => this.onDisputeResolved(data, tx));
+    this.inbox.register(ORDER_EXTRA_COST_APPROVED, (data, tx) => this.onExtraCostApproved(data, tx));
+    this.inbox.register(ORDER_EXTRA_COST_CANCELLED, (data, tx) => this.onExtraCostCancelled(data, tx));
   }
 
   // order.created pre-creates the payment with baseAmount + commission snapshot and emits payment.pending immediately.
@@ -248,6 +252,106 @@ export class OrderEventsService implements OnModuleInit {
         where: { paymentId: payment.id, status: 'pending' },
         data: { disputeFrozenAt: new Date(), releaseAt: null },
       });
+    }
+  }
+
+  async onExtraCostApproved(data: Record<string, unknown>, tx: PaymentTx): Promise<void> {
+    const orderId = requireUuid(data, 'orderId');
+    const extraCostId = requireUuid(data, 'extraCostId');
+    const customerUserId = requireUuid(data, 'customerUserId', 'customerId');
+    const workerUserId = requireUuid(data, 'workerUserId', 'workerId');
+    if (customerUserId === workerUserId) {
+      throw new PermanentInboundError('Customer and worker must be different users');
+    }
+    if (typeof data.amount !== 'string' && typeof data.amount !== 'number') {
+      throw new PermanentInboundError('amount is required for order.extra_cost.approved');
+    }
+
+    let extraAmount: bigint;
+    try {
+      extraAmount = parseOrderAmount(String(data.amount));
+    } catch {
+      throw new PermanentInboundError('extra cost amount must be an exact positive whole VND amount');
+    }
+
+    if (typeof tx.$queryRaw === 'function') {
+      await tx.$queryRaw`SELECT id FROM payment_service.payments WHERE order_id = ${orderId}::uuid FOR UPDATE`;
+    }
+    const payment = await tx.payment.findUnique({ where: { orderId } });
+    if (!payment) throw new RetryableInboundError('Payment for the order is not created yet');
+    if (payment.status === 'processing') {
+      throw new RetryableInboundError('Payment is being processed; extra cost approval deferred');
+    }
+    if (payment.customerUserId !== customerUserId || payment.workerUserId !== workerUserId) {
+      throw new PermanentInboundError('order.extra_cost.approved contradicts the payment snapshot');
+    }
+
+    const existingCharge = await tx.paymentExtraCharge.findUnique({
+      where: { extraCostId },
+    });
+    if (existingCharge) {
+      if (
+        existingCharge.paymentId !== payment.id ||
+        existingCharge.orderId !== orderId ||
+        existingCharge.amount !== extraAmount
+      ) {
+        throw new PermanentInboundError('order.extra_cost.approved contradicts the existing extra charge');
+      }
+      return;
+    }
+
+    if (payment.status !== 'succeeded') {
+      throw new PermanentInboundError(
+        `order.extra_cost.approved requires base payment to be succeeded (current: ${payment.status})`,
+      );
+    }
+
+    await tx.paymentExtraCharge.upsert({
+      where: { extraCostId },
+      create: {
+        paymentId: payment.id,
+        extraCostId,
+        orderId,
+        amount: extraAmount,
+        status: 'pending',
+      },
+      update: {},
+    });
+  }
+
+  async onExtraCostCancelled(data: Record<string, unknown>, tx: PaymentTx): Promise<void> {
+    const orderId = requireUuid(data, 'orderId');
+    const extraCostId = requireUuid(data, 'extraCostId');
+
+    if (typeof tx.$queryRaw === 'function') {
+      await tx.$queryRaw`SELECT id FROM payment_service.payments WHERE order_id = ${orderId}::uuid FOR UPDATE`;
+    }
+    const payment = await tx.payment.findUnique({ where: { orderId } });
+    if (!payment) throw new RetryableInboundError('Payment for the order is not created yet');
+
+    const extraCharge = await tx.paymentExtraCharge.findUnique({
+      where: { extraCostId },
+    });
+    if (!extraCharge) return;
+
+    if (extraCharge.paymentId !== payment.id || extraCharge.orderId !== orderId) {
+      throw new PermanentInboundError('order.extra_cost.cancelled contradicts the existing extra charge');
+    }
+    if (extraCharge.status === 'processing') {
+      throw new RetryableInboundError('Extra charge is currently processing; cancellation deferred');
+    }
+    if (['pending', 'failed'].includes(extraCharge.status)) {
+      await tx.paymentExtraCharge.update({
+        where: { id: extraCharge.id },
+        data: { status: 'cancelled' },
+      });
+      return;
+    }
+
+    if (extraCharge.status !== 'cancelled') {
+      this.logger.warn(
+        `order.extra_cost.cancelled ignored: extra charge ${extraCharge.id} is already ${extraCharge.status}`,
+      );
     }
   }
 
