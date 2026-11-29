@@ -70,6 +70,7 @@ model ServiceRequest {
   scheduledAt        DateTime?     @map("scheduled_at") @db.Timestamptz(6)
   aiRefPriceMin      Decimal?      @map("ai_reference_price_min") @db.Decimal(12, 2)
   aiRefPriceMax      Decimal?      @map("ai_reference_price_max") @db.Decimal(12, 2)
+  minimumBidPriceSnapshot Decimal? @map("minimum_bid_price_snapshot") @db.Decimal(12, 2)
   addressText        String?       @map("address_text") @db.VarChar(500)
   latitude           Decimal?      @db.Decimal(9, 6)
   longitude          Decimal?      @db.Decimal(9, 6)

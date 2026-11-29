@@ -6,6 +6,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpStatus,
   ServiceUnavailableException,
   Logger,
   Optional,
@@ -30,11 +31,12 @@ import { WorkerProfileEnricherService } from './services/worker-profile-enricher
 import { RequestEligibilityVerifierService } from './services/request-eligibility-verifier.service.js';
 import { ConfigService } from '@app/config';
 import { isTrustedGateway } from '../common/utils/security.util.js';
-import { EVENT_PATTERNS, OutboxPublisherService } from '@app/common';
+import { AppException, EVENT_PATTERNS, isWholeVndAmount, MAX_WHOLE_VND, OutboxPublisherService } from '@app/common';
 import { SseEventBridgeService } from '../sse/sse-event-bridge.service.js';
 import type { Bid, BidRevision, Prisma } from '@prisma/bidding-client';
 
 export const MAX_BID_REVISIONS = 5;
+const LEGACY_MINIMUM_BID = 1000;
 export const ANTI_SNIPING_TRIGGER_WINDOW_MS = 30 * 1000; // 30 giây cuối
 export const ANTI_SNIPING_EXTENSION_MS = 2 * 60 * 1000; // Gia hạn 2 phút
 export const MAX_ANTI_SNIPING_EXTENSIONS = 3; // Tối đa 3 lần gia hạn (tổng cộng 6 phút)
@@ -107,26 +109,52 @@ export class BidsService {
     };
   }
 
-  /**
-   * Worker submits a price quote for an open service request.
-   */
+  private async verifyBidPrice(
+    serviceRequestId: string,
+    workerId: string,
+    amount: number,
+    revision = false,
+  ) {
+    if (!this.requestEligibilityVerifier) {
+      throw new ServiceUnavailableException('Không thể xác minh giá báo tối thiểu từ dịch vụ Order.');
+    }
+    const eligibility = await this.requestEligibilityVerifier.verifyEligibility(
+      serviceRequestId, workerId, revision,
+    );
+    const snapshot = eligibility.minimumBidPriceSnapshot;
+    if (snapshot !== null && !isWholeVndAmount(snapshot)) {
+      throw new ServiceUnavailableException('Không thể xác minh giá báo tối thiểu từ dịch vụ Order.');
+    }
+    const minimumAllowedPrice = snapshot ?? LEGACY_MINIMUM_BID;
+    if (amount < minimumAllowedPrice) {
+      throw new AppException(
+        HttpStatus.BAD_REQUEST,
+        'BID_PRICE_BELOW_MINIMUM',
+        'Mức báo giá không được thấp hơn giá tối thiểu của dịch vụ.',
+        { data: { minimumAllowedPrice } },
+      );
+    }
+    if (
+      !Number.isFinite(amount) || amount > MAX_WHOLE_VND ||
+      (snapshot !== null && !isWholeVndAmount(amount))
+    ) {
+      throw new BadRequestException('Mức báo giá không hợp lệ.');
+    }
+    return eligibility;
+  }
+
+  /** Worker submits a price quote for an open service request. */
   async submitBid(
     workerId: string,
     serviceRequestId: string,
     dto: SubmitBidDto,
   ): Promise<BidResponseDto> {
     // 1. Authoritative Request & Worker Eligibility Check (BID-03 / F04 / PR42-06 / FIX-01)
+    const eligibility = await this.verifyBidPrice(serviceRequestId, workerId, dto.amount);
+    if (!eligibility.serviceId) {
+      throw new ServiceUnavailableException('Không thể xác minh ngành nghề dịch vụ cho yêu cầu này.');
+    }
     if (this.requestEligibilityVerifier) {
-      const eligibility =
-        await this.requestEligibilityVerifier.verifyEligibility(
-          serviceRequestId,
-          workerId,
-        );
-      if (!eligibility.serviceId) {
-        throw new ServiceUnavailableException(
-          'Không thể xác minh ngành nghề dịch vụ cho yêu cầu này.',
-        );
-      }
       if (
         typeof this.requestEligibilityVerifier.verifyWorkerHardEligibility ===
         'function'
@@ -477,6 +505,7 @@ export class BidsService {
 
     const newAmount =
       dto.amount !== undefined ? dto.amount : Number(bid.amount);
+    await this.verifyBidPrice(bid.serviceRequestId, workerId, newAmount, true);
     const newMessage = dto.message !== undefined ? dto.message : bid.message;
     const newValidUntil = dto.validUntil
       ? new Date(dto.validUntil)
@@ -491,15 +520,16 @@ export class BidsService {
             ? await tx.biddingRound.findUnique({ where: { id: round.id } })
             : round;
         const currentRound = roundInTx || round;
+        const revisedAt = new Date();
 
-        if (currentRound.status !== 'open' || now >= currentRound.closesAt) {
+        if (currentRound.status !== 'open' || revisedAt >= currentRound.closesAt) {
           throw new BadRequestException(
             'Phiên báo giá đã kết thúc hoặc đã đóng, không thể điều chỉnh',
           );
         }
 
         // Anti-sniping (tối đa MAX_ANTI_SNIPING_EXTENSIONS lần)
-        const remainingMs = currentRound.closesAt.getTime() - now.getTime();
+        const remainingMs = currentRound.closesAt.getTime() - revisedAt.getTime();
         if (remainingMs > 0 && remainingMs <= ANTI_SNIPING_TRIGGER_WINDOW_MS) {
           const extensionCount =
             typeof tx.outboxEvent.count === 'function'
@@ -562,7 +592,7 @@ export class BidsService {
             newAmount,
             previousMessage: bid.message,
             newMessage,
-            revisedAt: now,
+            revisedAt,
           },
         });
 
@@ -581,7 +611,7 @@ export class BidsService {
               message: newMessage,
               validUntil: newValidUntil,
               version: { increment: 1 },
-              updatedAt: now,
+              updatedAt: revisedAt,
             },
           });
 
@@ -614,7 +644,7 @@ export class BidsService {
               message: newMessage,
               validUntil: newValidUntil,
               version: { increment: 1 },
-              updatedAt: now,
+              updatedAt: revisedAt,
             },
             include: {
               revisions: {
@@ -645,7 +675,7 @@ export class BidsService {
               newMessage,
               version: updatedBid.version,
               validUntil: newValidUntil ? newValidUntil.toISOString() : null,
-              revisedAt: now.toISOString(),
+              revisedAt: revisedAt.toISOString(),
             },
           },
         });

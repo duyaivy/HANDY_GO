@@ -3,10 +3,10 @@ import {
   Injectable,
   Logger,
 } from '@nestjs/common';
-import { AppException } from '@app/common';
+import { AppException, isWholeVndAmount } from '@app/common';
 import { ConfigService } from '@app/config';
 import { WorkerSelectionSource } from '@prisma/order-client';
-import { ORDER_ERROR_CODES } from '../../common/constants/order-errors.js';
+import { ORDER_ERROR_CODES, ORDER_ERROR_MESSAGES } from '../../common/constants/order-errors.js';
 import { ORDER_CONSTANTS } from '../../common/constants/order.constants.js';
 
 export interface VerifyProposalSourceParams {
@@ -15,6 +15,7 @@ export interface VerifyProposalSourceParams {
   workerUserId: string;
   sourceBidId?: string;
   sourceMatchResultId?: string;
+  minimumPrice?: number | null;
 }
 
 @Injectable()
@@ -68,7 +69,7 @@ export class ProposalSourceVerifierService {
   }
 
   private async verifyBidSource(params: VerifyProposalSourceParams): Promise<void> {
-    const { sourceBidId, serviceRequestId, workerUserId } = params;
+    const { sourceBidId, serviceRequestId, workerUserId, minimumPrice } = params;
 
     if (!sourceBidId) {
       throw new AppException(
@@ -107,20 +108,29 @@ export class ProposalSourceVerifierService {
       });
 
       if (response.status === 200) {
-        const body = (await response.json()) as {
-          data?: { eligible: boolean; reason?: string };
-          eligible?: boolean;
-          reason?: string;
-        };
+        type Eligibility = { eligible?: boolean; reason?: string; bid?: { amount?: unknown } };
+        const body = (await response.json()) as Eligibility & { data?: Eligibility };
         const result = body.data || body;
 
-        if (!result.eligible) {
+        if (result.eligible !== true) {
           throw new AppException(
             HttpStatus.BAD_REQUEST,
             ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
             result.reason ||
               'Báo giá không đủ điều kiện để tạo đề xuất đặt lịch',
           );
+        }
+
+        if (minimumPrice != null) {
+          const amount = result.bid?.amount;
+          if (!isWholeVndAmount(amount)) {
+            throw new AppException(HttpStatus.SERVICE_UNAVAILABLE, ORDER_ERROR_CODES.SERVICE_UNAVAILABLE,
+              'Bidding Service could not verify the source bid amount');
+          }
+          if (amount < minimumPrice) {
+            throw new AppException(HttpStatus.BAD_REQUEST, ORDER_ERROR_CODES.BID_PRICE_BELOW_MINIMUM,
+              ORDER_ERROR_MESSAGES.BID_PRICE_BELOW_MINIMUM, { data: { minimumAllowedPrice: minimumPrice } });
+          }
         }
 
         this.logger.log(

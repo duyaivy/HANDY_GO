@@ -11,6 +11,8 @@ import {
 import { createHash } from 'node:crypto';
 import { Prisma, type OrderStatus } from '@prisma/order-client';
 import type { OrderCreatedPayload, OrderStatusChangedPayload } from '@app/common';
+import { assertProposalMinimum } from '../common/utils/assert-proposal-minimum.js';
+import { ProposalSourceVerifierService } from '../booking-proposals/services/proposal-source-verifier.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { OrderOutboxRepository } from '../common/outbox/order-outbox.repository.js';
 import { generateOrderCode } from '../common/utils/code-generator.util.js';
@@ -50,6 +52,7 @@ export class OrdersService {
     private readonly prisma: PrismaService,
     private readonly outboxRepo: OrderOutboxRepository,
     @Optional() private readonly paymentRefundClient?: PaymentRefundClient,
+    @Optional() private readonly proposalSourceVerifier?: ProposalSourceVerifierService,
   ) { }
 
   /**
@@ -85,20 +88,16 @@ export class OrdersService {
     return this.prisma.$transaction(async (tx) => {
       // 2. Strict hierarchical locking: lock ServiceRequest FIRST, then BookingProposal
       if (typeof tx.$queryRaw === 'function') {
-        try {
-          await tx.$queryRaw`
-            SELECT id FROM order_service.service_requests
-            WHERE id = ${initialProposal.serviceRequestId}::uuid
-            FOR UPDATE
-          `;
-          await tx.$queryRaw`
-            SELECT id FROM order_service.booking_proposals
-            WHERE id = ${proposalId}::uuid
-            FOR UPDATE
-          `;
-        } catch {
-          // Non-blocking in mock environments
-        }
+        await tx.$queryRaw`
+          SELECT id FROM order_service.service_requests
+          WHERE id = ${initialProposal.serviceRequestId}::uuid
+          FOR UPDATE
+        `;
+        await tx.$queryRaw`
+          SELECT id FROM order_service.booking_proposals
+          WHERE id = ${proposalId}::uuid
+          FOR UPDATE
+        `;
       }
 
       // 3. Query Proposal along with Service Request
@@ -174,6 +173,19 @@ export class OrdersService {
         throw new BadRequestException({
           code: ORDER_ERROR_CODES.DEADLINE_EXPIRED,
           message: 'Selection deadline for this service request has expired',
+        });
+      }
+
+      const minimumPrice = request.minimumBidPriceSnapshot == null ? null : Number(request.minimumBidPriceSnapshot);
+      assertProposalMinimum(Number(proposal.agreedPrice), minimumPrice);
+      if (minimumPrice !== null && proposal.selectionSource === 'bid') {
+        if (!this.proposalSourceVerifier) throw new ServiceUnavailableException('Bidding verification unavailable');
+        await this.proposalSourceVerifier.verifyProposalSource({
+          selectionSource: proposal.selectionSource,
+          serviceRequestId: request.id,
+          workerUserId,
+          sourceBidId: proposal.sourceBidId ?? undefined,
+          minimumPrice,
         });
       }
 

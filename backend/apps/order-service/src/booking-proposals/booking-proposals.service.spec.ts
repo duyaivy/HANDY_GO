@@ -79,6 +79,22 @@ describe('BookingProposalsService', () => {
   });
 
   describe('create', () => {
+    it.each([
+      { selectionSource: WorkerSelectionSource.bid, sourceBidId: 'bid-1' },
+      { selectionSource: WorkerSelectionSource.bid, sourceBidId: 'bid-1', supersedesProposalId: 'old-proposal' },
+      { selectionSource: WorkerSelectionSource.recommendation, sourceMatchResultId: 'match-1' },
+    ])('blocks below-minimum proposals for $selectionSource', async (source) => {
+      prismaMock.serviceRequest.findUnique.mockResolvedValue({ ...mockOpenRequest, minimumBidPriceSnapshot: 150000 });
+      await expect(service.create(mockCustomerId, {
+        serviceRequestId: mockRequestId, workerUserId: mockWorkerId, agreedPrice: 149999,
+        agreedScope: 'Scope', ...source,
+      })).rejects.toMatchObject({ status: 400,
+        response: { code: 'PROPOSAL_PRICE_BELOW_MINIMUM', data: { minimumAllowedPrice: 150000 } },
+      });
+      expect(verifierMock.verifyProposalSource).not.toHaveBeenCalled();
+      expect(prismaMock.bookingProposal.create).not.toHaveBeenCalled();
+    });
+
     it('should create revision 1 proposal from bid source', async () => {
       prismaMock.serviceRequest.findUnique.mockResolvedValue(mockOpenRequest);
       prismaMock.bookingProposal.findFirst.mockResolvedValue(null);

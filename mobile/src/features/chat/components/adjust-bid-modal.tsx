@@ -18,6 +18,8 @@ import { CloseIcon } from '@/components/ui/icons/handy-icons';
 import { PriceSuggestions } from '@/features/bidding/components/price-suggestions';
 import { useBidDetail, useReviseBid } from '@/features/bidding/hooks/use-worker-bidding';
 import { workerBiddingKeys } from '@/features/candidates/hooks/candidate-query-keys';
+import { belowMinimumMessage, MAX_VND_AMOUNT, minimumPriceError, useRequestPricing } from '@/features/orders/hooks/use-request-pricing';
+import { formatPointsToVND } from '@/features/wallet/utils/formatters';
 
 export type AdjustBidModalProps = {
   visible: boolean;
@@ -30,8 +32,6 @@ export type AdjustBidModalProps = {
 
 const MAX_REVISIONS = 5;
 const COOLDOWN_MS = 120000; // 2 minutes per contract
-const MIN_AMOUNT = 1000;
-const MAX_AMOUNT = 500000000;
 
 function formatCurrency(num: number): string {
   return `${num.toLocaleString('vi-VN')} đ`;
@@ -46,6 +46,9 @@ function AdjustBidModalContent({
 }: Omit<AdjustBidModalProps, 'visible'>) {
   const queryClient = useQueryClient();
   const reviseBidMutation = useReviseBid(requestId);
+  const pricing = useRequestPricing(requestId);
+  const [serverMinimum, setServerMinimum] = React.useState<number | null>(null);
+  const minimum = serverMinimum ?? pricing.data?.minimum ?? null;
 
   const revisionsCount = bid.revisionsCount ?? 0;
   const revisionsLeft = Math.max(0, MAX_REVISIONS - revisionsCount);
@@ -61,10 +64,12 @@ function AdjustBidModalContent({
 
   const [userAmountStr, setUserAmountStr] = React.useState<string | null>(null);
   const [userMessage, setUserMessage] = React.useState<string | null>(null);
-  const [validationError, setValidationError] = React.useState<string | null>(null);
-
   const amountStr = userAmountStr ?? String(effectiveBid.amount);
   const message = userMessage ?? (effectiveBid.message || '');
+  const numericAmount = Number(amountStr);
+  const validationError = minimum !== null && amountStr && numericAmount < minimum
+    ? belowMinimumMessage(minimum)
+    : numericAmount > MAX_VND_AMOUNT ? `Số tiền tối đa là ${formatPointsToVND(MAX_VND_AMOUNT)}` : null;
 
   // 2-minute cooldown tracking between revisions
   // Rule: 1st revision (revisionsCount === 0) has NO cooldown based on submission time.
@@ -96,26 +101,17 @@ function AdjustBidModalContent({
 
   const isCooldownActive = cooldownRemainingSec > 0;
   const isSubmitting = reviseBidMutation.isPending;
-  const submitDisabled = isMaxRevisions || isCooldownActive || isSubmitting || isDetailLoading || isDetailError;
+  const editingDisabled = isMaxRevisions || isCooldownActive || isSubmitting || isDetailLoading || isDetailError;
+  const submitDisabled = editingDisabled || !pricing.data || !Number.isSafeInteger(numericAmount) || numericAmount <= 0 || Boolean(validationError);
 
   const handleAmountChange = (text: string) => {
     const numeric = text.replace(/\D/g, '');
     setUserAmountStr(numeric);
-    if (validationError) {
-      setValidationError(null);
-    }
   };
 
   const handleSubmit = async () => {
-    const numericAmount = Number(amountStr);
-    if (Number.isNaN(numericAmount) || numericAmount < MIN_AMOUNT) {
-      setValidationError(`Số tiền tối thiểu là ${formatCurrency(MIN_AMOUNT)}`);
+    if (submitDisabled)
       return;
-    }
-    if (numericAmount > MAX_AMOUNT) {
-      setValidationError(`Số tiền tối đa là ${formatCurrency(MAX_AMOUNT)}`);
-      return;
-    }
 
     try {
       const cleanMessage = message.trim();
@@ -134,6 +130,12 @@ function AdjustBidModalContent({
       onClose();
     }
     catch (err: any) {
+      const confirmedMinimum = minimumPriceError(err);
+      if (confirmedMinimum !== null) {
+        setServerMinimum(confirmedMinimum);
+        void pricing.refetch();
+        return;
+      }
       const isConflict = err?.statusCode === 409 || err?.response?.status === 409 || err?.status === 409;
       if (isConflict) {
         void queryClient.invalidateQueries({
@@ -265,12 +267,18 @@ function AdjustBidModalContent({
           <Text style={{ fontSize: 14, fontWeight: '600', color: '#334155', marginBottom: 8 }}>
             Mức giá mới (VNĐ) *
           </Text>
+          {minimum !== null && <Text>{`Giá báo tối thiểu ${formatPointsToVND(minimum)}`}</Text>}
+          {!pricing.data && (
+            pricing.isError
+              ? <Button label="Tải lại giá" onPress={() => void pricing.refetch()} />
+              : <Text>Đang kiểm tra giá của yêu cầu…</Text>
+          )}
           <TextInput
             value={amountStr}
             onChangeText={handleAmountChange}
             placeholder="Nhập số tiền (VNĐ)"
             keyboardType="numeric"
-            editable={!submitDisabled}
+            editable={!editingDisabled}
             style={{
               borderWidth: 1,
               borderColor: validationError ? '#EF4444' : '#CBD5E1',
@@ -279,7 +287,7 @@ function AdjustBidModalContent({
               paddingVertical: 12,
               fontSize: 16,
               color: '#0F172A',
-              backgroundColor: submitDisabled ? '#F8FAFC' : 'white',
+              backgroundColor: editingDisabled ? '#F8FAFC' : 'white',
             }}
           />
           {validationError
@@ -295,8 +303,8 @@ function AdjustBidModalContent({
             )}
           <PriceSuggestions
             value={amountStr}
-            maxAmount={MAX_AMOUNT}
-            disabled={submitDisabled}
+            maxAmount={MAX_VND_AMOUNT}
+            disabled={editingDisabled}
             onSelect={handleAmountChange}
           />
         </View>
@@ -313,7 +321,7 @@ function AdjustBidModalContent({
             multiline
             numberOfLines={3}
             maxLength={500}
-            editable={!submitDisabled}
+            editable={!editingDisabled}
             style={{
               borderWidth: 1,
               borderColor: '#CBD5E1',
@@ -324,7 +332,7 @@ function AdjustBidModalContent({
               color: '#0F172A',
               minHeight: 70,
               textAlignVertical: 'top',
-              backgroundColor: submitDisabled ? '#F8FAFC' : 'white',
+              backgroundColor: editingDisabled ? '#F8FAFC' : 'white',
             }}
           />
         </View>

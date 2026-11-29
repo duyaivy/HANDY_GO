@@ -1,5 +1,5 @@
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
-import { AppException } from '@app/common';
+import { AppException, isWholeVndAmount } from '@app/common';
 import {
   BookingProposalStatus,
   RequestStatus,
@@ -18,6 +18,7 @@ import { CreateBookingProposalDto } from './dto/create-booking-proposal.dto.js';
 import { RequestChangesProposalDto } from './dto/request-changes-proposal.dto.js';
 import { RejectProposalDto } from './dto/reject-proposal.dto.js';
 import { QueryBookingProposalDto } from './dto/query-booking-proposal.dto.js';
+import { assertProposalMinimum } from '../common/utils/assert-proposal-minimum.js';
 
 @Injectable()
 export class BookingProposalsService {
@@ -142,14 +143,16 @@ export class BookingProposalsService {
       );
     }
 
-    // PR62-05-P2: Đảm bảo agreedPrice phải là số dương hợp lệ (> 0)
-    if (typeof dto.agreedPrice !== 'number' || Number.isNaN(dto.agreedPrice) || dto.agreedPrice <= 0) {
+    if (!isWholeVndAmount(dto.agreedPrice)) {
       throw new AppException(
         HttpStatus.BAD_REQUEST,
         ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
-        'agreedPrice must be a positive number greater than 0',
+        'agreedPrice must be a positive number greater than 0 in whole VND and within the supported range',
       );
     }
+
+    const minimumPrice = request.minimumBidPriceSnapshot == null ? null : Number(request.minimumBidPriceSnapshot);
+    assertProposalMinimum(dto.agreedPrice, minimumPrice);
 
     // Verify source authenticity with external verifier (fail-closed)
     await this.proposalSourceVerifier.verifyProposalSource({
@@ -158,6 +161,7 @@ export class BookingProposalsService {
       workerUserId: dto.workerUserId,
       sourceBidId: dto.sourceBidId,
       sourceMatchResultId: dto.sourceMatchResultId,
+      minimumPrice,
     });
 
     return this.prisma.$transaction(async (tx) => {
@@ -197,6 +201,9 @@ export class BookingProposalsService {
           'The selection window for this service request has expired',
         );
       }
+
+      assertProposalMinimum(dto.agreedPrice,
+        txRequest.minimumBidPriceSnapshot == null ? null : Number(txRequest.minimumBidPriceSnapshot));
 
       let revisionNo = 1;
       let supersedesProposalId: string | null = null;

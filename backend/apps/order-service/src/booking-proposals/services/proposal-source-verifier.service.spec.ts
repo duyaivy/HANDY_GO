@@ -87,7 +87,7 @@ describe('ProposalSourceVerifierService (BE-10)', () => {
         }),
       });
 
-      await expect(service.verifyProposalSource(validParams)).resolves.not.toThrow();
+      await expect(service.verifyProposalSource({ ...validParams, minimumPrice: 150000 })).resolves.not.toThrow();
       expect(mockFetch).toHaveBeenCalledWith(
         'http://localhost:3003/api/v1/internal/bids/bid-3333/eligibility?requestId=req-1111&workerId=worker-2222',
         expect.objectContaining({
@@ -97,6 +97,16 @@ describe('ProposalSourceVerifierService (BE-10)', () => {
           }),
         }),
       );
+    });
+
+    it('rejects a bid below the frozen floor even when it is otherwise eligible', async () => {
+      mockFetch.mockResolvedValueOnce({
+        status: 200,
+        json: async () => ({ data: { eligible: true, bid: { amount: 149999 } } }),
+      });
+      await expect(service.verifyProposalSource({ ...validParams, minimumPrice: 150000 })).rejects.toMatchObject({
+        status: 400, response: { code: 'BID_PRICE_BELOW_MINIMUM', data: { minimumAllowedPrice: 150000 } },
+      });
     });
 
     it('throws 400 when Bidding Service returns 200 with eligible=false (bid expired or status inactive)', async () => {

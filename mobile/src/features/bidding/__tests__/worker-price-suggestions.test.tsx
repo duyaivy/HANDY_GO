@@ -1,20 +1,34 @@
 import type { BidDetail } from '../api/worker-bidding.api';
 import type { DiscoverableJobItem } from '../api/worker-discovery.api';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { ApiError } from '@/services/api/api-error';
 import { WorkerBidModal } from '../components/worker-bid-modal';
 
 const mockRevise = jest.fn();
+const mockSubmit = jest.fn();
+const mockRefetchPricing = jest.fn();
 let mockRevisionsCount = 0;
+let mockExisting = true;
+let mockMinimum: number | null = 150000;
+jest.mock('@/features/orders/hooks/use-request-pricing', () => ({
+  ...jest.requireActual('@/features/orders/hooks/use-request-pricing'),
+  useRequestPricing: () => ({
+    data: { minimum: mockMinimum, aiMin: 200000, aiMax: 350000 },
+    refetch: mockRefetchPricing,
+  }),
+}));
 jest.mock('../hooks/use-worker-bidding', () => ({
   useRoundStatus: () => ({ data: { status: 'open' } }),
-  useMyBidForRequest: () => ({ data: {
-    id: 'bid',
-    status: 'active',
-    amount: 250000,
-    version: 2,
-    revisionsCount: mockRevisionsCount,
-  } as BidDetail }),
-  useSubmitBid: () => ({ isPending: false }),
+  useMyBidForRequest: () => ({ data: mockExisting
+    ? {
+        id: 'bid',
+        status: 'active',
+        amount: 250000,
+        version: 2,
+        revisionsCount: mockRevisionsCount,
+      } as BidDetail
+    : undefined }),
+  useSubmitBid: () => ({ isPending: false, mutateAsync: mockSubmit }),
   useReviseBid: () => ({ isPending: false, mutateAsync: mockRevise }),
   useWithdrawBid: () => ({ isPending: false }),
 }));
@@ -27,7 +41,10 @@ jest.mock('@/features/chat/chat-entry', () => ({ ChatEntry: () => null }));
 beforeEach(() => {
   jest.clearAllMocks();
   mockRevisionsCount = 0;
+  mockExisting = true;
+  mockMinimum = 150000;
   mockRevise.mockResolvedValue({});
+  mockSubmit.mockResolvedValue({});
 });
 
 it('fills the selected suggestion and submits that amount as a revision', async () => {
@@ -48,4 +65,32 @@ it('prevents quick price changes after the revision limit', () => {
   mockRevisionsCount = 5;
   render(<WorkerBidModal visible onClose={jest.fn()} request={{ id: 'request' } as DiscoverableJobItem} />);
   expect(screen.queryByRole('button', { name: /Chọn giá/ })).toBeNull();
+});
+
+it('shows the required floor separately from AI guidance and enables a bid at the floor', async () => {
+  mockExisting = false;
+  render(<WorkerBidModal visible onClose={jest.fn()} request={{ id: 'request' } as DiscoverableJobItem} />);
+  expect(screen.getByText('Giá báo tối thiểu 150.000 đ')).toBeTruthy();
+  expect(screen.getByText('Khoảng giá AI tham khảo 200.000 đ–350.000 đ')).toBeTruthy();
+  const input = screen.getByPlaceholderText('Nhập số tiền (VD: 250000)');
+  fireEvent.changeText(input, '149999');
+  expect(screen.getByText(/Mức báo giá không được thấp hơn/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Gửi báo giá' })).toBeDisabled();
+  fireEvent.changeText(input, '150000');
+  fireEvent.press(screen.getByRole('button', { name: 'Gửi báo giá' }));
+  await waitFor(() => expect(mockSubmit).toHaveBeenCalledWith(expect.objectContaining({ amount: 150000 })));
+});
+
+it('refreshes request pricing and displays the API floor if the client has legacy data', async () => {
+  mockMinimum = null;
+  mockRevise.mockRejectedValueOnce(new ApiError('VALIDATION_ERROR', 'Below minimum', {
+    code: 'BID_PRICE_BELOW_MINIMUM',
+    details: { minimumAllowedPrice: 300000 },
+  }));
+  render(<WorkerBidModal visible onClose={jest.fn()} request={{ id: 'request' } as DiscoverableJobItem} />);
+  expect(screen.queryByText(/Giá báo tối thiểu/)).toBeNull();
+  fireEvent.press(screen.getByRole('button', { name: 'Cập nhật báo giá' }));
+  expect(await screen.findByText('Giá báo tối thiểu 300.000 đ')).toBeTruthy();
+  expect(mockRefetchPricing).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('button', { name: 'Cập nhật báo giá' })).toBeDisabled();
 });

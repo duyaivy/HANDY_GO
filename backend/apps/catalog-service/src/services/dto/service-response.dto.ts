@@ -65,11 +65,11 @@ export class ServiceResponseDto {
   @ApiProperty({ example: true })
   isActive!: boolean;
 
-  @ApiPropertyOptional({ example: 150000, nullable: true })
-  basePriceMin?: number | null;
+  @ApiPropertyOptional({ description: 'Mandatory minimum transaction price in VND', type: String, example: '150000', nullable: true })
+  basePriceMin?: string | null;
 
-  @ApiPropertyOptional({ example: 400000, nullable: true })
-  basePriceMax?: number | null;
+  @ApiPropertyOptional({ description: 'Upper AI pricing reference in VND', type: String, example: '400000', nullable: true })
+  basePriceMax?: string | null;
 
   @ApiProperty({ example: '2026-10-01T00:00:00.000Z' })
   createdAt!: Date;

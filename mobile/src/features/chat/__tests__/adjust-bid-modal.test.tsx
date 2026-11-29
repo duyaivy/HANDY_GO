@@ -11,6 +11,11 @@ let mockBidDetailLoading = false;
 let mockBidDetailError = false;
 const mockRefetchBidDetail = jest.fn();
 
+jest.mock('@/features/orders/hooks/use-request-pricing', () => ({
+  ...jest.requireActual('@/features/orders/hooks/use-request-pricing'),
+  useRequestPricing: () => ({ data: { minimum: 150000 } }),
+}));
+
 jest.mock('@/features/bidding/hooks/use-worker-bidding', () => ({
   useReviseBid: () => ({
     mutateAsync: mockMutateAsync,
@@ -141,13 +146,15 @@ describe('AdjustBidModal', () => {
     );
 
     const priceInput = screen.getByPlaceholderText('Nhập số tiền (VNĐ)');
-    fireEvent.changeText(priceInput, '500'); // less than 1,000đ
+    fireEvent.changeText(priceInput, '149999');
 
     const submitBtn = screen.getByTestId('submit-adjust-bid-btn');
     fireEvent.press(submitBtn);
 
     expect(mockMutateAsync).not.toHaveBeenCalled();
-    expect(screen.getByText('Số tiền tối thiểu là 1.000 đ')).toBeTruthy();
+    expect(submitBtn).toBeDisabled();
+    expect(screen.getByText('Giá báo tối thiểu 150.000 đ')).toBeTruthy();
+    expect(screen.getByText(/Mức báo giá không được thấp hơn/)).toBeTruthy();
   });
 
   it('fills and submits a suggested price from a short amount', async () => {

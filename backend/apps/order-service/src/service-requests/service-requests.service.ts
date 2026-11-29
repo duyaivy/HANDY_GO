@@ -20,6 +20,7 @@ import {
 import { UpdateServiceRequestDto } from './dto/update-service-request.dto.js';
 import { QueryServiceRequestDto } from './dto/query-service-request.dto.js';
 import { PricingEstimatorService } from './services/pricing-estimator.service.js';
+import { CatalogPricingClient } from './services/catalog-pricing.client.js';
 
 @Injectable()
 export class ServiceRequestsService {
@@ -30,6 +31,7 @@ export class ServiceRequestsService {
     private readonly outboxRepo: OrderOutboxRepository,
     @Optional()
     private readonly pricingEstimator?: PricingEstimatorService,
+    private readonly catalogPricing?: CatalogPricingClient,
   ) { }
 
   /**
@@ -762,6 +764,12 @@ export class ServiceRequestsService {
     // Fail-fast validation before acquiring transaction lock
     this.validatePublishableDraft(initialRequest);
 
+    if (!this.catalogPricing) {
+      throw new AppException(HttpStatus.SERVICE_UNAVAILABLE, ORDER_ERROR_CODES.SERVICE_UNAVAILABLE,
+        'Catalog pricing could not be verified. Please retry publication.');
+    }
+    const minimumBidPriceSnapshot = await this.catalogPricing.getMinimumPrice(initialRequest.serviceId!);
+
     const now = new Date();
     const biddingClosesAt = new Date(
       now.getTime() +
@@ -775,13 +783,11 @@ export class ServiceRequestsService {
     return this.prisma.$transaction(async (tx) => {
       // 1. Pessimistic row-level locking
       if (typeof tx.$queryRaw === 'function') {
-        try {
-          await tx.$queryRaw`
-            SELECT id FROM order_service.service_requests
-            WHERE id = ${id}::uuid
-            FOR UPDATE
-          `;
-        } catch { }
+        await tx.$queryRaw`
+          SELECT id FROM order_service.service_requests
+          WHERE id = ${id}::uuid
+          FOR UPDATE
+        `;
       }
 
       // 2. Re-read the latest state after acquiring the lock to prevent TOCTOU race with updateDraft
@@ -817,6 +823,11 @@ export class ServiceRequestsService {
       // 3. Re-validate all required fields on the locked row inside the transaction
       this.validatePublishableDraft(lockedRequest);
 
+      if (lockedRequest.serviceId !== initialRequest.serviceId) {
+        throw new AppException(HttpStatus.CONFLICT, ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+          'Catalog service changed while publishing. Reload the draft and retry.');
+      }
+
       // 4. Update status with version CAS guard
       const updateResult = await tx.serviceRequest.updateMany({
         where: {
@@ -827,6 +838,7 @@ export class ServiceRequestsService {
         data: {
           status: RequestStatus.open_for_bidding,
           publishedAt: now,
+          minimumBidPriceSnapshot,
           biddingClosesAt,
           selectionExpiresAt,
           version: { increment: 1 },

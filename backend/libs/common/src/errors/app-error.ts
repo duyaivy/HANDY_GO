@@ -32,6 +32,7 @@ export const ERROR_CODES = {
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES] | string;
 
 export interface AppErrorData {
+  minimumAllowedPrice?: number;
   retryAfterSeconds?: number;
   remainingAttempts?: number;
   fieldErrors?: Record<string, string[]>;

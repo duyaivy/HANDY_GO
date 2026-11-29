@@ -3,6 +3,10 @@ import { render, screen } from '@testing-library/react-native';
 import { WorkerBidModal } from '../components/worker-bid-modal';
 
 let mockBid: { id: string; status: string } | undefined;
+jest.mock('@/features/orders/hooks/use-request-pricing', () => ({
+  ...jest.requireActual('@/features/orders/hooks/use-request-pricing'),
+  useRequestPricing: () => ({ data: { minimum: null } }),
+}));
 jest.mock('../hooks/use-worker-bidding', () => ({
   useRoundStatus: () => ({ data: { status: 'open' } }),
   useMyBidForRequest: () => ({ data: mockBid }),

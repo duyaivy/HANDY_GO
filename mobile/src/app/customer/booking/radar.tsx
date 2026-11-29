@@ -36,9 +36,11 @@ import { ChatEntry } from '@/features/chat/chat-entry';
 import { OrdersApi } from '@/features/orders/api/orders.api';
 import { ordersQueryKeys } from '@/features/orders/hooks/orders-query-keys';
 import { usePendingProposals } from '@/features/orders/hooks/use-pending-proposals';
+import { belowMinimumMessage, minimumPriceError, readMinimumPrice } from '@/features/orders/hooks/use-request-pricing';
 import { useBookingDraftStore } from '@/features/orders/stores/use-booking-draft-store';
 import { isValidBidPrice } from '@/features/orders/utils/bid-price';
 import { getCancelErrorMessage } from '@/features/orders/utils/cancel-error-message';
+import { formatPointsToVND } from '@/features/wallet/utils/formatters';
 import { isValidCoordinate } from '@/services/location/coordinates';
 import { DeviceLocationService } from '@/services/location/device-location';
 import { MapboxService } from '@/services/map/mapbox-service';
@@ -182,6 +184,7 @@ export default function CustomerBookingRadarRoute() {
   const serverRequest = (serverRequestState && serverRequestState.requestId === activeRequestId)
     ? serverRequestState.data
     : null;
+  const minimumPrice = readMinimumPrice(serverRequest?.minimumBidPriceSnapshot);
 
   // Tọa độ GPS phiên hiện tại do người dùng chủ động nhấn nút định vị
   const [sessionGpsCoords, setSessionGpsCoords] = React.useState<{
@@ -794,7 +797,7 @@ export default function CustomerBookingRadarRoute() {
           completionRate,
           price: validPrice,
           priceText: isValidPrice ? `${validPrice.toLocaleString('vi-VN')}đ` : 'Không có giá hợp lệ',
-          isPriceValid: isValidPrice,
+          isPriceValid: isValidPrice && (minimumPrice === null || validPrice >= minimumPrice),
           distance: typeof b.workerProfile?.distanceKm === 'number'
             ? `${b.workerProfile.distanceKm.toFixed(1)}km`
             : 'Gần bạn',
@@ -804,11 +807,12 @@ export default function CustomerBookingRadarRoute() {
           message: b.message || undefined,
         };
       });
-  }, [bids]);
+  }, [bids, minimumPrice]);
 
   // Map AI Recommendations (Section B)
   const mappedRecommendations: DisplayWorkerCandidate[] = React.useMemo(() => {
-    const defaultRecPrice = typeof aiRefPriceMin === 'number' && aiRefPriceMin > 0 ? aiRefPriceMin : 200000;
+    const advisoryPrice = typeof aiRefPriceMin === 'number' && aiRefPriceMin > 0 ? aiRefPriceMin : 200000;
+    const defaultRecPrice = Math.max(advisoryPrice, minimumPrice ?? 0);
     return recommendations.map((r: RecommendationCandidate) => {
       const completedOrders = r.workerProfile?.completedOrderCount ?? 0;
       const totalOrders = r.workerProfile?.orderCountTotal ?? completedOrders;
@@ -837,7 +841,7 @@ export default function CustomerBookingRadarRoute() {
         rank: r.rank,
       };
     });
-  }, [recommendations, aiRefPriceMin]);
+  }, [recommendations, aiRefPriceMin, minimumPrice]);
 
   // Combined candidates or test fallback
   const allCandidatesList = [...mappedBids, ...mappedRecommendations];
@@ -847,6 +851,10 @@ export default function CustomerBookingRadarRoute() {
 
   // Candidate selection -> Booking Proposal creation (Contract Section 7 & 17)
   const handleSelectWorkerAndSendProposal = async (worker: DisplayWorkerCandidate) => {
+    if (minimumPrice !== null && worker.price < minimumPrice) {
+      Alert.alert('Giá đề xuất không hợp lệ', belowMinimumMessage(minimumPrice));
+      return;
+    }
     // PR62-05-P2: Báo giá không hợp lệ (null, 0, NaN, âm) không được phép tạo proposal
     if (worker.selectionSource === 'bid' && (!isValidBidPrice(worker.price) || worker.isPriceValid === false)) {
       Alert.alert(
@@ -860,8 +868,8 @@ export default function CustomerBookingRadarRoute() {
     if (!begin(worker.id))
       return;
     setIsSubmitting(true);
+    let targetRequestId = searchParams?.requestId || createdRequestId || resolvedRequestId;
     try {
-      let targetRequestId = searchParams?.requestId || createdRequestId || resolvedRequestId;
       if (!targetRequestId) {
         const fallbackId = await fetchLatestActiveRequestId();
         if (fallbackId) {
@@ -942,6 +950,20 @@ export default function CustomerBookingRadarRoute() {
       );
     }
     catch (err: unknown) {
+      const confirmedMinimum = minimumPriceError(err);
+      if (confirmedMinimum !== null) {
+        fail(worker.id);
+        const requestId = targetRequestId;
+        if (requestId) {
+          void OrdersApi.getRequestDetail(requestId).then(({ data }) => {
+            if (data && activeRequestIdRef.current === requestId) {
+              setServerRequestState({ requestId, data });
+            }
+          }).catch(() => {});
+        }
+        Alert.alert('Không thể gửi đề xuất', belowMinimumMessage(confirmedMinimum));
+        return;
+      }
       const errorObj = err as {
         code?: string;
         message?: string;
@@ -1276,7 +1298,7 @@ export default function CustomerBookingRadarRoute() {
         {/* Khối Chi phí ước tính */}
         <View className="my-1">
           <Text className="text-xs font-semibold text-neutral-500">
-            Chi phí ước tính tham khảo
+            Khoảng giá AI tham khảo
           </Text>
           <Text className="mt-0.5 text-2xl font-black text-neutral-900 dark:text-white">
             {aiRefPriceMin.toLocaleString('vi-VN')}
@@ -1285,6 +1307,7 @@ export default function CustomerBookingRadarRoute() {
             {aiRefPriceMax.toLocaleString('vi-VN')}
             đ
           </Text>
+          {minimumPrice !== null && <Text>{`Giá báo tối thiểu ${formatPointsToVND(minimumPrice)}`}</Text>}
         </View>
 
         {/* Danh sách Ứng viên thực tế */}

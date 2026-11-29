@@ -5,6 +5,10 @@ import { ServiceResponseDto } from '../src/services/dto/service-response.dto.js'
 import { ServicesService } from '../src/services/services.service.js';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
+import { PermissionsGuard } from '@app/auth';
+import type { ExecutionContext } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { ServicesController } from '../src/services/services.controller.js';
 
 describe('Catalog Service Base Prices', () => {
   it('validates CreateServiceDto with basePriceMin and basePriceMax', async () => {
@@ -29,6 +33,7 @@ describe('Catalog Service Base Prices', () => {
     expect(errors.length).toBe(0);
     expect(updateDto.basePriceMin).toBe(200000);
     expect(updateDto.basePriceMax).toBe(500000);
+    expect(updateDto.isActive).toBeUndefined();
   });
 
   it('exposes basePriceMin and basePriceMax on ServiceResponseDto', () => {
@@ -36,14 +41,14 @@ describe('Catalog Service Base Prices', () => {
       id: '987e6543-e21b-12d3-a456-426614174000',
       categoryId: '123e4567-e89b-12d3-a456-426614174000',
       name: 'Sửa máy lạnh',
-      basePriceMin: 150000,
-      basePriceMax: 400000,
+      basePriceMin: '150000',
+      basePriceMax: '400000',
       isActive: true,
       createdAt: new Date(),
       updatedAt: new Date(),
     });
-    expect(response.basePriceMin).toBe(150000);
-    expect(response.basePriceMax).toBe(400000);
+    expect(response.basePriceMin).toBe('150000');
+    expect(response.basePriceMax).toBe('400000');
   });
 
   it('ServicesService.create persists basePriceMin and basePriceMax', async () => {
@@ -123,14 +128,20 @@ describe('Catalog Service Base Prices', () => {
     expect(errors.length).toBeGreaterThan(0);
   });
 
-  it('allows CreateServiceDto when only one bound is provided', async () => {
-    const validDto = plainToInstance(CreateServiceDto, {
-      categoryId: '123e4567-e89b-42d3-a456-426614174000',
-      name: 'Sửa máy lạnh',
-      basePriceMin: 150000,
-    });
-    const errors = await validate(validDto);
-    expect(errors.length).toBe(0);
+  it.each([0, -1, 0.5, null, Infinity, 10_000_000_000, '150000'])('rejects an invalid PATCH bound (%s)', async (price) => {
+    const errors = await validate(plainToInstance(UpdateServiceDto, { basePriceMax: price }));
+    expect(errors.map(error => error.property)).toContain('basePriceMax');
+  });
+
+  it.each(['customer', 'worker'])('forbids a %s from modifying pricing', (role) => {
+    const guard = new PermissionsGuard(new Reflector());
+    const context = {
+      getType: () => 'http',
+      getHandler: () => ServicesController.prototype.update,
+      getClass: () => ServicesController,
+      switchToHttp: () => ({ getRequest: () => ({ user: { roles: [role], permissions: ['catalog:read'] } }) }),
+    } as unknown as ExecutionContext;
+    expect(() => guard.canActivate(context)).toThrow();
   });
 
   it('ServicesService.create rejects min >= max with BadRequestException', async () => {
@@ -193,5 +204,26 @@ describe('Catalog Service Base Prices', () => {
         basePriceMax: 100000,
       }),
     ).rejects.toThrow('basePriceMin must be strictly less than basePriceMax');
+  });
+
+  it('writes a valid partial update, records the range, and invalidates Catalog caches', async () => {
+    const previous = { id: 'svc-1', basePriceMin: 150000, basePriceMax: 450000 };
+    const updated = { ...previous, basePriceMin: 160000, updatedAt: new Date() };
+    const update = vi.fn().mockResolvedValue(updated);
+    const create = vi.fn();
+    const delByPattern = vi.fn();
+    const service = new ServicesService({
+      service: { findUnique: vi.fn().mockResolvedValue(previous) },
+      $transaction: (callback: any) => callback({ service: { update }, outboxEvent: { create } }),
+    } as any, { triggerPublish: vi.fn() } as any, { delByPattern } as any);
+
+    await expect(service.update(previous.id, { basePriceMin: 160000 })).resolves.toEqual(updated);
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ where: previous }));
+    expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      payload: expect.objectContaining({ basePriceMin: '160000', basePriceMax: '450000' }),
+    }) });
+    expect(delByPattern.mock.calls.flat()).toEqual([
+      'catalog:services:*', 'catalog:service:*', 'catalog:categories:*', 'catalog:category:*',
+    ]);
   });
 });

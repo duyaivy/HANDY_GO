@@ -50,6 +50,7 @@ export type ServiceRequest = {
   scheduledAt?: string | null;
   aiRefPriceMin?: number | string | null;
   aiRefPriceMax?: number | string | null;
+  minimumBidPriceSnapshot?: number | string | null;
   addressText?: string | null;
   latitude?: number | null;
   longitude?: number | null;

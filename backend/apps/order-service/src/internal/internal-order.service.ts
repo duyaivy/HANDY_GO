@@ -91,6 +91,9 @@ export class InternalOrderService {
       requestStatus: request.status,
       biddingClosesAt: request.biddingClosesAt,
       serviceId: request.serviceId ?? undefined,
+      minimumBidPriceSnapshot: request.minimumBidPriceSnapshot == null
+        ? null
+        : Number(request.minimumBidPriceSnapshot),
       customerUserId: request.customerUserId,
       reason,
     };

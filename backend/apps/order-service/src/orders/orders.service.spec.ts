@@ -268,6 +268,19 @@ describe('OrdersService', () => {
   });
 
   describe('acceptProposal', () => {
+    it('blocks a stored underpriced agreement inside the request lock before writing the Order or its event', async () => {
+      txMock.bookingProposal.findUnique.mockResolvedValue({ ...validProposal,
+        selectionSource: 'recommendation',
+        agreedPrice: new Prisma.Decimal('149999'),
+        serviceRequest: { ...validServiceRequest, minimumBidPriceSnapshot: new Prisma.Decimal('150000') },
+      });
+      await expect(service.acceptProposal(mockProposalId, mockWorkerId)).rejects.toMatchObject({
+        status: 400, response: { code: 'PROPOSAL_PRICE_BELOW_MINIMUM', data: { minimumAllowedPrice: 150000 } },
+      });
+      expect(txMock.order.create).not.toHaveBeenCalled();
+      expect(outboxRepoMock.createEvent).not.toHaveBeenCalled();
+    });
+
     it('should successfully accept proposal and create order atomically', async () => {
       txMock.bookingProposal.findUnique.mockResolvedValue(validProposal);
       txMock.order.findUnique.mockResolvedValue(null);
