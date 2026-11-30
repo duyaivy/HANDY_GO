@@ -21,6 +21,8 @@ if (required && missing.length) throw new Error(`HG64 integration environment mi
 describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway', () => {
   const orders = new OrderClient({ adapter: new PrismaPg({ connectionString: orderUrl! }) });
   const tracking = new TrackingClient({ adapter: new PrismaPg({ connectionString: trackingUrl! }) });
+  const serviceId = randomUUID();
+  const minimumBidPrice = 150000;
   let connection: Awaited<ReturnType<typeof amqp.connect>>;
   let channel: Awaited<ReturnType<typeof connection.createConfirmChannel>>;
   let privateKey: string;
@@ -73,12 +75,13 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
   const createOrder = async () => {
     const customerId = randomUUID(), workerId = randomUUID();
     const request = await requestOrder('/api/v1/service-requests', 'POST', customerId, 'customer', {
-      serviceId: randomUUID(), description: 'HG64 integration repair',
+      serviceId, description: 'HG64 integration repair',
       addressText: '123 Test Street, Da Nang', latitude: 16.0748, longitude: 108.1499,
       scheduledAt: new Date(Date.now() + 5 * 60_000).toISOString(),
       aiRefPriceMin: 200000, aiRefPriceMax: 400000,
     });
-    await requestOrder(`/api/v1/service-requests/${request.id}/publish`, 'POST', customerId, 'customer');
+    const published = await requestOrder(`/api/v1/service-requests/${request.id}/publish`, 'POST', customerId, 'customer');
+    expect(published.minimumBidPriceSnapshot).toBe(String(minimumBidPrice));
     const proposal = await requestOrder('/api/v1/booking-proposals', 'POST', customerId, 'customer', {
       serviceRequestId: request.id, workerUserId: workerId,
       selectionSource: 'bid', sourceBidId: randomUUID(),
@@ -121,6 +124,16 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
     privateKey = readFileSync(privateKeyPath!, 'utf8');
     await orders.$connect();
     await tracking.$connect();
+    await orders.$executeRaw`
+      WITH category AS (
+        INSERT INTO catalog_service.categories (id, name, updated_at)
+        VALUES (${randomUUID()}::uuid, 'HG64 integration', now())
+        RETURNING id
+      )
+      INSERT INTO catalog_service.services (id, category_id, name, base_price_min, base_price_max, updated_at)
+      SELECT ${serviceId}::uuid, id, 'HG64 integration repair', ${minimumBidPrice}, 450000, now()
+      FROM category
+    `;
     connection = await amqp.connect(rabbitUrl!);
     channel = await connection.createConfirmChannel();
     await waitFor(async () => (await channel.checkQueue('tracking-service')).consumerCount > 0, 'Tracking RabbitMQ consumer');

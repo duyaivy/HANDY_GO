@@ -102,6 +102,15 @@ describe('PaymentOrdersService.open', () => {
     expect(state.payment.method).toBe('cash');
   });
 
+  it('cannot open a payment when its price differs from the official Order, even if the caller confirms that price', async () => {
+    const { service, orders, tx, outbox } = build({ amount: 100000n });
+    orders.getEligibility.mockResolvedValue({ ...eligible(), amount: 150000n });
+    await expect(service.open(customerId, { orderId, method: 'cash', expectedAmount: '100000' }))
+      .rejects.toMatchObject({ status: 409 });
+    expect(tx.payment.update).not.toHaveBeenCalled();
+    expect(outbox.enqueue).not.toHaveBeenCalled();
+  });
+
   it('refuses to change the method while the payment is processing or settled with another method', async () => {
     const processing = build({ status: 'processing' });
     processing.orders.getEligibility.mockResolvedValue(eligible());

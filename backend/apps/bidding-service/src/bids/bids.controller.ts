@@ -387,7 +387,7 @@ export class BidsController {
     summary:
       'Kiểm tra tính hợp lệ của báo giá để tạo đơn hàng (Internal API dành cho Order Service)',
     description:
-      'Endpoint nội bộ do Order Service gọi để xác thực báo giá trước khi tạo bản ghi đề xuất đặt lịch (Booking Proposal).',
+      'Endpoint nội bộ do Order Service gọi khi tạo hoặc chấp nhận đề xuất đặt lịch (Booking Proposal).',
   })
   @ApiParam({
     name: 'bidId',

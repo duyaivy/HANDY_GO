@@ -74,9 +74,10 @@ export const OrdersApi = {
     );
   },
 
-  getRequestDetail: async (id: string) => {
+  getRequestDetail: async (id: string, signal?: AbortSignal) => {
     return ApiClient.get<{ statusCode: number; message: string; data: ServiceRequest }>(
-      `/service-requests/${id}`,
+      `/service-requests/${encodeURIComponent(id)}`,
+      { signal },
     );
   },
 

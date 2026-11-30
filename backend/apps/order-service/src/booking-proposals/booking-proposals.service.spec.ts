@@ -15,6 +15,7 @@ describe('BookingProposalsService', () => {
   let verifierMock: {
     verifyProposalSource: ReturnType<typeof vi.fn>;
   };
+  const createEvent = vi.fn().mockResolvedValue(undefined);
 
   const mockCustomerId = '11111111-1111-1111-1111-111111111111';
   const mockWorkerId = '22222222-2222-2222-2222-222222222222';
@@ -32,6 +33,7 @@ describe('BookingProposalsService', () => {
   };
 
   beforeEach(() => {
+    createEvent.mockClear();
     let lastProposalUpdatedData: any = null;
 
     prismaMock = {
@@ -68,7 +70,7 @@ describe('BookingProposalsService', () => {
     };
 
     const outboxRepoMock = {
-      createEvent: vi.fn().mockResolvedValue(undefined),
+      createEvent,
     };
 
     service = new BookingProposalsService(
@@ -79,6 +81,59 @@ describe('BookingProposalsService', () => {
   });
 
   describe('create', () => {
+    describe.each([
+      { selectionSource: WorkerSelectionSource.bid, sourceBidId: 'bid-1' },
+      { selectionSource: WorkerSelectionSource.recommendation, sourceMatchResultId: 'match-1' },
+    ])('legacy $selectionSource proposals', (source) => {
+      const terms = {
+        serviceRequestId: mockRequestId, workerUserId: mockWorkerId, agreedScope: 'Scope', ...source,
+      };
+
+      it.each([
+        [999, undefined, 'PROPOSAL_PRICE_BELOW_MINIMUM'],
+        [999, 'old-proposal', 'PROPOSAL_PRICE_BELOW_MINIMUM'],
+        [1000.5, undefined, 'INVALID_STATE_TRANSITION'],
+        [10_000_000_000, undefined, 'INVALID_STATE_TRANSITION'],
+      ])('rejects %s VND with superseded proposal %s before writing', async (agreedPrice, supersedesProposalId, code) => {
+        prismaMock.serviceRequest.findUnique.mockResolvedValue({ ...mockOpenRequest, minimumBidPriceSnapshot: null });
+        await expect(service.create(mockCustomerId, { ...terms, agreedPrice, supersedesProposalId })).rejects.toMatchObject({
+          status: 400,
+          response: { code, ...(agreedPrice === 999 ? { data: { minimumAllowedPrice: 1000 } } : {}) },
+        });
+        expect(prismaMock.$transaction).not.toHaveBeenCalled();
+        expect(prismaMock.bookingProposal.create).not.toHaveBeenCalled();
+        expect(createEvent).not.toHaveBeenCalled();
+      });
+
+      it('creates a proposal at exactly 1,000 VND', async () => {
+        prismaMock.serviceRequest.findUnique.mockResolvedValue({ ...mockOpenRequest, minimumBidPriceSnapshot: null });
+        prismaMock.bookingProposal.create.mockResolvedValue({
+          id: mockProposalId, ...terms, agreedPrice: 1000, revisionNo: 1, expiresAt: validFutureDate,
+        });
+        await service.create(mockCustomerId, { ...terms, agreedPrice: 1000 });
+        expect(prismaMock.bookingProposal.create).toHaveBeenCalledWith(
+          expect.objectContaining({ data: expect.objectContaining({ agreedPrice: 1000 }) }),
+        );
+        expect(createEvent).toHaveBeenCalledOnce();
+      });
+    });
+
+    it.each([
+      { selectionSource: WorkerSelectionSource.bid, sourceBidId: 'bid-1' },
+      { selectionSource: WorkerSelectionSource.bid, sourceBidId: 'bid-1', supersedesProposalId: 'old-proposal' },
+      { selectionSource: WorkerSelectionSource.recommendation, sourceMatchResultId: 'match-1' },
+    ])('blocks below-minimum proposals for $selectionSource', async (source) => {
+      prismaMock.serviceRequest.findUnique.mockResolvedValue({ ...mockOpenRequest, minimumBidPriceSnapshot: 150000 });
+      await expect(service.create(mockCustomerId, {
+        serviceRequestId: mockRequestId, workerUserId: mockWorkerId, agreedPrice: 149999,
+        agreedScope: 'Scope', ...source,
+      })).rejects.toMatchObject({ status: 400,
+        response: { code: 'PROPOSAL_PRICE_BELOW_MINIMUM', data: { minimumAllowedPrice: 150000 } },
+      });
+      expect(verifierMock.verifyProposalSource).not.toHaveBeenCalled();
+      expect(prismaMock.bookingProposal.create).not.toHaveBeenCalled();
+    });
+
     it('should create revision 1 proposal from bid source', async () => {
       prismaMock.serviceRequest.findUnique.mockResolvedValue(mockOpenRequest);
       prismaMock.bookingProposal.findFirst.mockResolvedValue(null);

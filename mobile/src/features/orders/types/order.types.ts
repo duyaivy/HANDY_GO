@@ -61,10 +61,13 @@ export type ServiceRequest = {
   requestCode: string;
   customerUserId: string;
   serviceId?: string | null;
+  service?: { name?: string | null } | null;
+  serviceName?: string | null;
   description?: string | null;
   scheduledAt?: string | null;
   aiRefPriceMin?: number | string | null;
   aiRefPriceMax?: number | string | null;
+  minimumBidPriceSnapshot?: number | string | null;
   addressText?: string | null;
   latitude?: number | null;
   longitude?: number | null;

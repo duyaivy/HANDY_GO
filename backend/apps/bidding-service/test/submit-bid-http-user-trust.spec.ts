@@ -2,14 +2,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ForbiddenException,
   ServiceUnavailableException,
+  ValidationPipe,
 } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import supertest from 'supertest';
+import { HttpExceptionFilter } from '@app/common';
 import { ConfigService } from '@app/config';
 import { BidsService } from '../src/bids/bids.service.js';
+import { BidsController } from '../src/bids/bids.controller.js';
 import { RoundsService } from '../src/rounds/rounds.service.js';
 import { RequestEligibilityVerifierService } from '../src/bids/services/request-eligibility-verifier.service.js';
 
 const TEST_SECRET = 'handygo-internal-test-secret';
-const SERVICE_REQUEST_ID = 'req-1111-2222';
+const SERVICE_REQUEST_ID = 'aaaa1111-bbbb-4222-8333-cccccccccccc';
 const WORKER_ID = 'worker-9999';
 const SERVICE_ID = 'srv-air-conditioner';
 const ORDER_SERVICE_URL = 'http://order-service:3004';
@@ -46,6 +51,7 @@ describe('Submit Bid with HTTP User & Trust Stub (BID-03 / PR42)', () => {
         data: {
           eligible: true,
           serviceId: SERVICE_ID,
+          minimumBidPriceSnapshot: 150000,
         },
       });
 
@@ -136,6 +142,38 @@ describe('Submit Bid with HTTP User & Trust Stub (BID-03 / PR42)', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it('returns the authoritative floor through the HTTP error envelope and ignores an injected floor', async () => {
+    const module = await Test.createTestingModule({
+      controllers: [BidsController],
+      providers: [
+        { provide: BidsService, useValue: bidsService },
+        { provide: ConfigService, useValue: { internalServiceSecret: TEST_SECRET } },
+      ],
+    }).compile();
+    const app = module.createNestApplication();
+    app.setGlobalPrefix('api/v1');
+    app.useGlobalFilters(new HttpExceptionFilter());
+    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+    await app.init();
+    try {
+      const { body } = await supertest(app.getHttpServer())
+        .post(`/api/v1/requests/${SERVICE_REQUEST_ID}/bids`)
+        .set('x-internal-secret', TEST_SECRET)
+        .set('x-user-id', WORKER_ID)
+        .set('x-user-roles', 'Worker')
+        .send({ amount: 149999, minimumBidPriceSnapshot: 1 })
+        .expect(400);
+      expect(body).toMatchObject({
+        code: 'BID_PRICE_BELOW_MINIMUM',
+        data: { minimumAllowedPrice: 150000 },
+      });
+      expect(prismaMock.bid.create).not.toHaveBeenCalled();
+      expect(prismaMock.outboxEvent.create).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
   });
 
   it('submits bid successfully when User & Trust confirms worker is verified and offers service', async () => {

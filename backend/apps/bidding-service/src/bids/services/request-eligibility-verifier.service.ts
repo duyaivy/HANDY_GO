@@ -5,12 +5,14 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@app/config';
+import { isWholeVndAmount } from '@app/common';
 
 export interface RequestEligibilityResult {
   eligible: boolean;
   serviceId?: string;
   reason?: string;
   requestStatus?: string;
+  minimumBidPriceSnapshot: number | null;
 }
 
 const SERVICE_ID_DOMAIN_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -37,6 +39,7 @@ export class RequestEligibilityVerifierService {
   async verifyEligibility(
     serviceRequestId: string,
     workerId: string,
+    revision = false,
   ): Promise<RequestEligibilityResult> {
     const orderServiceUrl = this.config
       .getUrl('ORDER_SERVICE_URL')
@@ -75,7 +78,11 @@ export class RequestEligibilityVerifierService {
           );
         }
         const rawResult = data as Record<string, unknown>;
-        if (!rawResult.eligible) {
+        // The local round controls revision timing, including anti-sniping extensions.
+        const revisableRequest = revision &&
+          (rawResult.requestStatus === 'open_for_bidding' || rawResult.requestStatus === 'bidding_closed') &&
+          rawResult.customerUserId !== workerId;
+        if (!rawResult.eligible && !revisableRequest) {
           throw new ForbiddenException(
             typeof rawResult.reason === 'string'
               ? rawResult.reason
@@ -96,8 +103,14 @@ export class RequestEligibilityVerifierService {
           );
         }
 
+        const minimumBidPriceSnapshot = rawResult.minimumBidPriceSnapshot;
+        if (minimumBidPriceSnapshot !== null && !isWholeVndAmount(minimumBidPriceSnapshot)) {
+          throw new ServiceUnavailableException('Không thể xác minh giá báo tối thiểu từ dịch vụ Order.');
+        }
+
         return {
           eligible: true,
+          minimumBidPriceSnapshot,
           serviceId: (rawResult.serviceId as string).trim(),
           reason:
             typeof rawResult.reason === 'string' ? rawResult.reason : undefined,
