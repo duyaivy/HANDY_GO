@@ -1,0 +1,645 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  RotateCcw,
+  Search,
+} from "lucide-react";
+
+import CustomerDetailModal from "@/feature/users/customers/components/customer-detail";
+import { useOrderUsersQuery } from "@/feature/users/hooks/use-users";
+import WorkerDetailModal from "@/feature/users/workers/components/worker-detail";
+
+import {
+  DISPUTE_PREVIOUS_STATUS_OPTIONS,
+  DISPUTE_SORT_BY_OPTIONS,
+  getVisiblePages,
+} from "../dispute-utils";
+import {
+  useDisputeListQuery,
+  useDisputeOrderDetailQuery,
+  useDisputeReconciliationListQuery,
+  useResolveDisputeMutation,
+} from "../hooks/use-disputes";
+import type {
+  AdminDisputeItem,
+  DisputePreviousStatus,
+  DisputeQuery,
+  DisputeSortBy,
+  ResolveDisputePayload,
+  SortOrder,
+} from "../types";
+
+import DisputeDetailModal from "./dispute-detail-modal";
+import DisputeReconciliationPanel from "./dispute-reconciliation-panel";
+import DisputesTable from "./dispute-table";
+
+const PAGE_SIZE = 10;
+
+type ActiveSection = "queue" | "reconciliations";
+
+export default function DisputeManagement() {
+  const [section, setSection] = useState<ActiveSection>("queue");
+
+  // FILTER STATE
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [previousStatus, setPreviousStatus] = useState<
+    DisputePreviousStatus | "all"
+  >("all");
+  const [disputedFrom, setDisputedFrom] = useState("");
+  const [disputedTo, setDisputedTo] = useState("");
+  const [sortBy, setSortBy] = useState<DisputeSortBy>("disputedAt");
+  const [sortOrder, setSortOrder] = useState<SortOrder>("desc");
+  const [page, setPage] = useState(1);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(searchInput.trim());
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  // MODAL STATE
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [selectedSnapshot, setSelectedSnapshot] =
+    useState<AdminDisputeItem | null>(null);
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(
+    null,
+  );
+  const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
+
+  const isDateRangeValid =
+    !disputedFrom || !disputedTo || disputedFrom <= disputedTo;
+
+  const query: DisputeQuery = {
+    page,
+    limit: PAGE_SIZE,
+    ...(debouncedSearch ? { search: debouncedSearch } : {}),
+    ...(previousStatus !== "all" ? { previousStatus } : {}),
+    ...(disputedFrom && isDateRangeValid
+      ? { disputedFrom: new Date(`${disputedFrom}T00:00:00+07:00`).toISOString() }
+      : {}),
+    ...(disputedTo && isDateRangeValid
+      ? { disputedTo: new Date(`${disputedTo}T23:59:59.999+07:00`).toISOString() }
+      : {}),
+    sortBy,
+    sortOrder,
+  };
+
+  const disputesQuery = useDisputeListQuery(query, isDateRangeValid);
+  const pendingReconciliationQuery = useDisputeReconciliationListQuery({
+    page: 1,
+    limit: 1,
+    status: "pending_reconciliation",
+  });
+
+  const rawDisputes = isDateRangeValid ? (disputesQuery.data?.items ?? []) : [];
+
+  // Backend adminFindDisputes chỉ trả customer: { id } và worker: { id };
+  // bổ sung họ tên qua user-trust-service giống OrderManagement.
+  const userIdsToResolve = [
+    ...new Set(
+      rawDisputes
+        .flatMap((item) => [
+          item.customer?.fullName ? "" : item.customerUserId,
+          item.worker?.fullName ? "" : item.workerUserId,
+        ])
+        .filter(Boolean),
+    ),
+  ];
+  const userQueries = useOrderUsersQuery(userIdsToResolve);
+  const userMap = new Map(
+    userIdsToResolve.map((id, index) => [id, userQueries[index]] as const),
+  );
+
+  const disputes: AdminDisputeItem[] = rawDisputes.map((item) => {
+    const customerQuery = userMap.get(item.customerUserId);
+    const workerQuery = userMap.get(item.workerUserId);
+    return {
+      ...item,
+      customer: {
+        ...item.customer,
+        id: item.customer?.id ?? item.customerUserId,
+        fullName:
+          item.customer?.fullName ||
+          customerQuery?.data?.fullName ||
+          undefined,
+      },
+      worker: {
+        ...item.worker,
+        id: item.worker?.id ?? item.workerUserId,
+        fullName:
+          item.worker?.fullName || workerQuery?.data?.fullName || undefined,
+      },
+      customerNameLoading: Boolean(
+        !item.customer?.fullName && customerQuery?.isPending,
+      ),
+      workerNameLoading: Boolean(
+        !item.worker?.fullName && workerQuery?.isPending,
+      ),
+    };
+  });
+
+  const total = isDateRangeValid
+    ? (disputesQuery.data?.pagination.total ?? 0)
+    : 0;
+  const totalPages = Math.max(
+    1,
+    isDateRangeValid ? (disputesQuery.data?.pagination.totalPages ?? 1) : 1,
+  );
+  const currentPage = isDateRangeValid
+    ? (disputesQuery.data?.pagination.page ?? page)
+    : 1;
+
+  if (
+    isDateRangeValid &&
+    disputesQuery.isSuccess &&
+    !disputesQuery.isFetching &&
+    disputesQuery.data?.pagination.page === page &&
+    page > totalPages
+  ) {
+    setPage(totalPages);
+  }
+
+  const safeCurrentPage = Math.min(Math.max(1, currentPage), totalPages);
+  const visiblePages = getVisiblePages(safeCurrentPage, totalPages);
+  const pendingReconciliationCount =
+    pendingReconciliationQuery.data?.pagination.total ?? 0;
+
+  // DETAIL & MUTATION
+  const selectedDispute =
+    disputes.find((item) => item.orderId === selectedOrderId) ??
+    (selectedSnapshot
+      ? {
+          ...selectedSnapshot,
+          customer: {
+            ...selectedSnapshot.customer,
+            fullName:
+              selectedSnapshot.customer?.fullName ||
+              userMap.get(selectedSnapshot.customerUserId)?.data?.fullName ||
+              undefined,
+          },
+          worker: {
+            ...selectedSnapshot.worker,
+            fullName:
+              selectedSnapshot.worker?.fullName ||
+              userMap.get(selectedSnapshot.workerUserId)?.data?.fullName ||
+              undefined,
+          },
+        }
+      : null);
+
+  const detailQuery = useDisputeOrderDetailQuery(selectedOrderId ?? undefined);
+  const resolveMutation = useResolveDisputeMutation();
+
+  const resetFilters = () => {
+    setSearchInput("");
+    setDebouncedSearch("");
+    setPreviousStatus("all");
+    setDisputedFrom("");
+    setDisputedTo("");
+    setSortBy("disputedAt");
+    setSortOrder("desc");
+    setPage(1);
+  };
+
+  const handleViewDetail = (orderId: string) => {
+    const found = disputes.find((item) => item.orderId === orderId);
+    if (found) {
+      setSelectedSnapshot(found);
+      setSelectedOrderId(orderId);
+    }
+  };
+
+  const handleResolveDispute = async (
+    orderId: string,
+    payload: ResolveDisputePayload,
+  ) => {
+    const response = await resolveMutation.mutateAsync({ orderId, payload });
+    return response.payload.data;
+  };
+
+  const inputClassName =
+    "h-10 w-full min-w-0 truncate rounded-xl border border-slate-200 " +
+    "bg-white px-3 text-[13px] text-[#0F172A] " +
+    "placeholder:text-slate-400 outline-none transition-colors " +
+    "focus:border-[#FF5E14] focus:ring-1 focus:ring-[#FF5E14]";
+
+  const selectClassName =
+    "h-10 w-full min-w-0 appearance-none cursor-pointer truncate " +
+    "rounded-xl border border-slate-200 bg-white pl-3 pr-8 " +
+    "text-[13px] text-[#0F172A] outline-none transition-colors " +
+    "focus:border-[#FF5E14] focus:ring-1 focus:ring-[#FF5E14]";
+
+  return (
+    <div className="w-full min-w-0 font-['Inter',sans-serif] leading-[1.6] text-[#0F172A] antialiased">
+      <div className="w-full min-w-0 space-y-4">
+        {/* HEADER */}
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-[#0F172A] sm:text-[24px]">
+            Quản lý khiếu nại
+          </h1>
+
+          <p className="mt-1 text-[14px] text-[#64748B]">
+            Xem xét bằng chứng và giải quyết tranh chấp đơn hàng trong hệ thống
+            HandyGo
+          </p>
+        </div>
+
+        {/* NAVIGATION PILLS */}
+        <nav
+          aria-label="Chức năng khiếu nại"
+          className="flex flex-wrap items-center gap-2"
+        >
+          <button
+            type="button"
+            onClick={() => setSection("queue")}
+            aria-current={section === "queue" ? "page" : undefined}
+            className={`inline-flex h-9 items-center gap-2 rounded-full border px-4 text-sm transition-colors ${
+              section === "queue"
+                ? "border-[#FF5E14] bg-[#FF5E14] font-semibold text-white"
+                : "border-slate-300 bg-white font-medium text-slate-600 hover:border-orange-300 hover:bg-orange-50 hover:text-[#C2410C]"
+            }`}
+          >
+            <span>Danh sách tranh chấp</span>
+            {!disputesQuery.isPending && (
+              <span
+                className={`rounded-full px-1.5 py-0.2 text-[11px] tabular-nums ${
+                  section === "queue"
+                    ? "bg-white/20 text-white"
+                    : "bg-slate-100 text-slate-700"
+                }`}
+              >
+                {total}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSection("reconciliations")}
+            aria-current={section === "reconciliations" ? "page" : undefined}
+            className={`inline-flex h-9 items-center gap-2 rounded-full border px-4 text-sm transition-colors ${
+              section === "reconciliations"
+                ? "border-[#FF5E14] bg-[#FF5E14] font-semibold text-white"
+                : "border-slate-300 bg-white font-medium text-slate-600 hover:border-orange-300 hover:bg-orange-50 hover:text-[#C2410C]"
+            }`}
+          >
+            <span>Đối soát hoàn tiền</span>
+            {pendingReconciliationCount > 0 && (
+              <span
+                className={`rounded-full px-1.5 text-[11px] font-semibold tabular-nums ${
+                  section === "reconciliations"
+                    ? "bg-white text-[#FF5E14]"
+                    : "bg-amber-50 text-amber-700"
+                }`}
+              >
+                {pendingReconciliationCount}
+              </span>
+            )}
+          </button>
+        </nav>
+
+        {/* CẢNH BÁO ĐỐI SOÁT CHỜ XỬ LÝ */}
+        {section === "queue" &&
+          !pendingReconciliationQuery.isPending &&
+          pendingReconciliationCount > 0 && (
+            <div className="flex flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs sm:flex-row sm:items-center sm:justify-between sm:px-5">
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-50">
+                  <AlertTriangle className="h-5 w-5 text-amber-600" />
+                </div>
+
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-[14px] font-semibold text-[#0F172A]">
+                      Sự kiện hoàn tiền chờ đối soát
+                    </h3>
+
+                    <span className="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-0.5 text-[12px] font-semibold text-amber-700">
+                      {pendingReconciliationCount} chờ đối soát
+                    </span>
+                  </div>
+
+                  <p className="mt-1 text-[13px] text-[#64748B]">
+                    Có sự kiện thanh toán hoàn tiền đang chờ đối soát hoặc chạy
+                    lại.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSection("reconciliations")}
+                className="inline-flex shrink-0 items-center justify-center gap-2 self-start rounded-lg bg-[#FF5E14] px-4 py-2.5 text-[13px] font-semibold text-white transition-colors hover:bg-[#E65310] sm:self-auto"
+              >
+                Kiểm tra đối soát
+              </button>
+            </div>
+          )}
+
+        {section === "reconciliations" ? (
+          <DisputeReconciliationPanel />
+        ) : (
+          <div className="relative overflow-visible rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div className="space-y-4 p-4 sm:p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-[16px] font-semibold text-[#0F172A]">
+                    Danh sách đơn hàng khiếu nại
+                  </h2>
+
+                  <p className="mt-1 text-[12px] text-[#64748B]">
+                    {total} khiếu nại phù hợp
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="inline-flex items-center gap-1.5 text-[13px] font-medium text-slate-500 transition-colors hover:text-[#FF5E14]"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Xóa lọc
+                </button>
+              </div>
+
+              {/* BỘ LỌC */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6">
+                {/* TÌM KIẾM */}
+                <div className="relative min-w-0 sm:col-span-2">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={searchInput}
+                    onChange={(event) => {
+                      setSearchInput(event.target.value);
+                      setPage(1);
+                    }}
+                    placeholder="Tìm mã đơn hoặc lý do khiếu nại..."
+                    aria-label="Tìm kiếm theo mã đơn hoặc lý do khiếu nại"
+                    className={`${inputClassName} pl-9`}
+                  />
+                </div>
+
+                {/* TRẠNG THÁI TRƯỚC TRANH CHẤP */}
+                <div className="relative min-w-0">
+                  <select
+                    value={previousStatus}
+                    onChange={(event) => {
+                      setPreviousStatus(
+                        event.target.value as DisputePreviousStatus | "all",
+                      );
+                      setPage(1);
+                    }}
+                    aria-label="Trạng thái trước khiếu nại"
+                    className={selectClassName}
+                  >
+                    <option value="all">Tất cả trạng thái trước</option>
+                    {DISPUTE_PREVIOUS_STATUS_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                </div>
+
+                {/* TỪ NGÀY */}
+                <div className="min-w-0">
+                  <input
+                    type="date"
+                    value={disputedFrom}
+                    onChange={(event) => {
+                      setDisputedFrom(event.target.value);
+                      setPage(1);
+                    }}
+                    aria-label="Khiếu nại từ ngày"
+                    aria-invalid={!isDateRangeValid}
+                    title="Khiếu nại từ ngày"
+                    className={`${inputClassName} ${
+                      !isDateRangeValid
+                        ? "border-red-400 focus:border-red-500 focus:ring-red-500"
+                        : ""
+                    }`}
+                  />
+                </div>
+
+                {/* ĐẾN NGÀY */}
+                <div className="min-w-0">
+                  <input
+                    type="date"
+                    value={disputedTo}
+                    onChange={(event) => {
+                      setDisputedTo(event.target.value);
+                      setPage(1);
+                    }}
+                    aria-label="Khiếu nại đến ngày"
+                    aria-invalid={!isDateRangeValid}
+                    title="Khiếu nại đến ngày"
+                    className={`${inputClassName} ${
+                      !isDateRangeValid
+                        ? "border-red-400 focus:border-red-500 focus:ring-red-500"
+                        : ""
+                    }`}
+                  />
+                </div>
+
+                {/* SẮP XẾP */}
+                <div className="relative min-w-0">
+                  <select
+                    value={`${sortBy}:${sortOrder}`}
+                    onChange={(event) => {
+                      const [nextBy, nextOrder] = event.target.value.split(
+                        ":",
+                      ) as [DisputeSortBy, SortOrder];
+                      setSortBy(nextBy);
+                      setSortOrder(nextOrder);
+                      setPage(1);
+                    }}
+                    aria-label="Sắp xếp danh sách khiếu nại"
+                    className={selectClassName}
+                  >
+                    {DISPUTE_SORT_BY_OPTIONS.flatMap((option) => [
+                      <option
+                        key={`${option.value}:desc`}
+                        value={`${option.value}:desc`}
+                      >
+                        {option.label} (Mới/Cao nhất)
+                      </option>,
+                      <option
+                        key={`${option.value}:asc`}
+                        value={`${option.value}:asc`}
+                      >
+                        {option.label} (Cũ/Thấp nhất)
+                      </option>,
+                    ])}
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                </div>
+              </div>
+
+              {!isDateRangeValid && (
+                <p role="alert" className="text-[12px] text-red-600">
+                  Ngày bắt đầu phải nhỏ hơn hoặc bằng ngày kết thúc.
+                </p>
+              )}
+            </div>
+
+            {/* BẢNG KHIẾU NẠI */}
+            {disputesQuery.isError && isDateRangeValid ? (
+              <div className="px-5 py-10 text-center">
+                <p className="text-[14px] text-red-600">
+                  {disputesQuery.error.message ||
+                    "Không thể tải danh sách khiếu nại."}
+                </p>
+
+                <button
+                  type="button"
+                  onClick={() => void disputesQuery.refetch()}
+                  className="mt-3 text-[13px] font-semibold text-[#FF5E14] hover:text-orange-700"
+                >
+                  Thử lại
+                </button>
+              </div>
+            ) : (
+              <DisputesTable
+                disputes={disputes}
+                isLoading={isDateRangeValid && disputesQuery.isPending}
+                onViewDetail={handleViewDetail}
+                onViewUser={(id, type) => {
+                  if (type === "customer") setSelectedCustomerId(id);
+                  else setSelectedWorkerId(id);
+                }}
+              />
+            )}
+
+            {/* PHÂN TRANG */}
+            <div className="border-t border-slate-100 px-3 py-4 sm:px-6">
+              <div className="flex flex-col items-center justify-between gap-3 text-[13px] text-[#64748B] xl:flex-row">
+                <div className="flex items-center gap-2">
+                  <span>· Tổng {total} khiếu nại</span>
+
+                  {disputesQuery.isFetching && !disputesQuery.isPending && (
+                    <span>· Đang cập nhật...</span>
+                  )}
+                </div>
+
+                <nav
+                  aria-label="Phân trang khiếu nại"
+                  className="flex max-w-full flex-wrap items-center justify-center gap-1 sm:gap-2"
+                >
+                  <button
+                    type="button"
+                    disabled={
+                      !isDateRangeValid ||
+                      safeCurrentPage <= 1 ||
+                      disputesQuery.isPending ||
+                      disputesQuery.isFetching
+                    }
+                    onClick={() =>
+                      setPage((previous) => Math.max(1, previous - 1))
+                    }
+                    className="inline-flex h-10 items-center gap-1 rounded-lg px-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:text-slate-400 disabled:hover:bg-transparent"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                    <span className="hidden sm:inline">Previous</span>
+                  </button>
+
+                  {visiblePages.map((pageNumber) =>
+                    typeof pageNumber === "number" ? (
+                      <button
+                        key={pageNumber}
+                        type="button"
+                        disabled={
+                          !isDateRangeValid ||
+                          disputesQuery.isPending ||
+                          disputesQuery.isFetching
+                        }
+                        onClick={() => setPage(pageNumber)}
+                        aria-current={
+                          safeCurrentPage === pageNumber ? "page" : undefined
+                        }
+                        className={`h-10 min-w-10 rounded-xl px-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                          safeCurrentPage === pageNumber
+                            ? "bg-[#FF5E14] text-white shadow-sm"
+                            : "bg-white text-slate-900 hover:bg-slate-100"
+                        }`}
+                      >
+                        {pageNumber}
+                      </button>
+                    ) : (
+                      <span
+                        key={pageNumber}
+                        aria-hidden="true"
+                        className="flex h-9 min-w-5 items-center justify-center text-sm font-semibold text-slate-900 sm:h-10 sm:min-w-8"
+                      >
+                        ...
+                      </span>
+                    ),
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={
+                      !isDateRangeValid ||
+                      safeCurrentPage >= totalPages ||
+                      disputesQuery.isPending ||
+                      disputesQuery.isFetching
+                    }
+                    onClick={() =>
+                      setPage((previous) => Math.min(totalPages, previous + 1))
+                    }
+                    className="inline-flex h-10 items-center gap-1 rounded-lg px-2 text-sm font-medium text-slate-900 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:text-slate-400 disabled:hover:bg-transparent"
+                  >
+                    <span className="hidden sm:inline">Next</span>
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </nav>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <CustomerDetailModal
+        userId={selectedCustomerId}
+        onClose={() => setSelectedCustomerId(null)}
+      />
+      <WorkerDetailModal
+        userId={selectedWorkerId}
+        onClose={() => setSelectedWorkerId(null)}
+      />
+
+      <DisputeDetailModal
+        key={selectedDispute?.orderId ?? "closed"}
+        hasNestedModalOpen={Boolean(selectedCustomerId || selectedWorkerId)}
+        dispute={selectedDispute}
+        detail={detailQuery.data ?? null}
+        isLoading={Boolean(selectedOrderId) && detailQuery.isPending}
+        error={detailQuery.error?.message ?? null}
+        onRetry={() => {
+          void detailQuery.refetch();
+        }}
+        isSubmitting={resolveMutation.isPending}
+        onClose={() => {
+          setSelectedOrderId(null);
+          setSelectedSnapshot(null);
+        }}
+        onResolveDispute={handleResolveDispute}
+        onViewUser={(id, role) => {
+          if (role === "customer") {
+            setSelectedCustomerId(id);
+          } else {
+            setSelectedWorkerId(id);
+          }
+        }}
+      />
+    </div>
+  );
+}

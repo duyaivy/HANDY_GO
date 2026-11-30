@@ -1,8 +1,5 @@
+import DisputeManagement from "@/feature/dispute/components/dispute-management";
+
 export default function ComplaintsPage() {
-  // return (
-  //   <Suspense fallback={null}>
-  //     <ComplaintsTable />
-  //   </Suspense>
-  // );
-  return <h1>Khiếu nại</h1>;
+  return <DisputeManagement />;
 }
