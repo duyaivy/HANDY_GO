@@ -1,13 +1,13 @@
 import {
-  BadRequestException,
   ConflictException,
+  HttpStatus,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { searchCatalogPage } from '../common/catalog-search.js';
 import { toPrismaSuggestionGroups } from '../common/dto/suggestion-group.dto.js';
-import { EVENT_PATTERNS, OutboxPublisherService } from '@app/common';
+import { AppException, EVENT_PATTERNS, isWholeVndAmount, OutboxPublisherService } from '@app/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { RedisService } from '@app/redis';
 import { CreateServiceDto } from './dto/create-service.dto.js';
@@ -20,6 +20,16 @@ const CATALOG_CACHE_PATTERNS = [
   'catalog:categories:*',
   'catalog:category:*',
 ] as const;
+
+function assertBasePriceRange(min: unknown, max: unknown): void {
+  if (!isWholeVndAmount(min) || !isWholeVndAmount(max) || min >= max) {
+    throw new AppException(
+      HttpStatus.BAD_REQUEST,
+      'INVALID_CATALOG_PRICE_RANGE',
+      'Both base prices must be positive whole VND amounts within the supported range, and basePriceMin must be strictly less than basePriceMax',
+    );
+  }
+}
 
 @Injectable()
 export class ServicesService {
@@ -42,6 +52,19 @@ export class ServicesService {
       where: { id: { in: ids } },
       select: { id: true, name: true, iconUrl: true },
     });
+  }
+
+  async getServicePricing(id: string) {
+    const service = await this.prisma.service.findUnique({
+      where: { id },
+      select: { isActive: true, basePriceMin: true, basePriceMax: true },
+    });
+    if (!service) throw new NotFoundException(`Service with ID '${id}' not found`);
+    return {
+      isActive: service.isActive,
+      basePriceMin: service.basePriceMin == null ? null : Number(service.basePriceMin),
+      basePriceMax: service.basePriceMax == null ? null : Number(service.basePriceMax),
+    };
   }
 
   async create(dto: CreateServiceDto) {
@@ -68,16 +91,8 @@ export class ServicesService {
 
     const suggestionGroups = toPrismaSuggestionGroups(dto.suggestionGroups);
 
-    if (
-      dto.basePriceMin !== undefined &&
-      dto.basePriceMax !== undefined &&
-      dto.basePriceMin != null &&
-      dto.basePriceMax != null &&
-      dto.basePriceMin >= dto.basePriceMax
-    ) {
-      throw new BadRequestException(
-        'basePriceMin must be strictly less than basePriceMax',
-      );
+    if (dto.isActive !== false || dto.basePriceMin !== undefined || dto.basePriceMax !== undefined) {
+      assertBasePriceRange(dto.basePriceMin, dto.basePriceMax);
     }
 
     const result = await this.prisma.$transaction(async (tx) => {
@@ -114,8 +129,8 @@ export class ServicesService {
             description: created.description,
             iconUrl: created.iconUrl,
             isActive: created.isActive,
-            basePriceMin: (created as any).basePriceMin,
-            basePriceMax: (created as any).basePriceMax,
+            basePriceMin: created.basePriceMin?.toString() ?? null,
+            basePriceMax: created.basePriceMax?.toString() ?? null,
             createdAt: created.createdAt.toISOString(),
           },
         },
@@ -284,37 +299,23 @@ export class ServicesService {
 
     const suggestionGroups = toPrismaSuggestionGroups(dto.suggestionGroups);
 
-    const targetMin =
-      dto.basePriceMin !== undefined
-        ? dto.basePriceMin != null
-          ? Number(dto.basePriceMin)
-          : null
-        : service.basePriceMin != null
-          ? Number(service.basePriceMin)
-          : null;
-
-    const targetMax =
-      dto.basePriceMax !== undefined
-        ? dto.basePriceMax != null
-          ? Number(dto.basePriceMax)
-          : null
-        : service.basePriceMax != null
-          ? Number(service.basePriceMax)
-          : null;
-
-    if (
-      targetMin != null &&
-      targetMax != null &&
-      targetMin >= targetMax
-    ) {
-      throw new BadRequestException(
-        'basePriceMin must be strictly less than basePriceMax',
+    const validatePricing = dto.basePriceMin !== undefined || dto.basePriceMax !== undefined || dto.isActive === true;
+    if (validatePricing) {
+      assertBasePriceRange(
+        dto.basePriceMin === undefined ? Number(service.basePriceMin) : dto.basePriceMin,
+        dto.basePriceMax === undefined ? Number(service.basePriceMax) : dto.basePriceMax,
       );
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
       const res = await tx.service.update({
-        where: { id },
+        where: {
+          id,
+          ...(validatePricing && {
+            basePriceMin: service.basePriceMin,
+            basePriceMax: service.basePriceMax,
+          }),
+        },
         data: {
           ...(dto.name !== undefined && { name: dto.name }),
           ...(dto.description !== undefined && {
@@ -349,14 +350,19 @@ export class ServicesService {
             description: res.description,
             iconUrl: res.iconUrl,
             isActive: res.isActive,
-            basePriceMin: (res as any).basePriceMin,
-            basePriceMax: (res as any).basePriceMax,
+            basePriceMin: res.basePriceMin?.toString() ?? null,
+            basePriceMax: res.basePriceMax?.toString() ?? null,
             updatedAt: res.updatedAt.toISOString(),
           },
         },
       });
 
       return res;
+    }).catch((error: unknown) => {
+      if (validatePricing && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+        throw new ConflictException('Catalog pricing changed concurrently. Reload the service and retry.');
+      }
+      throw error;
     });
 
     void this.outboxPublisher.triggerPublish();
@@ -432,6 +438,9 @@ export class ServicesService {
     }
 
     const nextStatus = isActive !== undefined ? isActive : !service.isActive;
+    if (nextStatus) {
+      assertBasePriceRange(Number(service.basePriceMin), Number(service.basePriceMax));
+    }
 
     const updated = await this.prisma.$transaction(async (tx) => {
       const res = await tx.service.update({

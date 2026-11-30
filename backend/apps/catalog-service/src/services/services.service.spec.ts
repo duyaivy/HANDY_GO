@@ -166,6 +166,8 @@ describe('ServicesService suggestionGroups & cache behavior', () => {
     const created = await servicesService.create({
       categoryId: mockCategory.id,
       name: 'Sửa máy lạnh',
+      basePriceMin: 150000,
+      basePriceMax: 400000,
       suggestionGroups: SUGGESTION_GROUPS_SWAGGER_EXAMPLE,
     });
 

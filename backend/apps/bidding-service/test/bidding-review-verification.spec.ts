@@ -95,7 +95,7 @@ describe('Checklist Kiểm Thử 8 Vấn Đề PR #28 Bidding Service', () => {
         prismaMock,
         roundsServiceMock as unknown as RoundsService,
         null as any,
-        null as any,
+        { verifyEligibility: vi.fn().mockResolvedValue({ serviceId: 'srv-1', minimumBidPriceSnapshot: 150000 }) } as any,
         configMock,
       );
     });

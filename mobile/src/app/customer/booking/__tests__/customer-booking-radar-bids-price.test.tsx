@@ -3,7 +3,7 @@ import { Alert } from 'react-native';
 import { CandidatesApi } from '@/features/candidates/api/candidates.api';
 import { OrdersApi } from '@/features/orders/api/orders.api';
 import { useBookingDraftStore } from '@/features/orders/stores/use-booking-draft-store';
-import { cleanup, fireEvent, render, screen, waitFor } from '@/lib/test-utils';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@/lib/test-utils';
 import CustomerBookingRadarScreen from '../radar';
 
 const mockPush = jest.fn();
@@ -25,7 +25,11 @@ jest.mock('@/components/map/handy-map', () => ({
 }));
 
 beforeEach(() => {
-  jest.spyOn(OrdersApi, 'getRequestDetail').mockResolvedValue({ statusCode: 200, message: 'OK', data: null } as any);
+  jest.spyOn(OrdersApi, 'getRequestDetail').mockImplementation(async id => ({
+    statusCode: 200,
+    message: 'OK',
+    data: { id, requestCode: 'REQ', customerUserId: 'customer', status: 'open_for_bidding', createdAt: '2026-11-16T10:00:00Z', minimumBidPriceSnapshot: null },
+  }));
   jest.spyOn(OrdersApi, 'getProposalsForRequest').mockResolvedValue({ statusCode: 200, message: 'OK', data: [] });
   jest.spyOn(Alert, 'alert').mockImplementation(() => {});
 });
@@ -38,6 +42,61 @@ afterEach(() => {
 });
 
 describe('customerBookingRadarScreen - Invalid Bid Price Handling (PR62-05-P2 / RAD-02)', () => {
+  it('blocks a recommendation until retry verifies the minimum and creates at that floor', async () => {
+    const requestId = 'req-real-price-001';
+    jest.mocked(OrdersApi.getRequestDetail)
+      .mockRejectedValueOnce(new Error('Network unavailable'))
+      .mockResolvedValue({
+        statusCode: 200,
+        message: 'OK',
+        data: {
+          id: requestId,
+          requestCode: 'REQ',
+          customerUserId: 'customer',
+          status: 'open_for_bidding',
+          createdAt: '2026-11-16T10:00:00Z',
+          minimumBidPriceSnapshot: '250000.00',
+          aiRefPriceMin: 150000,
+          aiRefPriceMax: 160000,
+        },
+      });
+    jest.spyOn(CandidatesApi, 'getCandidatesData').mockResolvedValue({
+      requestId,
+      requestStatus: 'open_for_bidding',
+      partial: false,
+      bidding: { status: 'open', total: 0, page: 1, limit: 20, items: [] },
+      matching: {
+        status: 'completed',
+        displayLimit: 1,
+        recommendations: [{
+          selectionSource: 'recommendation',
+          sourceMatchResultId: 'match-1',
+          workerUserId: 'worker-1',
+          rank: 1,
+          matchingScore: 0.9,
+        }],
+      },
+    });
+    const create = jest.spyOn(OrdersApi, 'createProposal').mockRejectedValue(new Error('Test response'));
+    render(<CustomerBookingRadarScreen />);
+
+    const retry = await screen.findByRole('button', { name: 'Tải lại giá' });
+    const select = await screen.findByTestId('radar-select-worker-btn');
+    expect(select).toBeDisabled();
+    fireEvent.press(select);
+    expect(create).not.toHaveBeenCalled();
+
+    fireEvent.press(retry);
+    await screen.findByText('Giá báo tối thiểu 250.000 đ');
+    fireEvent.press(screen.getByTestId('radar-select-worker-btn'));
+    await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
+      serviceRequestId: requestId,
+      agreedPrice: 250000,
+      selectionSource: 'recommendation',
+      sourceMatchResultId: 'match-1',
+    })));
+  });
+
   it('disables proposal creation, displays "Không có giá hợp lệ" and "Báo giá không hợp lệ" for invalid bids', async () => {
     const mockBidsResponse = {
       bidding: {
@@ -124,7 +183,43 @@ describe('customerBookingRadarScreen - Invalid Bid Price Handling (PR62-05-P2 / 
     expect(createProposalSpy).not.toHaveBeenCalled();
   });
 
-  it('submits exact agreedPrice for valid positive bid prices', async () => {
+  it.each([150000.50, '150000.50'])('preserves fractional bid %s and blocks both the UI and its submit handler', async (amount) => {
+    jest.spyOn(CandidatesApi, 'getCandidatesData').mockResolvedValue({
+      bidding: {
+        status: 'open_for_bidding',
+        items: [{
+          selectionSource: 'bid',
+          sourceBidId: 'fractional-bid',
+          workerUserId: 'worker-fractional',
+          amount,
+          status: 'active',
+        }],
+      },
+      matching: { status: 'completed', recommendations: [] },
+    } as any);
+    const createProposalSpy = jest.spyOn(OrdersApi, 'createProposal');
+    useBookingDraftStore.setState({ createdRequestId: 'req-real-price-001', serviceName: 'Sửa điện' });
+
+    render(<CustomerBookingRadarScreen />);
+
+    const guidance = 'Vui lòng yêu cầu thợ điều chỉnh báo giá thành số nguyên VNĐ.';
+    expect(await screen.findByText(guidance)).toBeOnTheScreen();
+    expect(screen.getByText('150.000,5đ')).toBeOnTheScreen();
+    const button = screen.getByTestId('radar-select-worker-btn');
+    expect(button).toBeDisabled();
+    fireEvent.press(button);
+
+    const pressable = screen.UNSAFE_getAllByProps({ testID: 'radar-select-worker-btn' })
+      .find(node => typeof node.props.onPress === 'function');
+    expect(pressable).toBeDefined();
+    await act(async () => {
+      await pressable?.props.onPress();
+    });
+    expect(Alert.alert).toHaveBeenCalledWith('Báo giá không hợp lệ', guidance);
+    expect(createProposalSpy).not.toHaveBeenCalled();
+  });
+
+  it('submits exact agreedPrice for valid whole-VND bid prices', async () => {
     const mockBidsResponse = {
       bidding: {
         status: 'open_for_bidding',

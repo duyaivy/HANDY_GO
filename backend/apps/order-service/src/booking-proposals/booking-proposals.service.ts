@@ -1,5 +1,5 @@
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
-import { AppException } from '@app/common';
+import { AppException, LEGACY_MINIMUM_BID } from '@app/common';
 import {
   BookingProposalStatus,
   RequestStatus,
@@ -18,6 +18,7 @@ import { CreateBookingProposalDto } from './dto/create-booking-proposal.dto.js';
 import { RequestChangesProposalDto } from './dto/request-changes-proposal.dto.js';
 import { RejectProposalDto } from './dto/reject-proposal.dto.js';
 import { QueryBookingProposalDto } from './dto/query-booking-proposal.dto.js';
+import { assertProposalMinimum } from '../common/utils/assert-proposal-minimum.js';
 
 @Injectable()
 export class BookingProposalsService {
@@ -142,14 +143,8 @@ export class BookingProposalsService {
       );
     }
 
-    // PR62-05-P2: Đảm bảo agreedPrice phải là số dương hợp lệ (> 0)
-    if (typeof dto.agreedPrice !== 'number' || Number.isNaN(dto.agreedPrice) || dto.agreedPrice <= 0) {
-      throw new AppException(
-        HttpStatus.BAD_REQUEST,
-        ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
-        'agreedPrice must be a positive number greater than 0',
-      );
-    }
+    const minimumPrice = request.minimumBidPriceSnapshot == null ? null : Number(request.minimumBidPriceSnapshot);
+    assertProposalMinimum(dto.agreedPrice, minimumPrice ?? LEGACY_MINIMUM_BID);
 
     // Verify source authenticity with external verifier (fail-closed)
     await this.proposalSourceVerifier.verifyProposalSource({
@@ -158,6 +153,7 @@ export class BookingProposalsService {
       workerUserId: dto.workerUserId,
       sourceBidId: dto.sourceBidId,
       sourceMatchResultId: dto.sourceMatchResultId,
+      minimumPrice,
     });
 
     return this.prisma.$transaction(async (tx) => {
@@ -190,13 +186,8 @@ export class BookingProposalsService {
         );
       }
 
-      if (txRequest.selectionExpiresAt && txRequest.selectionExpiresAt <= new Date()) {
-        throw new AppException(
-          HttpStatus.BAD_REQUEST,
-          ORDER_ERROR_CODES.DEADLINE_EXPIRED,
-          'The selection window for this service request has expired',
-        );
-      }
+      const snapshot = txRequest.minimumBidPriceSnapshot;
+      assertProposalMinimum(dto.agreedPrice, snapshot == null ? LEGACY_MINIMUM_BID : Number(snapshot));
 
       let revisionNo = 1;
       let supersedesProposalId: string | null = null;
@@ -275,6 +266,14 @@ export class BookingProposalsService {
       }
 
       // Determine expiration date
+      const now = new Date();
+      if (txRequest.selectionExpiresAt && txRequest.selectionExpiresAt <= now) {
+        throw new AppException(
+          HttpStatus.BAD_REQUEST,
+          ORDER_ERROR_CODES.DEADLINE_EXPIRED,
+          'The selection window for this service request has expired',
+        );
+      }
       const maxExpiresAt =
         txRequest.selectionExpiresAt ??
         new Date(now.getTime() + 24 * 3600 * 1000);

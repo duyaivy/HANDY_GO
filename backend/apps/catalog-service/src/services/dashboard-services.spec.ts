@@ -12,7 +12,8 @@ describe('Catalog dashboard summaries', () => {
   const findMany = vi
     .fn()
     .mockResolvedValue([{ id, name: 'Vệ sinh nhà cửa', iconUrl: null }]);
-  const prisma = { service: { findMany } };
+  const findUnique = vi.fn().mockResolvedValue({ isActive: true, basePriceMin: '150000.00', basePriceMax: '450000.00' });
+  const prisma = { service: { findMany, findUnique } };
   const services = new ServicesService(
     prisma as never,
     {} as never,
@@ -41,6 +42,14 @@ describe('Catalog dashboard summaries', () => {
   });
 
   afterAll(async () => app.close());
+
+  it('requires internal authorization for uncached publication pricing', async () => {
+    const path = `/api/v1/internal/services/${id}/pricing`;
+    await supertest(app.getHttpServer()).get(path).expect(403);
+    expect(findUnique).not.toHaveBeenCalled();
+    const { body } = await supertest(app.getHttpServer()).get(path).set('x-internal-secret', 'test-secret').expect(200);
+    expect(body.data).toEqual({ isActive: true, basePriceMin: 150000, basePriceMax: 450000 });
+  });
 
   it('fetches inactive services by ID without isActive filtering', async () => {
     findMany.mockClear();

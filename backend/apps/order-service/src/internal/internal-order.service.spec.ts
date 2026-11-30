@@ -41,6 +41,7 @@ describe('InternalOrderService (BE-03)', () => {
         biddingClosesAt: futureDate,
         serviceId: 'srv-1',
         customerUserId: mockCustomerId,
+        minimumBidPriceSnapshot: { toString: () => '150000' },
       });
 
       const response = await service.getBiddingEligibility(mockRequestId, mockWorkerId);
@@ -51,6 +52,7 @@ describe('InternalOrderService (BE-03)', () => {
       expect(response.status).toBe('open_for_bidding');
       expect(response.requestStatus).toBe('open_for_bidding');
       expect(response.serviceRequestId).toBe(mockRequestId);
+      expect(response.minimumBidPriceSnapshot).toBe(150000);
       expect(response.reason).toBeUndefined();
 
       // Verify that Bidding service consumer can read data.eligible directly without throwing

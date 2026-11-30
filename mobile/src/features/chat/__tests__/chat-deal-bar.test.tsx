@@ -61,6 +61,7 @@ jest.mock('@/services/sse/use-bidding-events', () => ({ useBiddingEvents: jest.f
 
 jest.mock('@/features/orders/api/orders.api', () => ({
   OrdersApi: {
+    getRequestDetail: jest.fn().mockResolvedValue({ data: { minimumBidPriceSnapshot: null } }),
     getProposalsForRequest: jest.fn().mockResolvedValue({ data: [] }),
     createProposal: jest.fn().mockResolvedValue({ data: { id: 'prop-1' } }),
   },
@@ -92,6 +93,18 @@ function wrapper({ children }: { children: React.ReactNode }) {
 describe('ChatDealBar', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(OrdersApi.getRequestDetail).mockResolvedValue({
+      statusCode: 200,
+      message: 'OK',
+      data: {
+        id: mockConversation.requestId,
+        requestCode: 'REQ',
+        customerUserId: mockConversation.customerId,
+        status: 'open_for_bidding',
+        createdAt: mockConversation.createdAt,
+        minimumBidPriceSnapshot: null,
+      },
+    });
     mockMyBid = mockWorkerBid;
     mockRoundStatus = {
       status: 'open',
@@ -203,6 +216,34 @@ describe('ChatDealBar', () => {
   });
 
   describe('Customer perspective', () => {
+    it.each([
+      [999, '999 đ', true],
+      [1000, '1.000 đ', false],
+      [1001, '1.001 đ', false],
+      [1000.5, '1.000,5 đ', true],
+    ])('validates and displays a %p VND bid on a legacy request', async (amount, display, disabled) => {
+      mockCandidatesBids[0].amount = amount;
+      render(<ChatDealBar conversation={mockConversation} userId="customer-1" />, { wrapper });
+      expect(await screen.findByText('Giá báo tối thiểu 1.000 đ')).toBeTruthy();
+      expect(screen.getByText(display)).toBeTruthy();
+      const button = screen.getByTestId('deal-bar-select-worker-btn');
+      if (disabled)
+        expect(button).toBeDisabled();
+      else
+        expect(button).toBeEnabled();
+    });
+
+    it('blocks selection while pricing is unavailable and enables it after retry', async () => {
+      jest.mocked(OrdersApi.getRequestDetail).mockRejectedValueOnce(new Error('Network unavailable'));
+      render(<ChatDealBar conversation={mockConversation} userId="customer-1" />, { wrapper });
+      const retry = await screen.findByRole('button', { name: 'Tải lại giá' });
+      expect(screen.getByTestId('deal-bar-select-worker-btn')).toBeDisabled();
+      fireEvent.press(screen.getByTestId('deal-bar-select-worker-btn'));
+      expect(OrdersApi.createProposal).not.toHaveBeenCalled();
+      fireEvent.press(retry);
+      await waitFor(() => expect(screen.getByTestId('deal-bar-select-worker-btn')).not.toBeDisabled());
+    });
+
     it('renders worker bid and "Chọn thợ này" button', async () => {
       render(
         <ChatDealBar conversation={mockConversation} userId="customer-1" />,

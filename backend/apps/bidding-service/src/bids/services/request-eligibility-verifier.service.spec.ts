@@ -36,16 +36,24 @@ afterEach(() => {
 
 describe('RequestEligibilityVerifierService', () => {
   describe('verifyEligibility (Order Service)', () => {
+    it('distinguishes an explicit legacy snapshot from an incomplete response', async () => {
+      vi.stubGlobal('fetch', vi.fn()
+        .mockResolvedValueOnce(Response.json({ data: { eligible: true, serviceId: 'srv-plumbing' } }))
+        .mockResolvedValueOnce(Response.json({ data: { eligible: true, serviceId: 'srv-plumbing', minimumBidPriceSnapshot: null } })));
+      await expect(verifier().verifyEligibility(requestId, workerId)).rejects.toThrow(ServiceUnavailableException);
+      await expect(verifier().verifyEligibility(requestId, workerId)).resolves.toMatchObject({ minimumBidPriceSnapshot: null });
+    });
+
     it('uses configured URL, trusted secret and worker identity for an eligible response with serviceId', async () => {
       const fetchMock = vi.fn(async () =>
         mockResponse(200, {
-          data: { eligible: true, serviceId: 'srv-plumbing' },
+          data: { eligible: true, serviceId: 'srv-plumbing', minimumBidPriceSnapshot: 150000 },
         }),
       );
       vi.stubGlobal('fetch', fetchMock);
       await expect(
         verifier().verifyEligibility(requestId, workerId),
-      ).resolves.toEqual({ eligible: true, serviceId: 'srv-plumbing' });
+      ).resolves.toEqual({ eligible: true, serviceId: 'srv-plumbing', minimumBidPriceSnapshot: 150000 });
       expect(fetchMock).toHaveBeenCalledOnce();
       const [url, options] = fetchMock.mock.calls[0] as unknown as [
         string,

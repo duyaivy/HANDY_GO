@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import { randomUUID } from 'crypto';
 import {
   NotFoundException,
@@ -16,6 +16,7 @@ describe('BidsService', () => {
   let service: BidsService;
   let prismaMock: any;
   let roundsServiceMock: any;
+  let verifierMock: any;
 
   beforeEach(() => {
     prismaMock = {
@@ -45,14 +46,60 @@ describe('BidsService', () => {
     roundsServiceMock = {
       expireRoundIfNeeded: vi.fn(),
     };
+    verifierMock = {
+      verifyEligibility: vi.fn().mockResolvedValue({ serviceId: 'srv-1', minimumBidPriceSnapshot: null }),
+      verifyWorkerHardEligibility: vi.fn(),
+    };
 
     service = new BidsService(
       prismaMock,
       roundsServiceMock as unknown as RoundsService,
+      undefined,
+      verifierMock,
     );
   });
 
   describe('submitBid (BID-03)', () => {
+    afterEach(() => vi.useRealTimers());
+
+    it.each(['bid', 'round'])('rechecks the %s deadline after waiting for the transaction', async (deadline) => {
+      vi.useFakeTimers();
+      const start = Date.now();
+      const expires = new Date(start + 1000);
+      const future = new Date(start + 100000);
+      prismaMock.biddingRound.findUnique.mockResolvedValue({
+        id: 'round-1', status: 'open', opensAt: new Date(start - 1000),
+        closesAt: deadline === 'round' ? expires : future,
+      });
+      prismaMock.$transaction.mockImplementationOnce(async (callback) => {
+        vi.setSystemTime(expires);
+        return callback(prismaMock);
+      });
+      await expect(service.submitBid('worker-1', 'req-1', {
+        amount: 200000, validUntil: (deadline === 'bid' ? expires : future).toISOString(),
+      })).rejects.toBeInstanceOf(BadRequestException);
+      expect(prismaMock.bid.create).not.toHaveBeenCalled();
+      expect(prismaMock.biddingRound.update).not.toHaveBeenCalled();
+      expect(prismaMock.outboxEvent.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a fractional bid on a legacy request before writing', async () => {
+      await expect(service.submitBid('worker-1', 'req-1', { amount: 150000.50 }))
+        .rejects.toThrow('Mức báo giá không hợp lệ.');
+      expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    });
+
+    it.each([100000, 149999])('rejects %s before persistence or outbox writes', async (amount) => {
+      verifierMock.verifyEligibility.mockResolvedValue({ serviceId: 'srv-1', minimumBidPriceSnapshot: 150000 });
+      await expect(service.submitBid('worker-1', 'req-1', { amount })).rejects.toMatchObject({
+        status: 400,
+        response: { code: 'BID_PRICE_BELOW_MINIMUM', data: { minimumAllowedPrice: 150000 } },
+      });
+      expect(prismaMock.$transaction).not.toHaveBeenCalled();
+      expect(prismaMock.bid.create).not.toHaveBeenCalled();
+      expect(prismaMock.outboxEvent.create).not.toHaveBeenCalled();
+    });
+
     it('should throw NotFoundException if round does not exist', async () => {
       prismaMock.biddingRound.findUnique.mockResolvedValue(null);
 
@@ -117,7 +164,11 @@ describe('BidsService', () => {
       ).rejects.toThrow(ConflictException);
     });
 
-    it('should successfully submit bid, increment round count, and create outbox event', async () => {
+    it.each([150000, 180000, 500000])('accepts %s, increments count and creates an outbox event', async (amount) => {
+      verifierMock.verifyEligibility.mockResolvedValue({
+        serviceId: 'srv-1', minimumBidPriceSnapshot: 150000,
+        basePriceMax: 450000, aiRefPriceMin: 200000, aiRefPriceMax: 350000,
+      });
       prismaMock.biddingRound.findUnique.mockResolvedValue({
         id: 'round-1',
         serviceRequestId: 'req-1',
@@ -131,7 +182,7 @@ describe('BidsService', () => {
         biddingRoundId: 'round-1',
         serviceRequestId: 'req-1',
         workerId: 'worker-1',
-        amount: 250000,
+        amount,
         message: 'Báo giá nhanh',
         validUntil: null,
         status: 'active',
@@ -141,12 +192,12 @@ describe('BidsService', () => {
       prismaMock.bid.create.mockResolvedValue(createdBid);
 
       const result = await service.submitBid('worker-1', 'req-1', {
-        amount: 250000,
+        amount,
         message: 'Báo giá nhanh',
       });
 
       expect(result.id).toBe('bid-1');
-      expect(result.amount).toBe(250000);
+      expect(result.amount).toBe(amount);
       expect(result.version).toBe(1);
       expect(prismaMock.biddingRound.update).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -165,6 +216,62 @@ describe('BidsService', () => {
   });
 
   describe('reviseBid (BID-04)', () => {
+    afterEach(() => vi.useRealTimers());
+
+    it('rejects a fractional revision on a legacy request before writing', async () => {
+      prismaMock.bid.findUnique.mockResolvedValue({
+        id: 'bid-1', serviceRequestId: 'req-1', workerId: 'worker-1', status: 'active', version: 2,
+        amount: 175000, biddingRound: { status: 'open', closesAt: new Date(Date.now() + 100000) }, revisions: [],
+      });
+
+      await expect(service.reviseBid('worker-1', 'bid-1', { version: 2, amount: 150000.50 }))
+        .rejects.toThrow('Mức báo giá không hợp lệ.');
+      expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['inherited', 0],
+      ['inherited', 1],
+      ['supplied', 1],
+    ])('rejects a revision with a %s deadline when price verification ends %i ms after it', async (source, delay) => {
+      vi.useFakeTimers();
+      const start = Date.now();
+      const validUntil = new Date(start + 1000);
+      prismaMock.bid.findUnique.mockResolvedValue({
+        id: 'bid-1', serviceRequestId: 'req-1', workerId: 'worker-1', status: 'active', version: 2,
+        amount: 175000, validUntil: source === 'inherited' ? validUntil : null,
+        biddingRound: { status: 'open', closesAt: new Date(start + 100000) }, revisions: [],
+      });
+      verifierMock.verifyEligibility.mockImplementationOnce(async () => {
+        vi.setSystemTime(validUntil.getTime() + delay);
+        return { serviceId: 'srv-1', minimumBidPriceSnapshot: null };
+      });
+
+      await expect(service.reviseBid('worker-1', 'bid-1', {
+        version: 2, amount: 180000,
+        ...(source === 'supplied' ? { validUntil: validUntil.toISOString() } : {}),
+      })).rejects.toThrow('Thời hạn báo giá (validUntil) phải lớn hơn thời điểm hiện tại');
+      expect(prismaMock.$transaction).toHaveBeenCalledOnce();
+      expect(prismaMock.bid.update).not.toHaveBeenCalled();
+      expect(prismaMock.bidRevision.create).not.toHaveBeenCalled();
+      expect(prismaMock.biddingRound.update).not.toHaveBeenCalled();
+      expect(prismaMock.outboxEvent.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a reduction below the frozen price before writing the revision or events', async () => {
+      verifierMock.verifyEligibility.mockResolvedValue({ serviceId: 'srv-1', minimumBidPriceSnapshot: 150000 });
+      prismaMock.bid.findUnique.mockResolvedValue({
+        id: 'bid-1', serviceRequestId: 'req-1', workerId: 'worker-1', status: 'active', version: 2,
+        amount: 175000, biddingRound: { status: 'open', closesAt: new Date(Date.now() + 100000) }, revisions: [],
+      });
+      await expect(service.reviseBid('worker-1', 'bid-1', { version: 2, amount: 149999 })).rejects.toMatchObject({
+        response: { code: 'BID_PRICE_BELOW_MINIMUM', data: { minimumAllowedPrice: 150000 } },
+      });
+      expect(verifierMock.verifyEligibility).toHaveBeenCalledWith('req-1', 'worker-1', true);
+      expect(prismaMock.bidRevision.create).not.toHaveBeenCalled();
+      expect(prismaMock.outboxEvent.create).not.toHaveBeenCalled();
+    });
+
     it('should throw NotFoundException if bid not found', async () => {
       prismaMock.bid.findUnique.mockResolvedValue(null);
 
@@ -202,7 +309,9 @@ describe('BidsService', () => {
       ).rejects.toThrow(ConflictException);
     });
 
-    it('should revise bid, save revision history, increment version and emit bid.revised', async () => {
+    it.each(['supplied', 'inherited', 'none'])('revises a bid with a %s deadline and records one revision', async (source) => {
+      const futureDeadline = new Date(Date.now() + 60000);
+      const validUntil = source === 'none' ? null : futureDeadline;
       const existingBid = {
         id: 'bid-1',
         biddingRoundId: 'round-1',
@@ -210,7 +319,7 @@ describe('BidsService', () => {
         workerId: 'worker-1',
         amount: 250000,
         message: 'Gia cu',
-        validUntil: null,
+        validUntil: source === 'inherited' ? futureDeadline : null,
         status: 'active',
         version: 1,
         submittedAt: new Date(),
@@ -242,10 +351,14 @@ describe('BidsService', () => {
         version: 1,
         amount: 220000,
         message: 'Gia moi',
+        ...(source === 'supplied' ? { validUntil: futureDeadline.toISOString() } : {}),
       });
 
       expect(result.amount).toBe(220000);
       expect(result.version).toBe(2);
+      expect(prismaMock.bid.update).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ validUntil }),
+      }));
       expect(prismaMock.bidRevision.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
@@ -307,6 +420,34 @@ describe('BidsService', () => {
   });
 
   describe('checkEligibility (BID-06)', () => {
+    it.each(['active', 'expired'])('allows acceptance of an expired %s bid while blocking creation', async (status) => {
+      prismaMock.bid.findUnique.mockResolvedValue({
+        id: 'bid-1', serviceRequestId: 'req-1', workerId: 'worker-1', status, amount: 250000.5,
+        validUntil: new Date(Date.now() - 1000), biddingRound: { status: 'closed' },
+      });
+      const identity = { requestId: 'req-1', workerId: 'worker-1' };
+
+      await expect(service.checkEligibility('bid-1', identity)).resolves.toMatchObject({ eligible: false });
+      await expect(service.checkEligibility('bid-1', { ...identity, purpose: 'accept-proposal' }))
+        .resolves.toMatchObject({ eligible: true, bid: { amount: 250000.5, status } });
+    });
+
+    it.each([
+      [{ serviceRequestId: 'different-request' }, 'không thuộc về yêu cầu'],
+      [{ workerId: 'different-worker' }, 'không thuộc về thợ'],
+      [{ status: 'withdrawn' }, 'không còn ở trạng thái khả dụng'],
+      [{ biddingRound: { status: 'cancelled' } }, 'đã bị hủy'],
+    ])('still rejects ineligible acceptance bids with %j', async (overrides, reason) => {
+      prismaMock.bid.findUnique.mockResolvedValue({
+        id: 'bid-1', serviceRequestId: 'req-1', workerId: 'worker-1', status: 'expired',
+        biddingRound: { status: 'closed' }, ...overrides,
+      });
+
+      await expect(service.checkEligibility('bid-1', {
+        requestId: 'req-1', workerId: 'worker-1', purpose: 'accept-proposal',
+      })).resolves.toMatchObject({ eligible: false, reason: expect.stringContaining(reason) });
+    });
+
     it('should return eligible: false if bid does not exist', async () => {
       prismaMock.bid.findUnique.mockResolvedValue(null);
 
@@ -921,7 +1062,7 @@ describe('BidsService', () => {
         prismaMock,
         roundsServiceMock as unknown as RoundsService,
         undefined,
-        undefined,
+        verifierMock,
         undefined,
         undefined,
         mockOutboxPublisher as any,
@@ -964,7 +1105,7 @@ describe('BidsService', () => {
         prismaMock,
         roundsServiceMock as unknown as RoundsService,
         undefined,
-        undefined,
+        verifierMock,
         undefined,
         undefined,
         mockOutboxPublisher as any,
