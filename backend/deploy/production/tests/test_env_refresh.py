@@ -123,6 +123,24 @@ class EnvRefreshTests(unittest.TestCase):
             (obj.output / "manifest.json").read_text(),
         )
 
+    def test_refresh_refuses_to_pass_new_database_credentials_to_legacy_compose(self):
+        name = "compose.production.yml"
+        self.files[name] = b"env_file: ${APP_ENV_FILE}"
+        self.old["files"][name] = orchestrate.digest(self.files[name])
+        with self.assertRaisesRegex(ValueError, "database-per-service Compose release"):
+            self.coordinator().bundle()
+
+    def test_refresh_keeps_database_destinations_but_allows_role_rotation(self):
+        from database_plan import database_targets
+        registry = json.loads(self.files["services.json"])["services"]
+        self.old["database_targets"] = database_targets(host.validate_env(self.env), registry)
+        rotated = self.env.read_text().replace("ORDER_APP_USER:PASSWORD", "ORDER_APP_2:secret")
+        self.env.write_text(rotated)
+        self.coordinator().bundle()
+        self.env.write_text(rotated.replace("/handygo_order?", "/new_order_database?"))
+        with self.assertRaisesRegex(ValueError, "cannot change database destinations"):
+            self.coordinator().bundle()
+
     def test_budget_aware_refresh_cannot_increase_connections_past_limit(self):
         self.old["database_budget"] = {
             "PRIMARY": {"application_connections": 10, "reserve": 6, "limit": 16}
@@ -142,7 +160,6 @@ class EnvRefreshTests(unittest.TestCase):
         original = self.env.read_text()
         optional = (
             "DIRECT_URL_",
-            "DATABASE_URL_",
             "DB_DDL_VERIFIED_",
             "FIREBASE_",
             "GOOGLE_APPLICATION_CREDENTIALS=",
@@ -158,8 +175,8 @@ class EnvRefreshTests(unittest.TestCase):
         )
         for extra in (
             "",
-            "DIRECT_URL_AUTH=\nDATABASE_URL_ORDER=\nFIREBASE_SA_BASE64=\n",
-            "DIRECT_URL_AUTH=   \nDATABASE_URL_ORDER=   \nNOTIFICATION_EVENT_POLICIES=   \n",
+            "DIRECT_URL_AUTH=\nFIREBASE_SA_BASE64=\n",
+            "DIRECT_URL_AUTH=   \nNOTIFICATION_EVENT_POLICIES=   \n",
         ):
             with self.subTest(extra=bool(extra)):
                 self.env.write_text(stripped + extra)
@@ -193,6 +210,7 @@ class EnvRefreshTests(unittest.TestCase):
 
     def test_prepare_uses_cached_image_without_pulling_or_mutating_live_services(self):
         obj = host.Host.__new__(host.Host)
+        obj._prepare_isolated_env_files = Mock()
         obj.role, obj.release_id, obj.names = "vps2", RELEASE, ["order-service"]
         obj.metadata = {"private_ip": "10.77.0.2"}
         obj.manifest = {**self.old, "env_refresh": True, "run_migrations": False}
@@ -212,6 +230,7 @@ class EnvRefreshTests(unittest.TestCase):
 
     def test_dependency_failure_aborts_prepare_before_any_live_restart(self):
         obj = host.Host.__new__(host.Host)
+        obj._prepare_isolated_env_files = Mock()
         obj.role, obj.release_id, obj.names = "vps2", RELEASE, ["order-service"]
         obj.metadata = {"private_ip": "10.77.0.2"}
         obj.manifest = {**self.old, "env_refresh": True, "run_migrations": False}
@@ -231,6 +250,7 @@ class EnvRefreshTests(unittest.TestCase):
 
     def test_apply_forces_recreation_and_never_pulls_or_runs_migrations(self):
         obj = host.Host.__new__(host.Host)
+        obj._prepare_isolated_env_files = Mock()
         obj.role, obj.release_id, obj.names = "vps1", RELEASE, ["auth-service", "nginx"]
         obj.manifest = {"env_refresh": True, "run_migrations": False}
         obj.owner = Mock(return_value={"previous": None})
@@ -244,6 +264,7 @@ class EnvRefreshTests(unittest.TestCase):
 
     def test_restore_uses_previous_env_and_local_image_cache(self):
         obj = host.Host.__new__(host.Host)
+        obj._prepare_isolated_env_files = Mock()
         obj.role = "vps1"
         obj.names, obj.manifest = ["auth-service"], {
             "env_refresh": True,

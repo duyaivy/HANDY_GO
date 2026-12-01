@@ -335,6 +335,13 @@ describe('RequestEligibilityVerifierService', () => {
   });
 
   describe('Startup Fail-Fast Validation', () => {
+    beforeEach(() => {
+      vi.stubEnv(
+        'DATABASE_URL_BIDDING',
+        'postgresql://bidding:secret@localhost:5432/handygo_bidding?schema=bidding_service',
+      );
+    });
+
     it('fails startup validation without ORDER_SERVICE_URL', async () => {
       vi.stubEnv('ORDER_SERVICE_URL', ' ');
       vi.stubEnv('USER_TRUST_SERVICE_URL', 'http://user-trust-service:3002');

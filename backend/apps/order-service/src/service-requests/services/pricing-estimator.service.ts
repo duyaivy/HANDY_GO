@@ -1,16 +1,10 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { PrismaService } from '../../prisma/prisma.service.js';
+import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { ConfigService } from '@app/config';
 import type {
   EstimatePriceDto,
   EstimatePriceResponseDto,
 } from '../dto/estimate-price.dto.js';
-
-interface CatalogServiceRow {
-  id: string;
-  name: string;
-  base_price_min: number | string | null;
-  base_price_max: number | string | null;
-}
+import { CatalogPricingClient } from './catalog-pricing.client.js';
 
 interface AiPricingApiResponse {
   status: string;
@@ -59,13 +53,19 @@ export class PricingEstimatorService {
   private readonly timeoutMs: number;
   private readonly internalServiceSecret: string;
 
-  constructor(private readonly prisma: PrismaService) {
+  constructor(
+    private readonly catalogPricing: CatalogPricingClient,
+    @Optional() private readonly config?: ConfigService,
+  ) {
     this.aiServiceUrl =
-      process.env.AI_SERVICE_URL?.replace(/\/+$/, '') ||
+      (this.config?.get('AI_SERVICE_URL') || process.env.AI_SERVICE_URL)?.replace(/\/+$/, '') ||
       'http://localhost:8000';
 
     const rawTimeout =
-      process.env.AI_PRICING_TIMEOUT_MS || process.env.AI_SERVICE_TIMEOUT_MS;
+      this.config?.get('AI_PRICING_TIMEOUT_MS') ||
+      this.config?.get('AI_SERVICE_TIMEOUT_MS') ||
+      process.env.AI_PRICING_TIMEOUT_MS ||
+      process.env.AI_SERVICE_TIMEOUT_MS;
     const parsedTimeout = rawTimeout ? parseInt(rawTimeout, 10) : MAX_AI_PRICING_TIMEOUT_MS;
     this.timeoutMs =
       !isNaN(parsedTimeout) && parsedTimeout > 0
@@ -73,30 +73,26 @@ export class PricingEstimatorService {
         : MAX_AI_PRICING_TIMEOUT_MS;
 
     this.internalServiceSecret =
+      this.config?.internalServiceSecret ||
       process.env.INTERNAL_SERVICE_SECRET ||
-      'handy-go-internal-service-secret-key-12345';
+      '';
   }
 
   async estimatePrice(dto: EstimatePriceDto): Promise<EstimatePriceResponseDto> {
-    // 1. Fetch catalog service to get baseline prices and canonical service name
-    const rows = await this.prisma.$queryRaw<CatalogServiceRow[]>`
-      SELECT id, name, base_price_min, base_price_max
-      FROM "catalog_service"."services"
-      WHERE id = ${dto.serviceId}::uuid
-      LIMIT 1
-    `;
+    // 1. Fetch catalog service via Catalog internal REST API (Database-per-Service)
+    const service = await this.catalogPricing.getServicePricing(dto.serviceId);
 
-    if (!rows || rows.length === 0) {
+    if (!service) {
       throw new NotFoundException(
         `Service with ID '${dto.serviceId}' not found`,
       );
     }
 
-    const service = rows[0];
+    const serviceName = service.name || dto.serviceId;
     const catalogMin =
-      service.base_price_min != null ? Number(service.base_price_min) : undefined;
+      service.basePriceMin != null ? Number(service.basePriceMin) : undefined;
     const catalogMax =
-      service.base_price_max != null ? Number(service.base_price_max) : undefined;
+      service.basePriceMax != null ? Number(service.basePriceMax) : undefined;
     const validatedCatalogRange = resolveValidPriceRange(catalogMin, catalogMax);
 
     // 2. Call AI Service inference endpoint with bounded timeout
@@ -114,10 +110,12 @@ export class PricingEstimatorService {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'x-internal-secret': this.internalServiceSecret,
+            ...(this.internalServiceSecret
+              ? { 'x-internal-secret': this.internalServiceSecret }
+              : {}),
           },
           body: JSON.stringify({
-            service_name: service.name,
+            service_name: serviceName,
             description: dto.description || '',
             base_price_min: catalogMin,
             base_price_max: catalogMax,
@@ -151,7 +149,7 @@ export class PricingEstimatorService {
       };
     } catch (error: any) {
       this.logger.warn(
-        `Failed to estimate price via AI service for service '${service.name}' (${dto.serviceId}): ${error?.message || error}. Falling back to catalog base prices.`,
+        `Failed to estimate price via AI service for service '${serviceName}' (${dto.serviceId}): ${error?.message || error}. Falling back to catalog base prices.`,
       );
 
       return {

@@ -15,6 +15,8 @@ assert(['/incident_test', '/wallet_migration_test'].includes(url.pathname), 'Dis
 const admin = new Client({ connectionString: url.href });
 const created = [];
 const drift = [];
+const roles = [];
+const runtimeTargets = [];
 const services = readdirSync('apps').filter(name => {
   try { return readdirSync(`apps/${name}/prisma`).includes('schema.prisma'); } catch { return false; }
 }).map(name => name.replace(/-service$/, ''));
@@ -30,29 +32,61 @@ try {
   await admin.connect();
   for (const service of services) {
     const database = `handygo_incident_${service.replaceAll('-', '_')}`;
-    await admin.query(`CREATE DATABASE "${database}"`); // Existing DB => fail; never overwrite.
+    const owner = `${database}_ddl`;
+    const runtime = `${database}_app`;
+    for (const role of [owner, runtime]) {
+      await admin.query(`CREATE ROLE "${role}" LOGIN PASSWORD 'local_only'`);
+      roles.push(role);
+    }
+    await admin.query(`CREATE DATABASE "${database}" OWNER "${owner}"`);
     created.push(database);
+    await admin.query(`REVOKE CONNECT, TEMPORARY ON DATABASE "${database}" FROM PUBLIC`);
+    await admin.query(`GRANT CONNECT ON DATABASE "${database}" TO "${runtime}"`);
     const target = new URL(url); target.pathname = '/' + database;
     // Message owns schema "message"; the other services use the *_service convention.
     const schema = service === 'message' ? 'message' : service.replaceAll('-', '_') + '_service';
     target.searchParams.set('schema', schema);
     const suffix = service.toUpperCase().replaceAll('-', '_');
-    const env = { ...process.env, NODE_ENV: 'production', HANDYGO_MIGRATION: '1',
-      DATABASE_URL: target.href, [`DATABASE_URL_${suffix}`]: target.href, [`DIRECT_URL_${suffix}`]: target.href };
+    const ddl = new URL(target);
+    ddl.username = owner;
+    ddl.password = 'local_only';
+    const env = { PATH: process.env.PATH, NODE_ENV: 'production', HANDYGO_MIGRATION: '1',
+      [`DIRECT_URL_${suffix}`]: ddl.href };
     const config = service === 'catalog' ? 'apps/catalog-service/prisma.config.ts' : `apps/${service}-service/prisma/prisma.config.ts`;
     cli(['migrate', 'deploy', '--config', config], env);
     cli(['migrate', 'deploy', '--config', config], env);
     try { cli(['migrate', 'diff', '--config', config, '--from-config-datasource', '--to-schema', `apps/${service}-service/prisma/schema.prisma`, '--exit-code'], env); }
     catch (error) { drift.push(`${service}: ${error.message}`); }
-    const generated = await import(service === 'catalog' ? '@prisma/client' : `@prisma/${service}-client`);
+    const provision = new Client({ connectionString: ddl.href });
+    await provision.connect();
+    try {
+      await provision.query(`GRANT USAGE ON SCHEMA "${schema}" TO "${runtime}"`);
+      await provision.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "${schema}" TO "${runtime}"`);
+      await provision.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA "${schema}" TO "${runtime}"`);
+      await provision.query(`REVOKE ALL ON "${schema}"._prisma_migrations FROM "${runtime}"`);
+    } finally { await provision.end(); }
+    target.username = runtime;
+    target.password = 'local_only';
+    runtimeTargets.push(target);
+    const generated = await import(`@prisma/${service}-client`);
     const db = new generated.PrismaClient({ adapter: new PrismaPg({ connectionString: target.href, max: 1 }, { schema }) });
     try {
+      await assert.rejects(db.$executeRawUnsafe(`CREATE TABLE "${schema}".isolation_probe (id int)`));
       for (const model of generated.Prisma.dmmf.datamodel.models) {
         await db[model.name[0].toLowerCase() + model.name.slice(1)].findFirst();
       }
     } finally { await db.$disconnect(); }
     console.log(`${service}: migrations deploy twice; all Prisma models readable`);
   }
+
+  for (const [index, owner] of runtimeTargets.entries()) {
+    const foreign = new URL(owner);
+    foreign.pathname = runtimeTargets[(index + 1) % runtimeTargets.length].pathname;
+    const client = new Client({ connectionString: foreign.href });
+    try { await assert.rejects(client.connect(), { code: '42501' }); }
+    finally { await client.end(); }
+  }
+  console.log('All runtime roles can read their own models and are denied DDL and foreign database access');
 
   const target = new URL(url); target.pathname = '/handygo_incident_order';
   process.env.DB_POOL_MAX_ORDER = '1';
@@ -80,6 +114,8 @@ try {
 
   // Real server-side connection exhaustion, distinct from adapter acquisition timeout.
   await admin.query("CREATE ROLE handygo_incident_limited LOGIN PASSWORD 'local_only' CONNECTION LIMIT 1");
+  roles.push('handygo_incident_limited');
+  await admin.query('GRANT CONNECT ON DATABASE handygo_incident_order TO handygo_incident_limited');
   const limited = new URL(target); limited.username = 'handygo_incident_limited'; limited.password = 'local_only';
   const first = new Client({ connectionString: limited.href });
   const second = new Client({ connectionString: limited.href });
@@ -89,11 +125,11 @@ try {
   } finally { await first.end(); await second.end(); }
   const recovered = new Client({ connectionString: limited.href });
   try { await recovered.connect(); await recovered.query('SELECT 1'); } finally { await recovered.end(); }
-  await admin.query('DROP ROLE handygo_incident_limited');
   assert.deepEqual(drift, JSON.parse(readFileSync(new URL('./migration-drift.expected.json', import.meta.url), 'utf8')), 'Unreviewed migration schema drift');
   console.log('Schema diff matches documented existing defaults/index/FK differences; no new drift');
   console.log('PostgreSQL server connection exhaustion (53300) and recovery passed; provider XX000 is covered by fault-injection tests');
 } finally {
   for (const database of created.reverse()) await admin.query(`DROP DATABASE "${database}" WITH (FORCE)`);
+  for (const role of roles.reverse()) await admin.query(`DROP ROLE "${role}"`);
   await admin.end();
 }

@@ -26,7 +26,8 @@ describe.skipIf(!databaseUrl)(
     let app: INestApplication;
     let db: NotificationPrismaService;
     let admin: Pool;
-    const schema = `notification_test_${randomUUID().replaceAll('-', '')}`;
+    const testDatabase = `notification_test_${randomUUID().replaceAll('-', '')}`;
+    const schema = 'notification_service';
     const owner = randomUUID();
     const other = randomUUID();
     const secret = 'notification-integration-secret';
@@ -46,23 +47,31 @@ describe.skipIf(!databaseUrl)(
           'Tests require a dedicated database named notification_test*',
         );
       admin = new Pool({ connectionString: url.toString() });
-      await admin.query(`CREATE SCHEMA "${schema}"`);
-      const migration = readFileSync(
-        new URL(
-          '../prisma/migrations/20261020000000_notification_phase1/migration.sql',
-          import.meta.url,
-        ),
-        'utf8',
-      );
-      const client = await admin.connect();
+      await admin.query(`CREATE DATABASE "${testDatabase}"`);
+      const testUrl = new URL(url.toString());
+      testUrl.pathname = `/${testDatabase}`;
+      const testPool = new Pool({ connectionString: testUrl.toString() });
       try {
-        await client.query(`SET search_path TO "${schema}"`);
-        await client.query(migration.replaceAll('"public".', `"${schema}".`));
+        await testPool.query(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
+        const migration = readFileSync(
+          new URL(
+            '../prisma/migrations/20261020000000_notification_phase1/migration.sql',
+            import.meta.url,
+          ),
+          'utf8',
+        );
+        const client = await testPool.connect();
+        try {
+          await client.query(`SET search_path TO "${schema}"`);
+          await client.query(migration.replaceAll('"public".', `"${schema}".`));
+        } finally {
+          client.release();
+        }
       } finally {
-        client.release();
+        await testPool.end();
       }
-      url.searchParams.set('schema', schema);
-      vi.stubEnv('DATABASE_URL_NOTIFICATION', url.toString());
+      testUrl.searchParams.set('schema', schema);
+      vi.stubEnv('DATABASE_URL_NOTIFICATION', testUrl.toString());
       vi.stubEnv('NOTIFICATION_EVENTS_ENABLED', 'false');
       vi.stubEnv('INTERNAL_SERVICE_SECRET', secret);
       vi.stubEnv('LOG_LEVEL', 'silent');
@@ -152,7 +161,7 @@ describe.skipIf(!databaseUrl)(
     afterAll(async () => {
       await app?.close();
       if (admin) {
-        await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+        await admin.query(`DROP DATABASE IF EXISTS "${testDatabase}" WITH (FORCE)`);
         await admin.end();
       }
       vi.unstubAllEnvs();

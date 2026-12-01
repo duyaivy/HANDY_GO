@@ -1,16 +1,20 @@
+import { NotFoundException } from '@nestjs/common';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { PricingEstimatorService } from './pricing-estimator.service.js';
+import type { CatalogPricingClient } from './catalog-pricing.client.js';
 
 describe('PricingEstimatorService', () => {
   let service: PricingEstimatorService;
-  let mockPrisma: any;
+  let mockCatalogPricing: { getServicePricing: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
-    mockPrisma = {
-      $queryRaw: vi.fn(),
+    mockCatalogPricing = {
+      getServicePricing: vi.fn(),
     };
 
-    service = new PricingEstimatorService(mockPrisma);
+    service = new PricingEstimatorService(
+      mockCatalogPricing as unknown as CatalogPricingClient,
+    );
   });
 
   afterEach(() => {
@@ -23,10 +27,16 @@ describe('PricingEstimatorService', () => {
     vi.useFakeTimers();
     vi.stubEnv('AI_PRICING_TIMEOUT_MS', timeout);
     vi.stubEnv('AI_SERVICE_TIMEOUT_MS', timeout);
-    service = new PricingEstimatorService(mockPrisma);
-    mockPrisma.$queryRaw.mockResolvedValueOnce([
-      { id: 'service-1', name: 'Repair', base_price_min: 150000, base_price_max: 450000 },
-    ]);
+    service = new PricingEstimatorService(
+      mockCatalogPricing as unknown as CatalogPricingClient,
+    );
+    mockCatalogPricing.getServicePricing.mockResolvedValueOnce({
+      id: 'service-1',
+      name: 'Repair',
+      isActive: true,
+      basePriceMin: 150000,
+      basePriceMax: 450000,
+    });
     vi.stubGlobal('fetch', vi.fn((_url, options) => new Promise((_resolve, reject) => {
       options.signal.addEventListener('abort', () => reject(options.signal.reason));
     })));
@@ -41,15 +51,38 @@ describe('PricingEstimatorService', () => {
     }
   });
 
-  it('successfully returns estimated price range from AI Service', async () => {
-    mockPrisma.$queryRaw.mockResolvedValueOnce([
-      {
-        id: '123e4567-e89b-42d3-a456-426614174000',
-        name: 'Sửa máy lạnh',
-        base_price_min: 150000,
-        base_price_max: 450000,
-      },
-    ]);
+  it('throws NotFoundException when Catalog internal API returns null (404)', async () => {
+    mockCatalogPricing.getServicePricing.mockResolvedValueOnce(null);
+
+    await expect(
+      service.estimatePrice({
+        serviceId: '123e4567-e89b-42d3-a456-426614174000',
+        description: 'Unknown',
+      }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('propagates Catalog availability errors instead of querying a local table', async () => {
+    mockCatalogPricing.getServicePricing.mockRejectedValueOnce(
+      new Error('Catalog unavailable'),
+    );
+
+    await expect(
+      service.estimatePrice({
+        serviceId: '123e4567-e89b-42d3-a456-426614174000',
+        description: 'Máy lạnh',
+      }),
+    ).rejects.toThrow('Catalog unavailable');
+  });
+
+  it('successfully returns estimated price range from AI Service using Catalog API service name', async () => {
+    mockCatalogPricing.getServicePricing.mockResolvedValueOnce({
+      id: '123e4567-e89b-42d3-a456-426614174000',
+      name: 'Sửa máy lạnh',
+      isActive: true,
+      basePriceMin: 150000,
+      basePriceMax: 450000,
+    });
 
     const mockAiResponse = {
       status: 'success',
@@ -70,6 +103,9 @@ describe('PricingEstimatorService', () => {
       description: 'Máy lạnh bị chảy nước nhỏ giọt ngập sàn',
     });
 
+    expect(mockCatalogPricing.getServicePricing).toHaveBeenCalledWith(
+      '123e4567-e89b-42d3-a456-426614174000',
+    );
     expect(result).toEqual({
       aiRefPriceMin: 200000,
       aiRefPriceMax: 350000,
@@ -79,14 +115,13 @@ describe('PricingEstimatorService', () => {
   });
 
   it('falls back to catalog base prices when AI Service throws network error', async () => {
-    mockPrisma.$queryRaw.mockResolvedValueOnce([
-      {
-        id: '123e4567-e89b-42d3-a456-426614174000',
-        name: 'Sửa máy lạnh',
-        base_price_min: 150000,
-        base_price_max: 450000,
-      },
-    ]);
+    mockCatalogPricing.getServicePricing.mockResolvedValueOnce({
+      id: '123e4567-e89b-42d3-a456-426614174000',
+      name: 'Sửa máy lạnh',
+      isActive: true,
+      basePriceMin: 150000,
+      basePriceMax: 450000,
+    });
 
     global.fetch = vi.fn().mockRejectedValueOnce(new Error('Connection refused'));
 
@@ -104,14 +139,13 @@ describe('PricingEstimatorService', () => {
   });
 
   it('falls back to catalog base prices when AI Service responds with 500 error', async () => {
-    mockPrisma.$queryRaw.mockResolvedValueOnce([
-      {
-        id: '123e4567-e89b-42d3-a456-426614174000',
-        name: 'Sửa máy lạnh',
-        base_price_min: 180000,
-        base_price_max: 500000,
-      },
-    ]);
+    mockCatalogPricing.getServicePricing.mockResolvedValueOnce({
+      id: '123e4567-e89b-42d3-a456-426614174000',
+      name: 'Sửa máy lạnh',
+      isActive: true,
+      basePriceMin: 180000,
+      basePriceMax: 500000,
+    });
 
     global.fetch = vi.fn().mockResolvedValueOnce({
       ok: false,
@@ -130,14 +164,13 @@ describe('PricingEstimatorService', () => {
   });
 
   it('falls back to catalog base prices when AI payload has min >= max', async () => {
-    mockPrisma.$queryRaw.mockResolvedValueOnce([
-      {
-        id: '123e4567-e89b-42d3-a456-426614174000',
-        name: 'Sửa máy lạnh',
-        base_price_min: 160000,
-        base_price_max: 420000,
-      },
-    ]);
+    mockCatalogPricing.getServicePricing.mockResolvedValueOnce({
+      id: '123e4567-e89b-42d3-a456-426614174000',
+      name: 'Sửa máy lạnh',
+      isActive: true,
+      basePriceMin: 160000,
+      basePriceMax: 420000,
+    });
 
     global.fetch = vi.fn().mockResolvedValueOnce({
       ok: true,
@@ -159,14 +192,13 @@ describe('PricingEstimatorService', () => {
   });
 
   it('falls back to catalog base prices when AI payload has invalid or non-numeric types', async () => {
-    mockPrisma.$queryRaw.mockResolvedValueOnce([
-      {
-        id: '123e4567-e89b-42d3-a456-426614174000',
-        name: 'Sửa máy lạnh',
-        base_price_min: 160000,
-        base_price_max: 420000,
-      },
-    ]);
+    mockCatalogPricing.getServicePricing.mockResolvedValueOnce({
+      id: '123e4567-e89b-42d3-a456-426614174000',
+      name: 'Sửa máy lạnh',
+      isActive: true,
+      basePriceMin: 160000,
+      basePriceMax: 420000,
+    });
 
     global.fetch = vi.fn().mockResolvedValueOnce({
       ok: true,
@@ -188,14 +220,13 @@ describe('PricingEstimatorService', () => {
   });
 
   it('falls back to system baseline if catalog prices are also corrupted', async () => {
-    mockPrisma.$queryRaw.mockResolvedValueOnce([
-      {
-        id: '123e4567-e89b-42d3-a456-426614174000',
-        name: 'Sửa máy lạnh',
-        base_price_min: 800000,
-        base_price_max: 400000, // Corrupted catalog min > max
-      },
-    ]);
+    mockCatalogPricing.getServicePricing.mockResolvedValueOnce({
+      id: '123e4567-e89b-42d3-a456-426614174000',
+      name: 'Sửa máy lạnh',
+      isActive: true,
+      basePriceMin: 800000,
+      basePriceMax: 400000, // Corrupted catalog min > max
+    });
 
     global.fetch = vi.fn().mockResolvedValueOnce({
       ok: true,

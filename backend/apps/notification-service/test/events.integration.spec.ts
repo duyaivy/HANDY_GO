@@ -41,7 +41,8 @@ describe.skipIf(!databaseUrl || !rabbitUrl)(
     let broker: ChannelModel;
     let publisher: ConfirmChannel;
     const suffix = randomUUID().replaceAll('-', '');
-    const schema = `notification_test_${suffix}`;
+    const testDatabase = `notification_test_${suffix}`;
+    const schema = 'notification_service';
     const exchange = `notification_test.${suffix}`;
     const queue = `notification_test.${suffix}`;
     const secret = 'notification-events-test-secret';
@@ -119,25 +120,33 @@ describe.skipIf(!databaseUrl || !rabbitUrl)(
           'Phase 2 tests require localhost, NODE_ENV=test and dedicated notification_test database/vhost',
         );
       admin = new Pool({ connectionString: dbUrl.toString() });
-      await admin.query(`CREATE SCHEMA "${schema}"`);
-      const migrationRoot = new URL('../prisma/migrations/', import.meta.url);
-      const client = await admin.connect();
+      await admin.query(`CREATE DATABASE "${testDatabase}"`);
+      const testDbUrl = new URL(dbUrl.toString());
+      testDbUrl.pathname = `/${testDatabase}`;
+      const testPool = new Pool({ connectionString: testDbUrl.toString() });
       try {
-        await client.query(`SET search_path TO "${schema}"`);
-        for (const entry of readdirSync(migrationRoot, { withFileTypes: true })
-          .filter((entry) => entry.isDirectory())
-          .sort((a, b) => a.name.localeCompare(b.name))) {
-          const migration = readFileSync(
-            new URL(`${entry.name}/migration.sql`, migrationRoot),
-            'utf8',
-          );
-          await client.query(migration.replaceAll('"public".', `"${schema}".`));
+        await testPool.query(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
+        const migrationRoot = new URL('../prisma/migrations/', import.meta.url);
+        const client = await testPool.connect();
+        try {
+          await client.query(`SET search_path TO "${schema}"`);
+          for (const entry of readdirSync(migrationRoot, { withFileTypes: true })
+            .filter((entry) => entry.isDirectory())
+            .sort((a, b) => a.name.localeCompare(b.name))) {
+            const migration = readFileSync(
+              new URL(`${entry.name}/migration.sql`, migrationRoot),
+              'utf8',
+            );
+            await client.query(migration.replaceAll('"public".', `"${schema}".`));
+          }
+        } finally {
+          client.release();
         }
       } finally {
-        client.release();
+        await testPool.end();
       }
-      dbUrl.searchParams.set('schema', schema);
-      vi.stubEnv('DATABASE_URL_NOTIFICATION', dbUrl.toString());
+      testDbUrl.searchParams.set('schema', schema);
+      vi.stubEnv('DATABASE_URL_NOTIFICATION', testDbUrl.toString());
       vi.stubEnv('INTERNAL_SERVICE_SECRET', secret);
       vi.stubEnv('RABBITMQ_URL', rabbitUrl!);
       vi.stubEnv('RABBITMQ_EXCHANGE', exchange);
@@ -186,7 +195,7 @@ describe.skipIf(!databaseUrl || !rabbitUrl)(
       }
       await broker?.close();
       if (admin) {
-        await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+        await admin.query(`DROP DATABASE IF EXISTS "${testDatabase}" WITH (FORCE)`);
         await admin.end();
       }
       vi.unstubAllEnvs();

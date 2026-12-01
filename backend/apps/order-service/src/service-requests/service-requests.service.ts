@@ -37,9 +37,9 @@ export class ServiceRequestsService {
   /**
    * Authoritative server-side reference price resolution (HG96-REM-01, HG96-REM-04).
    * Never trust client-supplied reference prices as authoritative.
-   * 1. PricingEstimatorService (AI semantic similarity)
-   * 2. Direct catalog fallback using schema-qualified catalog_service.services table
-   * 3. Documented system fallback (150,000 - 350,000 VND)
+   * 1. PricingEstimatorService (AI semantic similarity via Catalog internal API)
+   * 2. CatalogPricingClient internal REST fallback
+   * 3. Documented system fallback (150,000 - 350,000 VND) for draft estimation only
    */
   private async resolveReferencePrices(
     serviceId?: string | null,
@@ -74,30 +74,21 @@ export class ServiceRequestsService {
         }
       }
 
-      // 2. Direct catalog fallback using schema-qualified catalog_service.services table (HG96-REM-02)
+      // 2. Catalog internal API fallback when PricingEstimatorService is unavailable
       if (
-        resolvedMin === undefined ||
-        resolvedMax === undefined ||
-        !Number.isFinite(resolvedMin) ||
-        !Number.isFinite(resolvedMax) ||
-        resolvedMin <= 0 ||
-        resolvedMin >= resolvedMax
+        (resolvedMin === undefined ||
+          resolvedMax === undefined ||
+          !Number.isFinite(resolvedMin) ||
+          !Number.isFinite(resolvedMax) ||
+          resolvedMin <= 0 ||
+          resolvedMin >= resolvedMax) &&
+        this.catalogPricing
       ) {
         try {
-          const rows = await this.prisma.$queryRaw<
-            Array<{
-              base_price_min: number | null;
-              base_price_max: number | null;
-            }>
-          >`
-            SELECT base_price_min, base_price_max
-            FROM "catalog_service"."services"
-            WHERE id = ${serviceId}::uuid
-            LIMIT 1
-          `;
-          if (rows.length > 0) {
-            const bMin = rows[0].base_price_min != null ? Number(rows[0].base_price_min) : undefined;
-            const bMax = rows[0].base_price_max != null ? Number(rows[0].base_price_max) : undefined;
+          const pricing = await this.catalogPricing.getServicePricing(serviceId);
+          if (pricing) {
+            const bMin = pricing.basePriceMin != null ? Number(pricing.basePriceMin) : undefined;
+            const bMax = pricing.basePriceMax != null ? Number(pricing.basePriceMax) : undefined;
             if (bMin !== undefined && bMax !== undefined && bMin > 0 && bMin < bMax) {
               resolvedMin = Math.round(bMin);
               resolvedMax = Math.round(bMax);

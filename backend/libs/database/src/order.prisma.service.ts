@@ -1,4 +1,9 @@
-import { databasePoolConfig, databasePoolError, runtimeDatabaseUrl } from './pool.config.js';
+import {
+  databasePoolConfig,
+  databasePoolError,
+  resolveServiceDatabaseConfig,
+  sanitizeDatabaseErrorMessage,
+} from './pool.config.js';
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { PrismaClient } from '@prisma/order-client';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -11,25 +16,11 @@ export class OrderPrismaService
   public readonly schema: string;
 
   constructor() {
-    const rawUrl = runtimeDatabaseUrl('order', 'postgresql://postgres:postgres@localhost:5432/handygo?schema=order_service');
-
-    let connectionString = rawUrl;
-    let schema = 'order_service';
-
-    try {
-      const url = new URL(rawUrl);
-      const urlSchema = url.searchParams.get('schema');
-      if (urlSchema) {
-        schema = urlSchema;
-      } else {
-        url.searchParams.set('schema', schema);
-        connectionString = url.toString();
-      }
-    } catch {
-      // ignore custom parsing error
-    }
-
-    const adapter = new PrismaPg(databasePoolConfig(connectionString, 'order'), { schema, onPoolError: databasePoolError('order') });
+    const { connectionString, schema } = resolveServiceDatabaseConfig('order', 'order_service');
+    const adapter = new PrismaPg(databasePoolConfig(connectionString, 'order'), {
+      schema,
+      onPoolError: databasePoolError('order'),
+    });
     super({ adapter });
 
     this.schema = schema;
@@ -41,7 +32,7 @@ export class OrderPrismaService
         await this.$connect();
       } catch (error) {
         throw new Error(
-          `OrderPrismaService failed to connect to database: ${(error as Error).message}`,
+          `OrderPrismaService failed to connect to database: ${sanitizeDatabaseErrorMessage(error)}`,
         );
       }
     }

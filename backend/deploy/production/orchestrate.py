@@ -258,7 +258,7 @@ sys.stdin.read()
                 raise ValueError('Only digest image references are accepted')
         values = module.validate_env(Path(self.args.env_file))
         module.validate_service_endpoints(values, registry)
-        from database_plan import validate_database_plan, validate_migration_owners, onboarding_migration_proof
+        from database_plan import database_targets, validate_database_plan, validate_migration_owners, onboarding_migration_proof
         validate_migration_owners(HERE.parents[1], registry, module.MIGRATIONS)
         migration_scope = (sorted({service for services in module.ONBOARDING_MIGRATIONS.values()
                                    for service in services})
@@ -278,6 +278,7 @@ sys.stdin.read()
             'nginx_image': self.args.nginx_image, 'platform': 'linux/amd64',
             'config_sha256': digest(shared_env), 'migration_hash': digest(migration_bytes),
             'database_budget': database_budget,
+            'database_targets': database_targets(values, registry),
             'run_migrations': self.args.run_migrations,
             'rollback_compatible': True,
             'onboard_vps4': bool(getattr(self.args, 'onboard_vps4', False)),
@@ -342,6 +343,9 @@ sys.stdin.read()
                         raise RuntimeError('Onboarding migration baseline differs; compatibility review required')
                 if self.args.rollback_release and not previous:
                     raise RuntimeError('Cannot rollback an uninitialized host')
+                if (self.args.rollback_release
+                        and (snapshot.get('previous_manifest') or {}).get('database_targets') != manifest.get('database_targets')):
+                    raise RuntimeError('Rollback changes database destinations; reconcile data before switching databases')
                 if self.args.rollback_release and snapshot['migration_hash'] != manifest['migration_hash']:
                     raise RuntimeError('Migration histories differ; manual compatibility review required')
                 if not self.args.rollback_release and snapshot['migration_hash'] != manifest['migration_hash'] and not self.args.run_migrations:

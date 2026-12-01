@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/catalog-client';
 import { searchCatalogPage } from '../common/catalog-search.js';
 import { toPrismaSuggestionGroups } from '../common/dto/suggestion-group.dto.js';
 import { EVENT_PATTERNS, OutboxPublisherService } from '@app/common';

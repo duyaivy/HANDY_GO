@@ -105,7 +105,10 @@ jobs:
       - name: Generate Prisma clients
         # Config parsing only; client generation does not connect to a database.
         env:
-          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/prisma_generate
+          DATABASE_URL_ORDER: postgresql://ci:ci@127.0.0.1:5432/prisma_generate
+          DATABASE_URL_BIDDING: postgresql://ci:ci@127.0.0.1:5432/prisma_generate
+          DATABASE_URL_MATCHING: postgresql://ci:ci@127.0.0.1:5432/prisma_generate
+          DATABASE_URL_TRACKING: postgresql://ci:ci@127.0.0.1:5432/prisma_generate
           DATABASE_URL_MESSAGE: postgresql://ci:ci@127.0.0.1:5432/prisma_generate?schema=message
         run: pnpm run prisma:generate
 
@@ -137,18 +140,18 @@ jobs:
       - name: Prepare disposable pricing PostgreSQL database
         env:
           PRICING_ADMIN_URL: postgresql://wallet_test:local_test_only@127.0.0.1:55439/wallet_migration_test
-          DATABASE_URL_CATALOG: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_test?schema=catalog_service
-          DIRECT_URL_CATALOG: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_test?schema=catalog_service
-          DATABASE_URL_ORDER: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_test?schema=order_service
-          DIRECT_URL_ORDER: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_test?schema=order_service
-          DATABASE_URL_BIDDING: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_test?schema=bidding_service
-          DIRECT_URL_BIDDING: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_test?schema=bidding_service
+          DATABASE_URL_CATALOG: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_catalog_test?schema=catalog_service
+          DIRECT_URL_CATALOG: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_catalog_test?schema=catalog_service
+          DATABASE_URL_ORDER: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_order_test?schema=order_service
+          DIRECT_URL_ORDER: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_order_test?schema=order_service
+          DATABASE_URL_BIDDING: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_bidding_test?schema=bidding_service
+          DIRECT_URL_BIDDING: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_bidding_test?schema=bidding_service
         run: |
           node --input-type=module -e '
             import pg from "pg";
             const client = new pg.Client({ connectionString: process.env.PRICING_ADMIN_URL });
             await client.connect();
-            try { await client.query("CREATE DATABASE pricing_test"); } finally { await client.end(); }
+            try { for (const owner of ["catalog", "order", "bidding"]) await client.query("CREATE DATABASE pricing_" + owner + "_test"); } finally { await client.end(); }
           '
           pnpm run prisma:migrate:catalog
           pnpm run prisma:migrate:order
@@ -158,13 +161,15 @@ jobs:
         env:
           DATABASE_URL_USER_TRUST: postgresql://wallet_test:local_test_only@127.0.0.1:55439/wallet_migration_test?schema=user_trust_service
           PRICING_TEST_REQUIRED: '1'
-          PRICING_TEST_DATABASE_URL: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_test
+          PRICING_TEST_DATABASE_URL: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_order_test
         run: pnpm run test
 
       - name: Run required pricing PostgreSQL integration tests
         env:
+          PRICING_TEST_CATALOG_URL: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_catalog_test
+          PRICING_TEST_BIDDING_URL: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_bidding_test
           PRICING_TEST_REQUIRED: '1'
-          PRICING_TEST_DATABASE_URL: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_test
+          PRICING_TEST_DATABASE_URL: postgresql://wallet_test:local_test_only@127.0.0.1:55439/pricing_order_test
         run: |
           node --test scripts/tests/minimum-prices.test.mjs
           pnpm exec vitest run apps/order-service/test/minimum-price-postgres.spec.ts --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/pricing-vitest.json"
@@ -182,10 +187,10 @@ jobs:
           PAYMENT_TEST_DATABASE_URL: postgresql://handygo_test:handygo_test_pw@localhost:55433/handygo_hg51_payment_test
           DATABASE_URL_PAYMENT: postgresql://handygo_test:handygo_test_pw@localhost:55433/handygo_hg51_payment_test
           DIRECT_URL_PAYMENT: postgresql://handygo_test:handygo_test_pw@localhost:55433/handygo_hg51_payment_test
-          DATABASE_URL_WALLET: postgresql://handygo_test:handygo_test_pw@localhost:55433/handygo_hg51_payment_test
-          DIRECT_URL_WALLET: postgresql://handygo_test:handygo_test_pw@localhost:55433/handygo_hg51_payment_test
-          DATABASE_URL_ORDER: postgresql://handygo_test:handygo_test_pw@localhost:55433/handygo_hg51_payment_test
-          DIRECT_URL_ORDER: postgresql://handygo_test:handygo_test_pw@localhost:55433/handygo_hg51_payment_test
+          DATABASE_URL_WALLET: postgresql://wallet_test:handygo_test_pw@localhost:55434/handygo_hg51_wallet_test
+          DIRECT_URL_WALLET: postgresql://wallet_test:handygo_test_pw@localhost:55434/handygo_hg51_wallet_test
+          DATABASE_URL_ORDER: postgresql://order_test:handygo_test_pw@localhost:55435/handygo_hg51_order_test
+          DIRECT_URL_ORDER: postgresql://order_test:handygo_test_pw@localhost:55435/handygo_hg51_order_test
         run: |
           docker compose --env-file scripts/payment-test.env.template -f docker-compose.payment-test.yml up -d --wait
           pnpm run prisma:migrate:payment
@@ -231,11 +236,15 @@ jobs:
           cache: pnpm
           cache-dependency-path: backend/pnpm-lock.yaml
       - name: Install backend dependencies and create test keys
+        env:
+          DATABASE_URL_ORDER: postgresql://ci:ci@127.0.0.1:5432/prisma_generate
+          DATABASE_URL_TRACKING: postgresql://ci:ci@127.0.0.1:5432/prisma_generate
         run: |
           pnpm install --frozen-lockfile
           mkdir -p keys
           openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out keys/jwt-private.pem
           openssl pkey -in keys/jwt-private.pem -pubout -out keys/jwt-public.pem
+          pnpm run prisma:generate:catalog
           pnpm run prisma:generate:order
           pnpm run prisma:generate:tracking
           pnpm exec tsc --noEmit -p apps/tracking-service/test/tsconfig.hg64.json
@@ -245,8 +254,9 @@ jobs:
       - name: Run required Order to Tracking suite
         env:
           HG64_E2E_REQUIRED: '1'
-          HG64_ORDER_DATABASE_URL: postgresql://hg64:hg64_local_test@127.0.0.1:55440/hg64?schema=order_service
-          HG64_TRACKING_DATABASE_URL: postgresql://hg64:hg64_local_test@127.0.0.1:55440/hg64?schema=tracking_service
+          HG64_CATALOG_DATABASE_URL: postgresql://hg64_catalog:hg64_local_test@127.0.0.1:55442/hg64_catalog?schema=catalog_service
+          HG64_ORDER_DATABASE_URL: postgresql://hg64_order:hg64_local_test@127.0.0.1:55440/hg64_order?schema=order_service
+          HG64_TRACKING_DATABASE_URL: postgresql://hg64_tracking:hg64_local_test@127.0.0.1:55441/hg64_tracking?schema=tracking_service
           HG64_ORDER_URL: http://127.0.0.1:3304
           HG64_GATEWAY_URL: http://127.0.0.1:3300
           HG64_RABBITMQ_URL: amqp://hg64:hg64_local_test@127.0.0.1:5673
