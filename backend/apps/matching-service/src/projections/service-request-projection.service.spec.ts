@@ -89,14 +89,14 @@ describe('ServiceRequestProjectionService (FIX-01 Matching Tombstones & Event Or
     customerUserId: 'user-cust-1',
     serviceId: 'srv-cleaning-1',
     description: 'Sửa chữa máy giặt Daikin',
-    scheduledAt: '2026-12-01T10:00:00.000Z',
+    scheduledAt: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
     addressText: '123 Nguyễn Văn Linh, Đà Nẵng',
     latitude: 16.0748,
     longitude: 108.1499,
     matchingRevision: 1,
     status: 'open_for_bidding',
-    biddingClosesAt: '2026-12-01T09:00:00.000Z',
-    selectionExpiresAt: '2026-12-01T12:00:00.000Z',
+    biddingClosesAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    selectionExpiresAt: new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString(),
   };
 
   describe('1. Normal in-order event sequence', () => {
