@@ -1,3 +1,4 @@
+
 "use client";
 
 import { usePathname, useRouter } from "next/navigation";
@@ -26,6 +27,7 @@ import {
 } from "lucide-react";
 import AuthSession from "@/feature/auth/component/auth-session";
 import authApiRequest from "@/feature/auth/api/auth.api";
+
 import {
   AlertDialog,
   AlertDialogAction,
@@ -36,6 +38,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import ProfileAccountMenu from "@/feature/profile/components/ProfileAccountMenu";
 
 export interface ManageLayoutProps {
   children?: React.ReactNode;
@@ -49,7 +52,6 @@ export default function ManageLayout({ children }: ManageLayoutProps) {
   const [isServicesOpen, setIsServicesOpen] = useState(true);
   const [isDarkMode, setIsDarkMode] = useState(false);
   const [hasNotifications, setHasNotifications] = useState(true);
-  const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [isLogoutDialogOpen, setIsLogoutDialogOpen] = useState(false);
@@ -72,7 +74,6 @@ export default function ManageLayout({ children }: ManageLayoutProps) {
 
   const navigateTo = (path: string) => {
     setIsMobileMenuOpen(false);
-    setIsProfileOpen(false);
     router.push(path);
   };
 
@@ -91,23 +92,22 @@ export default function ManageLayout({ children }: ManageLayoutProps) {
     if (currentPath.includes("/payments")) return "payments";
     if (currentPath.includes("/analytics")) return "analytics";
     if (currentPath.includes("/setting")) return "setting";
+
     return "dashboard";
   };
 
   const activeItem = getActiveItem();
 
   const menuClass = (active: boolean) =>
-    `flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-sm font-medium transition-all ${
-      active
-        ? "bg-[#FF5E14] font-semibold text-white shadow-md shadow-orange-500/20"
-        : "text-slate-400 hover:bg-slate-800/60 hover:text-white"
+    `flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-sm font-medium transition-all ${active
+      ? "bg-[#FF5E14] font-semibold text-white shadow-md shadow-orange-500/20"
+      : "text-slate-400 hover:bg-slate-800/60 hover:text-white"
     }`;
 
   const subMenuClass = (active: boolean) =>
-    `flex w-full items-center gap-2 rounded-xl px-3.5 py-2 text-left text-sm transition-all ${
-      active
-        ? "bg-[#FF5E14] font-semibold text-white shadow-md shadow-orange-500/20"
-        : "text-slate-400 hover:bg-slate-800/40 hover:text-white"
+    `flex w-full items-center gap-2 rounded-xl px-3.5 py-2 text-left text-sm transition-all ${active
+      ? "bg-[#FF5E14] font-semibold text-white shadow-md shadow-orange-500/20"
+      : "text-slate-400 hover:bg-slate-800/40 hover:text-white"
     }`;
 
   const sidebar = (
@@ -317,20 +317,7 @@ export default function ManageLayout({ children }: ManageLayoutProps) {
 
   return (
     <AuthSession>
-      {(user) => {
-        const accountLabel = user.email || user.phone || user.id;
-        const avatarLabel = user.email
-          ? user.email.slice(0, 2).toUpperCase()
-          : (user.phone || user.id).slice(-2);
-        const roleLabel = (user.roles ?? [])
-          .map((role) =>
-            role
-              .replace(/^role[_-]?/i, "")
-              .replace(/[_-]/g, " ")
-              .toLowerCase()
-              .replace(/\b\w/g, (letter) => letter.toUpperCase()),
-          )
-          .join(", ");
+      {() => {
         return (
           <>
             <div className="flex min-h-screen w-full bg-[#F8FAFC] font-sans text-slate-800 selection:bg-[#FF5E14] selection:text-white">
@@ -417,64 +404,13 @@ export default function ManageLayout({ children }: ManageLayoutProps) {
 
                     <div className="mx-1 hidden h-6 w-px bg-orange-200/80 sm:block" />
 
-                    <div className="relative">
-                      <button
-                        type="button"
-                        onClick={() => setIsProfileOpen(!isProfileOpen)}
-                        className="flex items-center gap-2 rounded-full border border-orange-200/80 bg-white/80 p-1 pr-1.5 transition hover:bg-white sm:gap-2.5 sm:pr-2"
-                      >
-                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#EA580C] text-xs font-bold text-white sm:h-9 sm:w-9">
-                          {avatarLabel}
-                        </span>
-                        <span className="hidden text-sm font-semibold text-slate-800 md:inline">
-                          {accountLabel}
-                        </span>
-                        <ChevronDown
-                          size={15}
-                          className={`hidden text-slate-400 transition-transform sm:block ${
-                            isProfileOpen ? "rotate-180" : ""
-                          }`}
-                        />
-                      </button>
-
-                      {isProfileOpen && (
-                        <>
-                          <button
-                            type="button"
-                            aria-label="Đóng menu tài khoản"
-                            onClick={() => setIsProfileOpen(false)}
-                            className="fixed inset-0 z-40 cursor-default"
-                          />
-
-                          <div className="absolute right-0 top-full z-50 mt-2 w-52 rounded-2xl border border-slate-200 bg-white py-1.5 shadow-xl">
-                            <div className="border-b border-slate-100 px-4 py-2.5">
-                              {/* <p className="text-xs font-semibold text-slate-400">
-                                Tài khoản quản trị
-                              </p> */}
-                              <p className="text-sm font-bold text-slate-800">
-                                {accountLabel}
-                              </p>
-                              <p className="text-[11px] font-medium text-emerald-600">
-                                {roleLabel || "Tài khoản quản lý"}
-                              </p>
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setLogoutError("");
-                                setIsLogoutDialogOpen(true);
-                              }}
-                              disabled={isLoggingOut}
-                              className="flex w-full items-center gap-2.5 border-t border-slate-100 px-4 py-2.5 text-sm text-rose-600 hover:bg-rose-50"
-                            >
-                              <LogOut size={16} />
-                              {isLoggingOut ? "Đang đăng xuất..." : "Đăng xuất"}
-                            </button>
-                          </div>
-                        </>
-                      )}
-                    </div>
+                    <ProfileAccountMenu
+                      isLoggingOut={isLoggingOut}
+                      onLogout={() => {
+                        setLogoutError("");
+                        setIsLogoutDialogOpen(true);
+                      }}
+                    />
                   </div>
                 </header>
 
