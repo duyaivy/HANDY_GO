@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   ChevronDown,
@@ -18,16 +19,19 @@ import {
   useCancelOrderMutation,
   useOrderDetailQuery,
   useOrderListQuery,
-  useResolveOrderDisputeMutation,
 } from "../hooks/use-orders";
+import {
+  useDisputeListQuery,
+  useResolveDisputeMutation,
+} from "@/feature/dispute/hooks/use-disputes";
 
 import type {
-  DisputeAction,
   Order,
   OrderQuery,
   OrderResponse,
   OrderStatus,
   PaymentState,
+  ResolveDisputePayload,
 } from "../types";
 
 import { PAYMENT_LABELS, STATUS_LABELS } from "@/lib/order-utils";
@@ -53,6 +57,10 @@ function mapOrder(order: OrderResponse): Order {
     createdAt: order.createdAt,
     address: order.addressText,
     disputeReason: order.disputeReason ?? undefined,
+    disputeCategory: order.disputeCategory ?? undefined,
+    disputedAt: order.disputedAt ?? undefined,
+    completedAt: order.completedAt ?? undefined,
+    firstCompletedAt: order.firstCompletedAt ?? undefined,
     previousStatus: order.disputePreviousStatus ?? undefined,
     evidenceCount: order.evidences?.length ?? 0,
     resolutionNote: order.disputeResolutionNote ?? undefined,
@@ -60,6 +68,8 @@ function mapOrder(order: OrderResponse): Order {
 }
 
 export default function OrderManagement() {
+  const router = useRouter();
+
   // FILTER STATE
   const [selectedStatuses, setSelectedStatuses] = useState<OrderStatus[]>([]);
   const [statusDropdownOpen, setStatusDropdownOpen] = useState(false);
@@ -138,11 +148,10 @@ export default function OrderManagement() {
   // DANH SÁCH ĐƠN HÀNG
   const ordersQuery = useOrderListQuery(query, isValidFilters);
 
-  // TỔNG SỐ ĐƠN TRANH CHẤP TOÀN HỆ THỐNG
-  const disputedOrdersQuery = useOrderListQuery({
+  // TỔNG SỐ ĐƠN TRANH CHẤP TOÀN HỆ THỐNG (dùng chung từ module dispute)
+  const disputedOrdersQuery = useDisputeListQuery({
     page: 1,
     limit: 1,
-    status: "disputed",
   });
 
   const rawOrders = isValidFilters ? (ordersQuery.data?.items ?? []) : [];
@@ -180,7 +189,6 @@ export default function OrderManagement() {
   const currentPage = isValidFilters ? (ordersQuery.data?.page ?? page) : 1;
 
   // TỰ ĐỘNG ĐIỀU CHỈNH TRANG KHI TOTAL PAGES GIẢM
-  // Không dùng useEffect nên không gặp lỗi set-state-in-effect.
   if (
     isValidFilters &&
     ordersQuery.isSuccess &&
@@ -191,7 +199,7 @@ export default function OrderManagement() {
     setPage(totalPages);
   }
 
-  const disputedCount = disputedOrdersQuery.data?.total ?? 0;
+  const disputedCount = disputedOrdersQuery.data?.pagination.total ?? 0;
 
   // PHÂN TRANG GIỐNG KYC
   const safeCurrentPage = Math.min(Math.max(1, currentPage), totalPages);
@@ -252,7 +260,7 @@ export default function OrderManagement() {
 
   // MUTATIONS
   const cancelMutation = useCancelOrderMutation();
-  const resolveMutation = useResolveOrderDisputeMutation();
+  const resolveMutation = useResolveDisputeMutation();
 
   // HANDLERS
   const resetFilters = () => {
@@ -265,12 +273,7 @@ export default function OrderManagement() {
   };
 
   const handleViewDisputes = () => {
-    setSelectedStatuses(["disputed"]);
-    setStatusDropdownOpen(false);
-    setPayment("all");
-    setCustomerUserId("");
-    setWorkerUserId("");
-    setPage(1);
+    router.push("/manager/complainits");
   };
 
   const handleViewDetail = (id: string) => {
@@ -287,17 +290,12 @@ export default function OrderManagement() {
   };
 
   const handleResolveDispute = async (
-    id: string,
-    action: DisputeAction,
-    resolutionNote: string,
+    orderId: string,
+    payload: ResolveDisputePayload,
   ) => {
-    await resolveMutation.mutateAsync({
-      id,
-      action,
-      resolutionNote,
-    });
-
+    const response = await resolveMutation.mutateAsync({ orderId, payload });
     await disputedOrdersQuery.refetch();
+    return response.payload.data;
   };
 
   // STYLES
@@ -365,7 +363,6 @@ export default function OrderManagement() {
             </div>
           )}
 
-        {/* DANH SÁCH ĐƠN HÀNG */}
         {/* DANH SÁCH ĐƠN HÀNG */}
         <div className="relative overflow-visible rounded-2xl border border-slate-200 bg-white shadow-sm">
           <div className="space-y-4 p-4 sm:p-5">

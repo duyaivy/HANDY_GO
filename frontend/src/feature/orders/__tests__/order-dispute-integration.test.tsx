@@ -1,0 +1,129 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+
+import OrderDetailModal from "../components/order-detail-modal";
+import OrderManagement from "../components/order-management";
+import type { Order } from "../types";
+
+const mockPush = vi.fn();
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({
+    push: mockPush,
+  }),
+}));
+
+vi.mock("../hooks/use-orders", () => ({
+  useOrderListQuery: () => ({
+    data: {
+      items: [],
+      total: 0,
+      page: 1,
+      limit: 10,
+      totalPages: 1,
+    },
+    isPending: false,
+    isFetching: false,
+    isSuccess: true,
+    isError: false,
+    error: null,
+    refetch: vi.fn(),
+  }),
+  useOrderDetailQuery: () => ({
+    data: null,
+    isPending: false,
+    error: null,
+    refetch: vi.fn(),
+  }),
+  useCancelOrderMutation: () => ({
+    isPending: false,
+    mutateAsync: vi.fn(),
+  }),
+}));
+
+vi.mock("@/feature/dispute/hooks/use-disputes", () => ({
+  useDisputeListQuery: () => ({
+    data: {
+      items: [],
+      pagination: { page: 1, limit: 1, total: 3, totalPages: 3 },
+    },
+    isPending: false,
+    isFetching: false,
+    isError: false,
+    refetch: vi.fn(),
+  }),
+  useDisputeResolutionQuery: () => ({
+    data: undefined,
+    isFetching: false,
+    refetch: vi.fn(),
+  }),
+  useResolveDisputeMutation: () => ({
+    isPending: false,
+    mutateAsync: vi.fn(),
+  }),
+}));
+
+vi.mock("@/feature/users/hooks/use-users", () => ({
+  useOrderUsersQuery: () => [],
+  useUserDetailQuery: () => ({ data: undefined, isPending: false }),
+}));
+
+vi.mock("@/feature/users/customers/components/customer-detail", () => ({
+  default: () => null,
+}));
+
+vi.mock("@/feature/users/workers/components/worker-detail", () => ({
+  default: () => null,
+}));
+
+describe("Order dispute integration", () => {
+  it("navigates to /manager/complainits when clicking Xem tranh chấp", () => {
+    render(<OrderManagement />);
+
+    const viewDisputesBtn = screen.getByRole("button", {
+      name: /Xem tranh chấp/i,
+    });
+    fireEvent.click(viewDisputesBtn);
+
+    expect(mockPush).toHaveBeenCalledWith("/manager/complainits");
+  });
+
+  it("reuses DisputeActionTab inside OrderDetailModal for completed-order disputes", () => {
+    const order: Order = {
+      id: "11111111-1111-4111-8111-111111111111",
+      orderCode: "ORD-20261130-TEST",
+      service: "Sửa máy lạnh",
+      customer: "22222222-2222-4222-8222-222222222222",
+      worker: "33333333-3333-4333-8333-333333333333",
+      price: 300000,
+      status: "disputed",
+      paymentState: "paid",
+      createdAt: "2026-11-30T08:00:00.000Z",
+      address: "Đà Nẵng",
+      disputeReason: "Máy vẫn không mát",
+      previousStatus: "completed",
+      evidenceCount: 0,
+    };
+
+    render(
+      <OrderDetailModal
+        order={order}
+        detail={null}
+        history={[]}
+        evidences={[]}
+        isLoading={false}
+        error={null}
+        isSubmitting={false}
+        onRetry={vi.fn()}
+        onClose={vi.fn()}
+        onViewUser={vi.fn()}
+        onCancelOrder={vi.fn()}
+        onResolveDispute={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Bác bỏ khiếu nại")).toBeInTheDocument();
+    expect(screen.getByText("Yêu cầu thợ làm lại")).toBeInTheDocument();
+    expect(screen.getByText("Hoàn tiền cho khách hàng")).toBeInTheDocument();
+  });
+});

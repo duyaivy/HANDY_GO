@@ -116,9 +116,9 @@ export default function DisputeDetailModal({
   const activeResolution: DisputeResolutionSummary | null =
     resolutionQuery.data
       ? {
-          ...activeResolutionBase,
-          ...resolutionQuery.data,
-        }
+        ...activeResolutionBase,
+        ...resolutionQuery.data,
+      }
       : activeResolutionBase;
 
   const evidences = useMemo<UnifiedDisputeEvidence[]>(() => {
@@ -296,6 +296,52 @@ export default function DisputeDetailModal({
   const disputeCategory = detail?.disputeCategory ?? dispute.disputeCategory;
   const disputedAt = detail?.disputedAt ?? dispute.disputedAt;
   const completedAt = detail?.completedAt ?? dispute.completedAt;
+
+  // Identify the initiator of the current dispute from the order history.
+  // History timestamps can be slightly later than disputedAt.
+  const openedAtMs = Date.parse(disputedAt ?? "");
+  const disputeHistory = detail?.id === dispute.orderId
+    ? [...history]
+      .filter((item) => item.toStatus === "disputed")
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0]
+    : undefined;
+  const historyTimeMs = Date.parse(disputeHistory?.createdAt ?? "");
+  const isCurrentDisputeHistory =
+    Boolean(disputeHistory) &&
+    Number.isFinite(historyTimeMs) &&
+    (!Number.isFinite(openedAtMs) || historyTimeMs >= openedAtMs) &&
+    (!previousStatus || disputeHistory?.fromStatus === previousStatus);
+
+  const disputedByUserId = isCurrentDisputeHistory
+    ? disputeHistory?.changedByUserId
+    : undefined;
+  const customerUserId = detail?.customerUserId ?? dispute.customerUserId;
+  const workerUserId = detail?.workerUserId ?? dispute.workerUserId;
+  const disputedByRole = !disputedByUserId
+    ? null
+    : disputedByUserId === customerUserId
+      ? "customer"
+      : disputedByUserId === workerUserId
+        ? "worker"
+        : null;
+  const disputeParties = [
+    {
+      role: "customer" as const,
+      id: customerUserId,
+      label: "Khách hàng",
+      name: dispute.customer?.fullName?.trim(),
+    },
+    {
+      role: "worker" as const,
+      id: workerUserId,
+      label: "Thợ thực hiện",
+      name: dispute.worker?.fullName?.trim(),
+    },
+  ];
+  const orderedDisputeParties = disputedByRole === "worker"
+    ? [disputeParties[1], disputeParties[0]]
+    : disputeParties;
+
   const isWarrantyCycle = Boolean(detail?.firstCompletedAt);
   const resolutionNote =
     detail?.disputeResolutionNote ?? activeResolution?.resolutionNote;
@@ -313,8 +359,8 @@ export default function DisputeDetailModal({
       ? !REFUND_AMOUNT_VND_PATTERN.test(trimmedRefund)
         ? "Số tiền hoàn phải là số nguyên dương (không bắt đầu bằng 0)."
         : Number.isFinite(agreedPrice) &&
-            agreedPrice > 0 &&
-            parsedRefundAmount > agreedPrice
+          agreedPrice > 0 &&
+          parsedRefundAmount > agreedPrice
           ? "Số tiền hoàn không được vượt quá giá trị đơn hàng."
           : null
       : null;
@@ -532,10 +578,9 @@ export default function DisputeDetailModal({
 
               {resolutionState && (
                 <span
-                  className={`rounded-full px-2.5 py-1 text-[11px] font-medium sm:text-[12px] ${
-                    DISPUTE_RESOLUTION_STATE_COLORS[resolutionState] ??
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-medium sm:text-[12px] ${DISPUTE_RESOLUTION_STATE_COLORS[resolutionState] ??
                     "bg-slate-100 text-slate-600"
-                  }`}
+                    }`}
                 >
                   {DISPUTE_RESOLUTION_STATE_LABELS[resolutionState] ??
                     resolutionState}
@@ -577,11 +622,10 @@ export default function DisputeDetailModal({
                 aria-selected={active}
                 type="button"
                 onClick={() => handleTabChange(item.value)}
-                className={`relative flex-1 shrink-0 cursor-pointer whitespace-nowrap px-2.5 py-3 text-[12px] font-medium transition-colors sm:flex-none sm:px-3 sm:text-[13px] ${FOCUS_RING} ${
-                  active
+                className={`relative flex-1 shrink-0 cursor-pointer whitespace-nowrap px-2.5 py-3 text-[12px] font-medium transition-colors sm:flex-none sm:px-3 sm:text-[13px] ${FOCUS_RING} ${active
                     ? "text-slate-900"
                     : "text-slate-500 hover:text-slate-900"
-                }`}
+                  }`}
               >
                 <span className="inline-flex items-center justify-center gap-1.5">
                   {item.label}
@@ -602,9 +646,8 @@ export default function DisputeDetailModal({
 
                 <span
                   aria-hidden="true"
-                  className={`absolute inset-x-2.5 -bottom-px h-0.5 rounded-full transition-opacity sm:inset-x-3 ${
-                    active ? "bg-[#FF5E14] opacity-100" : "opacity-0"
-                  }`}
+                  className={`absolute inset-x-2.5 -bottom-px h-0.5 rounded-full transition-opacity sm:inset-x-3 ${active ? "bg-[#FF5E14] opacity-100" : "opacity-0"
+                    }`}
                 />
               </button>
             );
@@ -622,11 +665,10 @@ export default function DisputeDetailModal({
           "
         >
           <div
-            className={`min-w-0 px-4 pt-5 sm:px-7 sm:pt-6 ${
-              showFooter
+            className={`min-w-0 px-4 pt-5 sm:px-7 sm:pt-6 ${showFooter
                 ? "pb-5 sm:pb-6"
                 : "pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6"
-            }`}
+              }`}
           >
             {isLoading && (
               <p
@@ -657,36 +699,84 @@ export default function DisputeDetailModal({
 
             <div role="tabpanel" className="min-w-0">
               {tab === "dispute" && (
-                <DisputeActionTab
-                  disputeReason={disputeReason}
-                  disputeCategory={disputeCategory}
-                  disputedAt={disputedAt}
-                  completedAt={completedAt}
-                  previousStatus={previousStatus}
-                  isWarrantyCycle={isWarrantyCycle}
-                  agreedPrice={agreedPrice}
-                  resolutionNote={resolutionNote}
-                  resolution={activeResolution}
-                  isResolutionRefreshing={resolutionQuery.isFetching}
-                  onRefreshResolution={() => {
-                    void resolutionQuery.refetch();
-                  }}
-                  isDisputed={isDisputed}
-                  canResolve={canResolve}
-                  action={action}
-                  refundAmountVnd={refundAmountVnd}
-                  refundAmountError={refundAmountError}
-                  onRefundAmountChange={(value) => {
-                    setRefundAmountVnd(value);
-                    setActionError("");
-                  }}
-                  onActionChange={setAction}
-                  onResetConfirmation={() => {
-                    setConfirming(false);
-                    setActionError("");
-                  }}
-                  actionForm={actionForm}
-                />
+                <>
+                  <section className="mb-5 min-w-0 space-y-2.5" aria-label="Các bên khiếu nại">
+                    <h3 className="text-[13px] font-semibold text-slate-900">
+                      Các bên khiếu nại
+                    </h3>
+                    {!disputedByRole && (
+                      <p role="status" className="text-[12px] text-slate-500">
+                        {isLoading
+                          ? "Đang xác định người gửi khiếu nại..."
+                          : "Chưa xác định được người gửi khiếu nại từ lịch sử đơn hàng."}
+                      </p>
+                    )}
+                    <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+                      {orderedDisputeParties.map((party) => {
+                        const isInitiator = party.role === disputedByRole;
+                        return (
+                          <div
+                            key={party.role}
+                            className={`min-w-0 rounded-xl border p-3 ${isInitiator
+                                ? "border-orange-200 bg-orange-50/40"
+                                : "border-slate-200 bg-white"
+                              }`}
+                          >
+                            <p className="text-[12px] font-medium text-slate-500">
+                              {disputedByRole
+                                ? isInitiator
+                                  ? "Người gửi khiếu nại"
+                                  : "Bên còn lại"
+                                : party.label}
+                            </p>
+                            <button
+                              type="button"
+                              disabled={!party.id}
+                              onClick={() => onViewUser(party.id, party.role)}
+                              title={party.name || party.id}
+                              className={`mt-1 block max-w-full truncate text-left text-[13px] font-semibold text-slate-900 hover:text-[#FF5E14] hover:underline disabled:cursor-default ${FOCUS_RING}`}
+                            >
+                              {party.name || (party.id ? "Xem hồ sơ" : "Chưa cập nhật")}
+                            </button>
+                            <p className={`mt-1 text-[12px] ${isInitiator ? "font-medium text-orange-700" : "text-slate-500"}`}>
+                              {party.label}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                  <DisputeActionTab
+                    disputeReason={disputeReason}
+                    disputeCategory={disputeCategory}
+                    disputedAt={disputedAt}
+                    completedAt={completedAt}
+                    previousStatus={previousStatus}
+                    isWarrantyCycle={isWarrantyCycle}
+                    agreedPrice={agreedPrice}
+                    resolutionNote={resolutionNote}
+                    resolution={activeResolution}
+                    isResolutionRefreshing={resolutionQuery.isFetching}
+                    onRefreshResolution={() => {
+                      void resolutionQuery.refetch();
+                    }}
+                    isDisputed={isDisputed}
+                    canResolve={canResolve}
+                    action={action}
+                    refundAmountVnd={refundAmountVnd}
+                    refundAmountError={refundAmountError}
+                    onRefundAmountChange={(value) => {
+                      setRefundAmountVnd(value);
+                      setActionError("");
+                    }}
+                    onActionChange={setAction}
+                    onResetConfirmation={() => {
+                      setConfirming(false);
+                      setActionError("");
+                    }}
+                    actionForm={actionForm}
+                  />
+                </>
               )}
 
               {tab === "overview" && (

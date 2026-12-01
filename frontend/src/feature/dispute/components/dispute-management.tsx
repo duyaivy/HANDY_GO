@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
+  ArrowDownWideNarrow,
+  ArrowUpNarrowWide,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -176,22 +178,22 @@ export default function DisputeManagement() {
     disputes.find((item) => item.orderId === selectedOrderId) ??
     (selectedSnapshot
       ? {
-          ...selectedSnapshot,
-          customer: {
-            ...selectedSnapshot.customer,
-            fullName:
-              selectedSnapshot.customer?.fullName ||
-              userMap.get(selectedSnapshot.customerUserId)?.data?.fullName ||
-              undefined,
-          },
-          worker: {
-            ...selectedSnapshot.worker,
-            fullName:
-              selectedSnapshot.worker?.fullName ||
-              userMap.get(selectedSnapshot.workerUserId)?.data?.fullName ||
-              undefined,
-          },
-        }
+        ...selectedSnapshot,
+        customer: {
+          ...selectedSnapshot.customer,
+          fullName:
+            selectedSnapshot.customer?.fullName ||
+            userMap.get(selectedSnapshot.customerUserId)?.data?.fullName ||
+            undefined,
+        },
+        worker: {
+          ...selectedSnapshot.worker,
+          fullName:
+            selectedSnapshot.worker?.fullName ||
+            userMap.get(selectedSnapshot.workerUserId)?.data?.fullName ||
+            undefined,
+        },
+      }
       : null);
 
   const detailQuery = useDisputeOrderDetailQuery(selectedOrderId ?? undefined);
@@ -225,16 +227,22 @@ export default function DisputeManagement() {
   };
 
   const inputClassName =
-    "h-10 w-full min-w-0 truncate rounded-xl border border-slate-200 " +
+    "h-10 w-full min-w-0 truncate rounded-lg border border-slate-200 " +
     "bg-white px-3 text-[13px] text-[#0F172A] " +
     "placeholder:text-slate-400 outline-none transition-colors " +
     "focus:border-[#FF5E14] focus:ring-1 focus:ring-[#FF5E14]";
 
   const selectClassName =
     "h-10 w-full min-w-0 appearance-none cursor-pointer truncate " +
-    "rounded-xl border border-slate-200 bg-white pl-3 pr-8 " +
+    "rounded-lg border border-slate-200 bg-white pl-3 pr-8 " +
     "text-[13px] text-[#0F172A] outline-none transition-colors " +
     "focus:border-[#FF5E14] focus:ring-1 focus:ring-[#FF5E14]";
+
+  const filterLabelClassName = "block text-xs font-medium text-slate-600";
+  const sortDirectionLabel =
+    sortBy === "agreedPrice"
+      ? sortOrder === "desc" ? "Cao đến thấp" : "Thấp đến cao"
+      : sortOrder === "desc" ? "Mới nhất trước" : "Cũ nhất trước";
 
   return (
     <div className="w-full min-w-0 font-['Inter',sans-serif] leading-[1.6] text-[#0F172A] antialiased">
@@ -260,20 +268,18 @@ export default function DisputeManagement() {
             type="button"
             onClick={() => setSection("queue")}
             aria-current={section === "queue" ? "page" : undefined}
-            className={`inline-flex h-9 items-center gap-2 rounded-full border px-4 text-sm transition-colors ${
-              section === "queue"
+            className={`inline-flex h-9 items-center gap-2 rounded-full border px-4 text-sm transition-colors ${section === "queue"
                 ? "border-[#FF5E14] bg-[#FF5E14] font-semibold text-white"
                 : "border-slate-300 bg-white font-medium text-slate-600 hover:border-orange-300 hover:bg-orange-50 hover:text-[#C2410C]"
-            }`}
+              }`}
           >
             <span>Danh sách tranh chấp</span>
             {!disputesQuery.isPending && (
               <span
-                className={`rounded-full px-1.5 py-0.2 text-[11px] tabular-nums ${
-                  section === "queue"
+                className={`rounded-full px-1.5 py-0.2 text-[11px] tabular-nums ${section === "queue"
                     ? "bg-white/20 text-white"
                     : "bg-slate-100 text-slate-700"
-                }`}
+                  }`}
               >
                 {total}
               </span>
@@ -284,20 +290,18 @@ export default function DisputeManagement() {
             type="button"
             onClick={() => setSection("reconciliations")}
             aria-current={section === "reconciliations" ? "page" : undefined}
-            className={`inline-flex h-9 items-center gap-2 rounded-full border px-4 text-sm transition-colors ${
-              section === "reconciliations"
+            className={`inline-flex h-9 items-center gap-2 rounded-full border px-4 text-sm transition-colors ${section === "reconciliations"
                 ? "border-[#FF5E14] bg-[#FF5E14] font-semibold text-white"
                 : "border-slate-300 bg-white font-medium text-slate-600 hover:border-orange-300 hover:bg-orange-50 hover:text-[#C2410C]"
-            }`}
+              }`}
           >
             <span>Đối soát hoàn tiền</span>
             {pendingReconciliationCount > 0 && (
               <span
-                className={`rounded-full px-1.5 text-[11px] font-semibold tabular-nums ${
-                  section === "reconciliations"
+                className={`rounded-full px-1.5 text-[11px] font-semibold tabular-nums ${section === "reconciliations"
                     ? "bg-white text-[#FF5E14]"
                     : "bg-amber-50 text-amber-700"
-                }`}
+                  }`}
               >
                 {pendingReconciliationCount}
               </span>
@@ -359,128 +363,143 @@ export default function DisputeManagement() {
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={resetFilters}
-                  className="inline-flex items-center gap-1.5 text-[13px] font-medium text-slate-500 transition-colors hover:text-[#FF5E14]"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  Xóa lọc
-                </button>
+
               </div>
 
-              {/* BỘ LỌC */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6">
-                {/* TÌM KIẾM */}
-                <div className="relative min-w-0 sm:col-span-2">
-                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                  <input
-                    type="text"
-                    value={searchInput}
-                    onChange={(event) => {
-                      setSearchInput(event.target.value);
-                      setPage(1);
-                    }}
-                    placeholder="Tìm mã đơn hoặc lý do khiếu nại..."
-                    aria-label="Tìm kiếm theo mã đơn hoặc lý do khiếu nại"
-                    className={`${inputClassName} pl-9`}
-                  />
+              {/* BỘ LỌC: tìm kiếm và dropdown ở hàng trên, ngày ở hàng dưới */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="w-full min-w-0 space-y-1.5 sm:w-[280px]">
+                    <label htmlFor="dispute-search" className={filterLabelClassName}>
+                      Tìm kiếm
+                    </label>
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                      <input
+                        id="dispute-search"
+                        type="text"
+                        value={searchInput}
+                        onChange={(event) => {
+                          setSearchInput(event.target.value);
+                          setPage(1);
+                        }}
+                        placeholder="Mã đơn hoặc lý do khiếu nại..."
+                        className={`${inputClassName} pl-9`}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="ml-auto flex w-full max-w-full flex-wrap items-end justify-end gap-3 sm:w-auto">
+                    <div className="w-full min-w-0 space-y-1.5 sm:w-[220px]">
+                      <label htmlFor="dispute-status" className={filterLabelClassName}>
+                        Trạng thái trước khiếu nại
+                      </label>
+                      <div className="relative">
+                        <select
+                          id="dispute-status"
+                          value={previousStatus}
+                          onChange={(event) => {
+                            setPreviousStatus(event.target.value as DisputePreviousStatus | "all");
+                            setPage(1);
+                          }}
+                          className={selectClassName}
+                        >
+                          <option value="all">Tất cả trạng thái</option>
+                          {DISPUTE_PREVIOUS_STATUS_OPTIONS.map((option) => (
+                            <option key={option.value} value={option.value}>
+                              {option.label}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                      </div>
+                    </div>
+
+                    <div className="w-full min-w-0 space-y-1.5 sm:w-[250px]">
+                      <label htmlFor="dispute-sort" className={filterLabelClassName}>
+                        Sắp xếp theo
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <div className="relative min-w-0 flex-1">
+                          <select
+                            id="dispute-sort"
+                            value={sortBy}
+                            onChange={(event) => {
+                              setSortBy(event.target.value as DisputeSortBy);
+                              setPage(1);
+                            }}
+                            className={selectClassName}
+                          >
+                            {DISPUTE_SORT_BY_OPTIONS.map((option) => (
+                              <option key={option.value} value={option.value}>
+                                {option.label}
+                              </option>
+                            ))}
+                          </select>
+                          <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSortOrder((current) => current === "desc" ? "asc" : "desc");
+                            setPage(1);
+                          }}
+                          title={`${sortDirectionLabel} — Bấm để đổi chiều`}
+                          aria-label={`Thứ tự hiện tại: ${sortDirectionLabel}. Đổi chiều sắp xếp`}
+                          className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:border-orange-200 hover:bg-orange-50 hover:text-[#FF5E14] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FF5E14]"
+                        >
+                          {sortOrder === "desc" ? (
+                            <ArrowDownWideNarrow size={17} />
+                          ) : (
+                            <ArrowUpNarrowWide size={17} />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 </div>
 
-                {/* TRẠNG THÁI TRƯỚC TRANH CHẤP */}
-                <div className="relative min-w-0">
-                  <select
-                    value={previousStatus}
-                    onChange={(event) => {
-                      setPreviousStatus(
-                        event.target.value as DisputePreviousStatus | "all",
-                      );
-                      setPage(1);
-                    }}
-                    aria-label="Trạng thái trước khiếu nại"
-                    className={selectClassName}
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="w-full min-w-0 space-y-1.5 sm:w-[190px]">
+                    <label htmlFor="dispute-from" className={filterLabelClassName}>
+                      Từ ngày khiếu nại
+                    </label>
+                    <input
+                      id="dispute-from"
+                      type="date"
+                      value={disputedFrom}
+                      onChange={(event) => {
+                        setDisputedFrom(event.target.value);
+                        setPage(1);
+                      }}
+                      aria-invalid={!isDateRangeValid}
+                      className={`${inputClassName} ${!isDateRangeValid ? "border-red-400 focus:border-red-500 focus:ring-red-500" : ""}`}
+                    />
+                  </div>
+                  <div className="w-full min-w-0 space-y-1.5 sm:w-[190px]">
+                    <label htmlFor="dispute-to" className={filterLabelClassName}>
+                      Đến ngày khiếu nại
+                    </label>
+                    <input
+                      id="dispute-to"
+                      type="date"
+                      value={disputedTo}
+                      onChange={(event) => {
+                        setDisputedTo(event.target.value);
+                        setPage(1);
+                      }}
+                      aria-invalid={!isDateRangeValid}
+                      className={`${inputClassName} ${!isDateRangeValid ? "border-red-400 focus:border-red-500 focus:ring-red-500" : ""}`}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={resetFilters}
+                    className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg px-3 text-[13px] font-medium text-slate-500 transition-colors hover:bg-slate-50 hover:text-[#FF5E14] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FF5E14] sm:ml-auto"
                   >
-                    <option value="all">Tất cả trạng thái trước</option>
-                    {DISPUTE_PREVIOUS_STATUS_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                </div>
-
-                {/* TỪ NGÀY */}
-                <div className="min-w-0">
-                  <input
-                    type="date"
-                    value={disputedFrom}
-                    onChange={(event) => {
-                      setDisputedFrom(event.target.value);
-                      setPage(1);
-                    }}
-                    aria-label="Khiếu nại từ ngày"
-                    aria-invalid={!isDateRangeValid}
-                    title="Khiếu nại từ ngày"
-                    className={`${inputClassName} ${
-                      !isDateRangeValid
-                        ? "border-red-400 focus:border-red-500 focus:ring-red-500"
-                        : ""
-                    }`}
-                  />
-                </div>
-
-                {/* ĐẾN NGÀY */}
-                <div className="min-w-0">
-                  <input
-                    type="date"
-                    value={disputedTo}
-                    onChange={(event) => {
-                      setDisputedTo(event.target.value);
-                      setPage(1);
-                    }}
-                    aria-label="Khiếu nại đến ngày"
-                    aria-invalid={!isDateRangeValid}
-                    title="Khiếu nại đến ngày"
-                    className={`${inputClassName} ${
-                      !isDateRangeValid
-                        ? "border-red-400 focus:border-red-500 focus:ring-red-500"
-                        : ""
-                    }`}
-                  />
-                </div>
-
-                {/* SẮP XẾP */}
-                <div className="relative min-w-0">
-                  <select
-                    value={`${sortBy}:${sortOrder}`}
-                    onChange={(event) => {
-                      const [nextBy, nextOrder] = event.target.value.split(
-                        ":",
-                      ) as [DisputeSortBy, SortOrder];
-                      setSortBy(nextBy);
-                      setSortOrder(nextOrder);
-                      setPage(1);
-                    }}
-                    aria-label="Sắp xếp danh sách khiếu nại"
-                    className={selectClassName}
-                  >
-                    {DISPUTE_SORT_BY_OPTIONS.flatMap((option) => [
-                      <option
-                        key={`${option.value}:desc`}
-                        value={`${option.value}:desc`}
-                      >
-                        {option.label} (Mới/Cao nhất)
-                      </option>,
-                      <option
-                        key={`${option.value}:asc`}
-                        value={`${option.value}:asc`}
-                      >
-                        {option.label} (Cũ/Thấp nhất)
-                      </option>,
-                    ])}
-                  </select>
-                  <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <RotateCcw size={14} />
+                    Xóa lọc
+                  </button>
                 </div>
               </div>
 
@@ -565,11 +584,10 @@ export default function DisputeManagement() {
                         aria-current={
                           safeCurrentPage === pageNumber ? "page" : undefined
                         }
-                        className={`h-10 min-w-10 rounded-xl px-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-                          safeCurrentPage === pageNumber
+                        className={`h-10 min-w-10 rounded-xl px-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${safeCurrentPage === pageNumber
                             ? "bg-[#FF5E14] text-white shadow-sm"
                             : "bg-white text-slate-900 hover:bg-slate-100"
-                        }`}
+                          }`}
                       >
                         {pageNumber}
                       </button>

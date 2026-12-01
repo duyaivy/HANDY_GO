@@ -16,6 +16,7 @@ export const PAYMENT_LABELS: Record<PaymentState, string> = {
   unpaid: "Chưa thanh toán",
   pending: "Đang xử lý",
   paid: "Đã thanh toán",
+  partially_refunded: "Hoàn tiền một phần",
   refunded: "Đã hoàn tiền",
   failed: "Thất bại",
 };
