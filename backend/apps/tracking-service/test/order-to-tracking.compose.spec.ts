@@ -2,23 +2,26 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import amqp from 'amqplib';
+import { PrismaClient as CatalogClient } from '@prisma/catalog-client';
 import { PrismaClient as OrderClient } from '@prisma/order-client';
 import { PrismaClient as TrackingClient } from '@prisma/tracking-client';
 import { PrismaPg } from '@prisma/adapter-pg';
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 30_000 });
 const required = process.env.HG64_E2E_REQUIRED === '1';
+const catalogUrl = process.env.HG64_CATALOG_DATABASE_URL;
 const orderUrl = process.env.HG64_ORDER_DATABASE_URL;
 const trackingUrl = process.env.HG64_TRACKING_DATABASE_URL;
 const orderApi = process.env.HG64_ORDER_URL;
 const gatewayApi = process.env.HG64_GATEWAY_URL;
 const rabbitUrl = process.env.HG64_RABBITMQ_URL;
 const privateKeyPath = process.env.HG64_JWT_PRIVATE_KEY_PATH;
-const missing = Object.entries({ orderUrl, trackingUrl, orderApi, gatewayApi, rabbitUrl, privateKeyPath })
+const missing = Object.entries({ catalogUrl, orderUrl, trackingUrl, orderApi, gatewayApi, rabbitUrl, privateKeyPath })
   .filter(([, value]) => !value).map(([key]) => key);
 if (required && missing.length) throw new Error(`HG64 integration environment missing: ${missing.join(', ')}`);
 
 describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway', () => {
+  const catalog = new CatalogClient({ adapter: new PrismaPg({ connectionString: catalogUrl!, max: 1 }) });
   const orders = new OrderClient({ adapter: new PrismaPg({ connectionString: orderUrl! }) });
   const tracking = new TrackingClient({ adapter: new PrismaPg({ connectionString: trackingUrl! }) });
   const serviceId = randomUUID();
@@ -124,7 +127,7 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
     privateKey = readFileSync(privateKeyPath!, 'utf8');
     await orders.$connect();
     await tracking.$connect();
-    await orders.$executeRaw`
+    await catalog.$executeRaw`
       WITH category AS (
         INSERT INTO catalog_service.categories (id, name, updated_at)
         VALUES (${randomUUID()}::uuid, 'HG64 integration', now())
@@ -142,6 +145,7 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
     if (channel) await channel.close();
     if (connection) await connection.close();
     await orders.$disconnect();
+    await catalog.$disconnect();
     await tracking.$disconnect();
   });
 
