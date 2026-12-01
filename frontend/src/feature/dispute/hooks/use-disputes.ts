@@ -74,11 +74,20 @@ export const useDisputeReconciliationListQuery = (
 
 export const useReplayDisputeReconciliationMutation = () => {
   const queryClient = useQueryClient();
+
   return useMutation({
     mutationFn: (eventId: string) =>
       disputesApiRequest.replayReconciliation(eventId),
+
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: DISPUTE_QUERY_KEY });
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: DISPUTE_QUERY_KEY,
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ["orders"],
+        }),
+      ]);
     },
   });
 };
