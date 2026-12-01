@@ -11,6 +11,8 @@ import {
 import { createHash } from 'node:crypto';
 import { Prisma, type OrderStatus } from '@prisma/order-client';
 import type { OrderCreatedPayload, OrderStatusChangedPayload } from '@app/common';
+import { assertProposalAmount, assertProposalMinimum } from '../common/utils/assert-proposal-minimum.js';
+import { ProposalSourceVerifierService } from '../booking-proposals/services/proposal-source-verifier.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { OrderOutboxRepository } from '../common/outbox/order-outbox.repository.js';
 import { generateOrderCode } from '../common/utils/code-generator.util.js';
@@ -42,6 +44,21 @@ import type {
   OrderStatusHistoryItemDto,
 } from './dto/order-response.dto.js';
 
+function assertAcceptanceDeadlines(expiresAt: Date, selectionExpiresAt: Date | null, now: Date) {
+  if (expiresAt <= now) {
+    throw new BadRequestException({
+      code: ORDER_ERROR_CODES.DEADLINE_EXPIRED,
+      message: 'This booking proposal has expired',
+    });
+  }
+  if (selectionExpiresAt && selectionExpiresAt <= now) {
+    throw new BadRequestException({
+      code: ORDER_ERROR_CODES.DEADLINE_EXPIRED,
+      message: 'Selection deadline for this service request has expired',
+    });
+  }
+}
+
 @Injectable()
 export class OrdersService {
   private readonly logger = new Logger(OrdersService.name);
@@ -50,6 +67,7 @@ export class OrdersService {
     private readonly prisma: PrismaService,
     private readonly outboxRepo: OrderOutboxRepository,
     @Optional() private readonly paymentRefundClient?: PaymentRefundClient,
+    @Optional() private readonly proposalSourceVerifier?: ProposalSourceVerifierService,
   ) { }
 
   /**
@@ -85,20 +103,16 @@ export class OrdersService {
     return this.prisma.$transaction(async (tx) => {
       // 2. Strict hierarchical locking: lock ServiceRequest FIRST, then BookingProposal
       if (typeof tx.$queryRaw === 'function') {
-        try {
-          await tx.$queryRaw`
-            SELECT id FROM order_service.service_requests
-            WHERE id = ${initialProposal.serviceRequestId}::uuid
-            FOR UPDATE
-          `;
-          await tx.$queryRaw`
-            SELECT id FROM order_service.booking_proposals
-            WHERE id = ${proposalId}::uuid
-            FOR UPDATE
-          `;
-        } catch {
-          // Non-blocking in mock environments
-        }
+        await tx.$queryRaw`
+          SELECT id FROM order_service.service_requests
+          WHERE id = ${initialProposal.serviceRequestId}::uuid
+          FOR UPDATE
+        `;
+        await tx.$queryRaw`
+          SELECT id FROM order_service.booking_proposals
+          WHERE id = ${proposalId}::uuid
+          FOR UPDATE
+        `;
       }
 
       // 3. Query Proposal along with Service Request
@@ -136,15 +150,6 @@ export class OrdersService {
         });
       }
 
-      // 6. Verify Proposal expiration
-      const now = new Date();
-      if (proposal.expiresAt <= now) {
-        throw new BadRequestException({
-          code: ORDER_ERROR_CODES.DEADLINE_EXPIRED,
-          message: 'This booking proposal has expired',
-        });
-      }
-
       // 7. Verify Service Request invariants
       const request = proposal.serviceRequest;
       if (!request) {
@@ -170,11 +175,25 @@ export class OrdersService {
         });
       }
 
-      if (request.selectionExpiresAt && request.selectionExpiresAt <= now) {
-        throw new BadRequestException({
-          code: ORDER_ERROR_CODES.DEADLINE_EXPIRED,
-          message: 'Selection deadline for this service request has expired',
+      assertAcceptanceDeadlines(proposal.expiresAt, request.selectionExpiresAt, new Date());
+
+      const minimumPrice = request.minimumBidPriceSnapshot == null ? null : Number(request.minimumBidPriceSnapshot);
+      const agreedPrice = Number(proposal.agreedPrice);
+      // Persisted terms on legacy requests keep their price floor exemption. Payment still requires whole VND.
+      if (minimumPrice === null) assertProposalAmount(agreedPrice);
+      else assertProposalMinimum(agreedPrice, minimumPrice);
+      if (proposal.selectionSource === 'bid') {
+        if (!this.proposalSourceVerifier) throw new ServiceUnavailableException('Bidding verification unavailable');
+        // shortcut: Verify under Order locks until Bidding can guarantee eligibility across the commit.
+        await this.proposalSourceVerifier.verifyProposalSource({
+          selectionSource: proposal.selectionSource,
+          serviceRequestId: request.id,
+          workerUserId,
+          sourceBidId: proposal.sourceBidId ?? undefined,
+          minimumPrice,
+          purpose: 'accept-proposal',
         });
+        assertAcceptanceDeadlines(proposal.expiresAt, request.selectionExpiresAt, new Date());
       }
 
       // 8. Double Order Protection: Verify no existing order exists for this service request
@@ -233,6 +252,8 @@ export class OrdersService {
       }
 
       // 9. Generate Order Code and Snapshot Immutable Data
+      const now = new Date();
+      assertAcceptanceDeadlines(proposal.expiresAt, request.selectionExpiresAt, now);
       const orderCode = generateOrderCode();
       const createdOrder = await tx.order.create({
         data: {

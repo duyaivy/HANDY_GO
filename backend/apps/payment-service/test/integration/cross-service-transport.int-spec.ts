@@ -1,3 +1,4 @@
+import { isolatedPaymentTestDatabase } from './isolated-payment-test-database.js';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import {
   Body,
@@ -201,8 +202,9 @@ beforeAll(async () => {
     db.pathname !== '/handygo_hg51_payment_test'
   )
     throw new Error('Isolated test DB required');
-  for (const name of ['PAYMENT', 'WALLET', 'ORDER'])
-    setEnv(`DATABASE_URL_${name}`, raw);
+  isolatedPaymentTestDatabase('WALLET');
+  isolatedPaymentTestDatabase('ORDER');
+  setEnv('DATABASE_URL_PAYMENT', raw);
   const testBroker =
     process.env.PAYMENT_TEST_RABBITMQ_URL ??
     'amqp://handygo_test:handygo_test_pw@localhost:56674';

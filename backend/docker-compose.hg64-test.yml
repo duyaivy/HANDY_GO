@@ -8,9 +8,6 @@ x-app: &app
   environment: &app-env
     NODE_ENV: test
     API_PREFIX: api/v1
-    DATABASE_URL: postgresql://hg64:hg64_local_test@postgres:5432/hg64
-    DATABASE_URL_ORDER: postgresql://hg64:hg64_local_test@postgres:5432/hg64?schema=order_service
-    DATABASE_URL_TRACKING: postgresql://hg64:hg64_local_test@postgres:5432/hg64?schema=tracking_service
     RABBITMQ_URL: amqp://hg64:hg64_local_test@rabbitmq:5672
     REDIS_URL: redis://redis:6379
     INTERNAL_SERVICE_SECRET: hg64-integration-only-secret
@@ -27,17 +24,33 @@ x-http-health: &http-health
   start_period: 20s
 
 services:
-  postgres:
+  postgres-order: &postgres
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: hg64
+      POSTGRES_USER: hg64_order
       POSTGRES_PASSWORD: hg64_local_test
-      POSTGRES_DB: hg64
-    ports: ['55440:5432']
+      POSTGRES_DB: hg64_order
+    ports: ['127.0.0.1:55440:5432']
     healthcheck:
-      test: [CMD-SHELL, 'pg_isready -U hg64 -d hg64']
+      test: [CMD-SHELL, 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
       interval: 3s
       retries: 20
+
+  postgres-catalog:
+    <<: *postgres
+    ports: ['127.0.0.1:55442:5432']
+    environment:
+      POSTGRES_USER: hg64_catalog
+      POSTGRES_PASSWORD: hg64_local_test
+      POSTGRES_DB: hg64_catalog
+
+  postgres-tracking:
+    <<: *postgres
+    ports: ['127.0.0.1:55441:5432']
+    environment:
+      POSTGRES_USER: hg64_tracking
+      POSTGRES_PASSWORD: hg64_local_test
+      POSTGRES_DB: hg64_tracking
 
   rabbitmq:
     image: rabbitmq:3.13-alpine
@@ -61,21 +74,47 @@ services:
 
   migrate:
     <<: *app
-    command: [sh, -c, 'pnpm run prisma:migrate:order && pnpm run prisma:migrate:tracking']
+    command: [sh, -c, 'pnpm run prisma:migrate:catalog && pnpm run prisma:migrate:order && pnpm run prisma:migrate:tracking']
+    environment:
+      <<: *app-env
+      DATABASE_URL_CATALOG: &db-catalog postgresql://hg64_catalog:hg64_local_test@postgres-catalog:5432/hg64_catalog?schema=catalog_service
+      DATABASE_URL_ORDER: &db-order postgresql://hg64_order:hg64_local_test@postgres-order:5432/hg64_order?schema=order_service
+      DATABASE_URL_TRACKING: &db-tracking postgresql://hg64_tracking:hg64_local_test@postgres-tracking:5432/hg64_tracking?schema=tracking_service
     depends_on:
-      postgres: { condition: service_healthy }
+      postgres-catalog: { condition: service_healthy }
+      postgres-order: { condition: service_healthy }
+      postgres-tracking: { condition: service_healthy }
+
+  catalog-service:
+    <<: *app
+    command: [node, dist/apps/catalog-service/main.js]
+    environment:
+      <<: *app-env
+      DATABASE_URL_CATALOG: *db-catalog
+      PORT: '3003'
+      JWT_PUBLIC_KEY_PATH: /run/keys/jwt-public.pem
+    volumes:
+      - ./keys/jwt-public.pem:/run/keys/jwt-public.pem:ro
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck: *http-health
 
   order-service:
     <<: *app
     command: [node, dist/apps/order-service/main.js]
     environment:
       <<: *app-env
+      DATABASE_URL_ORDER: *db-order
       PORT: '3004'
       ORDER_ENABLE_MOCK_VERIFIER: 'true'
+      CATALOG_SERVICE_URL: http://catalog-service:3003
     ports: ['3304:3004']
     depends_on:
       migrate: { condition: service_completed_successfully }
       rabbitmq: { condition: service_healthy }
+      catalog-service: { condition: service_healthy }
     healthcheck: *http-health
 
   tracking-service:
@@ -83,6 +122,7 @@ services:
     command: [node, dist/apps/tracking-service/main.js]
     environment:
       <<: *app-env
+      DATABASE_URL_TRACKING: *db-tracking
       PORT: '3010'
     ports: ['3310:3010']
     depends_on:
@@ -100,7 +140,7 @@ services:
       JWT_PUBLIC_KEY_PATH: /run/keys/jwt-public.pem
       AUTH_SERVICE_URL: http://order-service:3004
       USER_TRUST_SERVICE_URL: http://order-service:3004
-      CATALOG_SERVICE_URL: http://order-service:3004
+      CATALOG_SERVICE_URL: http://catalog-service:3003
       ORDER_SERVICE_URL: http://order-service:3004
       BIDDING_SERVICE_URL: http://order-service:3004
       MATCHING_SERVICE_URL: http://order-service:3004

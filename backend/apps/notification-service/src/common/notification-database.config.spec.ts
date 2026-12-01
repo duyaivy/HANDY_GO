@@ -1,61 +1,55 @@
 import { resolveNotificationDatabaseUrl } from './notification-database.config.js';
 
 describe('Notification database configuration', () => {
-  const shared =
-    'postgresql://user:password@db.example.supabase.co:5432/postgres?sslmode=require';
+  const dedicated =
+    'postgresql://notif_user:secret_pass@db.example.supabase.co:5432/handygo_notification?sslmode=require';
 
-  it('falls back to the shared Supabase database and adds its own schema', () => {
-    const url = new URL(resolveNotificationDatabaseUrl(undefined, shared));
+  it('requires DATABASE_URL_NOTIFICATION explicitly without falling back to shared DATABASE_URL', () => {
+    expect(() => resolveNotificationDatabaseUrl(undefined, dedicated)).toThrow(
+      'DATABASE_URL_NOTIFICATION is required',
+    );
+  });
+
+  it.each(['', '   ', undefined])(
+    'treats an empty dedicated override as missing (%s)',
+    (override) => {
+      expect(() => resolveNotificationDatabaseUrl(override, dedicated)).toThrow(
+        'DATABASE_URL_NOTIFICATION is required',
+      );
+    },
+  );
+
+  it('supplies notification_service schema when omitted and preserves SSL options', () => {
+    const url = new URL(resolveNotificationDatabaseUrl(dedicated));
     expect(url.searchParams.get('schema')).toBe('notification_service');
     expect(url.searchParams.get('sslmode')).toBe('require');
     expect(url.hostname).toBe('db.example.supabase.co');
   });
 
-  it.each(['', '   ', undefined])(
-    'treats an empty override as absent (%s)',
-    (override) => {
-      expect(
-        new URL(
-          resolveNotificationDatabaseUrl(override, shared),
-        ).searchParams.get('schema'),
-      ).toBe('notification_service');
-    },
-  );
-
-  it('replaces any other-service schema on the shared URL', () => {
-    expect(
-      new URL(
-        resolveNotificationDatabaseUrl(
-          undefined,
-          `${shared}&schema=catalog_service`,
-        ),
-      ).searchParams.get('schema'),
-    ).toBe('notification_service');
-  });
-
-  it('prioritizes the explicit URL and supplies a missing schema', () => {
+  it('accepts an explicitly matching notification_service schema', () => {
     const url = new URL(
-      resolveNotificationDatabaseUrl(
-        'postgres://local:pass@localhost:5432/override',
-        shared,
-      ),
+      resolveNotificationDatabaseUrl(`${dedicated}&schema=notification_service`),
     );
-    expect(url.pathname).toBe('/override');
     expect(url.searchParams.get('schema')).toBe('notification_service');
   });
 
-  it('preserves an explicitly selected override schema', () => {
-    expect(
-      new URL(
-        resolveNotificationDatabaseUrl(`${shared}&schema=notification_test`),
-      ).searchParams.get('schema'),
-    ).toBe('notification_test');
-  });
+  it.each(['catalog_service', 'notification_test', 'public'])(
+    'rejects non-canonical schema %s',
+    (wrongSchema) => {
+      expect(() =>
+        resolveNotificationDatabaseUrl(`${dedicated}&schema=${wrongSchema}`),
+      ).toThrow('Invalid database schema for notification; expected notification_service');
+    },
+  );
 
-  it('fails closed without configuration or for invalid protocols without echoing credentials', () => {
-    expect(() => resolveNotificationDatabaseUrl()).toThrow('DATABASE_URL');
+  it('fails closed for invalid URLs without echoing credentials', () => {
     expect(() =>
-      resolveNotificationDatabaseUrl('https://user:secret@example.com'),
-    ).toThrow('valid PostgreSQL URL');
+      resolveNotificationDatabaseUrl('https://user:super_secret_pw@example.com/db'),
+    ).toThrow('Invalid PostgreSQL URL for notification');
+    try {
+      resolveNotificationDatabaseUrl('https://user:super_secret_pw@example.com/db');
+    } catch (error) {
+      expect((error as Error).message).not.toContain('super_secret_pw');
+    }
   });
 });

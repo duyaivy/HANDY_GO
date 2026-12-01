@@ -5,10 +5,11 @@ import { OrdersService } from './orders.service.js';
 import { TrustedGatewayGuard } from '../common/guards/trusted-gateway.guard.js';
 import { AdminGuard } from '../common/guards/admin.guard.js';
 import { PaymentRefundClient } from './payment-refund.client.js';
+import { ProposalSourceVerifierService } from '../booking-proposals/services/proposal-source-verifier.service.js';
 
 @Module({
   controllers: [OrdersController, AdminOrdersController],
-  providers: [OrdersService, PaymentRefundClient, TrustedGatewayGuard, AdminGuard],
-  exports: [OrdersService],
+  providers: [OrdersService, PaymentRefundClient, ProposalSourceVerifierService, TrustedGatewayGuard, AdminGuard],
+  exports: [OrdersService, ProposalSourceVerifierService],
 })
 export class OrdersModule {}

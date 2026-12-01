@@ -1,4 +1,9 @@
-import { databasePoolConfig, databasePoolError, runtimeDatabaseUrl } from '@app/database';
+import {
+  databasePoolConfig,
+  databasePoolError,
+  resolveServiceDatabaseConfig,
+  sanitizeDatabaseErrorMessage,
+} from '@app/database';
 import {
   Injectable,
   OnModuleInit,
@@ -17,25 +22,11 @@ export class PrismaService
   public readonly schema: string;
 
   constructor() {
-    const rawUrl = runtimeDatabaseUrl('order', 'postgresql://postgres:postgres@localhost:5432/handygo?schema=order_service');
-
-    let connectionString = rawUrl;
-    let schema = 'order_service';
-
-    try {
-      const url = new URL(rawUrl);
-      const urlSchema = url.searchParams.get('schema');
-      if (urlSchema) {
-        schema = urlSchema;
-      } else {
-        url.searchParams.set('schema', schema);
-        connectionString = url.toString();
-      }
-    } catch {
-      // ignore custom parsing error
-    }
-
-    const adapter = new PrismaPg(databasePoolConfig(connectionString, 'order'), { schema, onPoolError: databasePoolError('order') });
+    const { connectionString, schema } = resolveServiceDatabaseConfig('order', 'order_service');
+    const adapter = new PrismaPg(databasePoolConfig(connectionString, 'order'), {
+      schema,
+      onPoolError: databasePoolError('order'),
+    });
     super({ adapter });
     this.schema = schema;
   }
@@ -46,9 +37,9 @@ export class PrismaService
         await this.$connect();
         this.logger.log('Connected to PostgreSQL (order_service) successfully');
       } catch (error) {
-        this.logger.warn(
-          `Could not connect to PostgreSQL on startup: ${(error as Error).message}`,
-        );
+        const message = sanitizeDatabaseErrorMessage(error);
+        this.logger.error(`Could not connect to PostgreSQL on startup: ${message}`);
+        throw new Error(`Order PrismaService failed to connect to database: ${message}`);
       }
     }
   }

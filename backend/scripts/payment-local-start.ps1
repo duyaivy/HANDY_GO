@@ -76,7 +76,7 @@ foreach ($service in $services) {
         # Keep existing identity/profile data; only messaging uses payment-local overrides.
         $databaseKey = @{ 'auth-service' = 'DATABASE_URL_AUTH'; 'user-trust-service' = 'DATABASE_URL_USER_TRUST' }[$service]
         $serviceCommand = @"
-`$originalDatabase = & $nodeLiteral --env-file=.env -p 'process.env.$databaseKey || process.env.DATABASE_URL || String()'
+`$originalDatabase = & $nodeLiteral --env-file=.env -p 'process.env.$databaseKey || String()'
 if (`$LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(`$originalDatabase)) {
     throw 'Missing original database configuration for $service in .env'
 }

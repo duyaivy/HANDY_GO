@@ -1,5 +1,7 @@
 import { DynamicModule, Global, Module } from '@nestjs/common';
 import { ConfigModule as NestConfigModule } from '@nestjs/config';
+import topology from '../../../deploy/production/services.json' with { type: 'json' };
+import { resolveServiceDatabaseConfig } from '../../database/src/pool.config.js';
 import { ConfigService } from './config.service.js';
 import { validateProductionServiceEndpoints } from './service-endpoints.js';
 
@@ -8,6 +10,20 @@ export interface ConfigModuleOptions {
   defaultPort: number;
   requiredUrls?: string[];
   requiredKeys?: string[];
+}
+
+const topologyServices = topology.services as Record<string, { migration: string | null }>;
+
+export function validateServiceDatabaseEnv(
+  config: Record<string, unknown>,
+  serviceName: string,
+): void {
+  const migrationKey = topologyServices[serviceName]?.migration;
+  if (!migrationKey) return;
+
+  const suffix = migrationKey.toUpperCase().replaceAll('-', '_');
+  const raw = config[`DATABASE_URL_${suffix}`];
+  resolveServiceDatabaseConfig(migrationKey, undefined, typeof raw === 'string' ? raw : '');
 }
 
 @Global()
@@ -81,6 +97,7 @@ export function validateEnvironment(
     }
   }
 
+  validateServiceDatabaseEnv(config, options.serviceName);
   validateProductionServiceEndpoints(config, options.serviceName);
 
   for (const key of options.requiredKeys ?? []) {

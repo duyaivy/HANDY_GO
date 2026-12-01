@@ -1,6 +1,6 @@
 name: handygo-payment-local
 services:
-  postgres:
+  postgres: &postgres
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
@@ -10,12 +10,21 @@ services:
     ports:
       - '127.0.0.1:55434:5432'
     volumes:
-      - payment-local-postgres:/var/lib/postgresql/data
+      - wallet-local-postgres:/var/lib/postgresql/data
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U handygo_local -d handygo_payment_local']
+      test: ['CMD-SHELL', 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
       interval: 3s
       timeout: 3s
       retries: 20
+  postgres-payment:
+    <<: *postgres
+    environment:
+      POSTGRES_USER: payment_local
+      POSTGRES_PASSWORD: payment_local_dev
+      POSTGRES_DB: handygo_payment_service_local
+    ports: ['127.0.0.1:55432:5432']
+    volumes:
+      - payment-service-local-postgres:/var/lib/postgresql/data
   rabbitmq:
     image: rabbitmq:3.13-management-alpine
     restart: unless-stopped
@@ -33,5 +42,6 @@ services:
       timeout: 10s
       retries: 20
 volumes:
-  payment-local-postgres:
+  wallet-local-postgres:
+  payment-service-local-postgres:
   payment-local-rabbitmq:

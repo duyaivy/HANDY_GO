@@ -1,4 +1,9 @@
-import { databasePoolConfig, databasePoolError, runtimeDatabaseUrl } from '@app/database';
+import {
+  databasePoolConfig,
+  databasePoolError,
+  resolveServiceDatabaseConfig,
+  sanitizeDatabaseErrorMessage,
+} from '@app/database';
 import {
   Injectable,
   OnModuleInit,
@@ -14,21 +19,31 @@ export class PrismaService
   implements OnModuleInit, OnModuleDestroy
 {
   private readonly logger = new Logger(PrismaService.name);
+  public readonly schema: string;
 
   constructor() {
-    const connectionString = runtimeDatabaseUrl('bidding', 'postgresql://postgres:postgres@localhost:5432/handygo?schema=bidding_service');
-    const adapter = new PrismaPg(databasePoolConfig(connectionString, 'bidding'), { onPoolError: databasePoolError('bidding') });
+    const { connectionString, schema } = resolveServiceDatabaseConfig(
+      'bidding',
+      'bidding_service',
+    );
+    const adapter = new PrismaPg(databasePoolConfig(connectionString, 'bidding'), {
+      schema,
+      onPoolError: databasePoolError('bidding'),
+    });
     super({ adapter });
+    this.schema = schema;
   }
 
   async onModuleInit(): Promise<void> {
-    try {
-      await this.$connect();
-      this.logger.log('Connected to PostgreSQL (bidding_service) successfully');
-    } catch (error) {
-      this.logger.warn(
-        `Could not connect to PostgreSQL on startup: ${(error as Error).message}`,
-      );
+    if (process.env.NODE_ENV !== 'test') {
+      try {
+        await this.$connect();
+        this.logger.log('Connected to PostgreSQL (bidding_service) successfully');
+      } catch (error) {
+        const message = sanitizeDatabaseErrorMessage(error);
+        this.logger.error(`Could not connect to PostgreSQL on startup: ${message}`);
+        throw new Error(`Bidding PrismaService failed to connect to database: ${message}`);
+      }
     }
   }
 

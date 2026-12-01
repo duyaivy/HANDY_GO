@@ -3,7 +3,7 @@
 import fcntl
 import datetime
 import ipaddress
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 import hashlib
 import json
 import os
@@ -332,6 +332,18 @@ def validate_service_endpoints(values, registry):
         raise ValueError('AI_SERVICE_URL must be the external HTTPS origin of the deployed AI service')
 
 
+def _expected_schema(service):
+    return 'message' if service == 'message' else service.replace('-', '_') + '_service'
+
+
+def _service_db_suffixes():
+    return {
+        name: item['migration'].upper().replace('-', '_')
+        for name, item in _SERVICE_REGISTRY.items()
+        if item.get('migration') is not None
+    }
+
+
 def validate_env(path):
     values = {}
     for line in path.read_text().splitlines():
@@ -343,15 +355,23 @@ def validate_env(path):
         if value.startswith(('"', "'")) or 'REPLACE_' in value or '\r' in line:
             raise ValueError('ENV requires literal, unquoted values and real configuration')
         values[key] = value
-    required = ('DATABASE_URL', 'RABBITMQ_URL', 'REDIS_URL', 'OTP_SECRET', 'INTERNAL_SERVICE_SECRET',
+    if values.get('DATABASE_URL', '').strip() or values.get('DIRECT_URL', '').strip():
+        raise ValueError('Global DATABASE_URL and DIRECT_URL are prohibited; configure service-specific URLs')
+    db_suffixes = _service_db_suffixes()
+    db_required = tuple('DATABASE_URL_' + suffix for suffix in db_suffixes.values())
+    required = (*db_required, 'RABBITMQ_URL', 'REDIS_URL', 'OTP_SECRET', 'INTERNAL_SERVICE_SECRET',
                 'JWT_PUBLIC_KEY', 'JWT_PRIVATE_KEY', 'SMTP_USER', 'SMTP_PASS',
                 'CLOUDINARY_CLOUD_NAME', 'CLOUDINARY_API_KEY', 'CLOUDINARY_API_SECRET')
     if any(not values.get(key, '').strip() for key in required) or values.get('NODE_ENV') != 'production':
         raise ValueError('Missing required production configuration')
+    expected_by_suffix = {item['migration'].upper().replace('-', '_'): _expected_schema(item['migration'])
+                          for item in _SERVICE_REGISTRY.values() if item.get('migration') is not None}
     for key, value in values.items():
-        if key in ('DATABASE_URL', 'DIRECT_URL') or key.startswith(('DATABASE_URL_', 'DIRECT_URL_')):
+        if key.startswith(('DATABASE_URL_', 'DIRECT_URL_')):
             if not value.strip():
                 continue
+            prefix = 'DATABASE_URL_' if key.startswith('DATABASE_URL_') else 'DIRECT_URL_'
+            suffix = key[len(prefix):]
             try:
                 url = urlsplit(value.strip())
                 if (url.scheme not in ('postgres', 'postgresql') or not url.hostname
@@ -359,6 +379,11 @@ def validate_env(path):
                     raise ValueError()
             except ValueError:
                 raise ValueError(f'{key}: valid PostgreSQL endpoint required') from None
+            expected = expected_by_suffix.get(suffix)
+            if expected:
+                schemas = parse_qs(url.query, keep_blank_values=True).get('schema')
+                if schemas and schemas != [expected]:
+                    raise ValueError(f'{key}: invalid schema; expected {expected}')
     if not values['RABBITMQ_URL'].startswith('amqps://') or not values['REDIS_URL'].startswith('rediss://'):
         raise ValueError('Cloud RabbitMQ and Redis must use TLS')
     if any(len(values[key]) < 32 for key in ('OTP_SECRET', 'INTERNAL_SERVICE_SECRET')):
@@ -396,9 +421,79 @@ class Host:
                 raise ValueError('Only digest references are accepted')
         self.env = {**os.environ, 'APP_IMAGE': self.manifest['app_image'],
                     'NGINX_IMAGE': self.manifest['nginx_image'], 'APP_ENV_FILE': str(self.bundle / 'shared.env'),
+                    'SERVICE_ENV_DIR': str(self.bundle / 'service-envs'),
                     'PRIVATE_IP': self.metadata['private_ip'], 'COMPOSE_PROFILES': ''}
         self.command = ['docker', 'compose', '--project-name', 'handygo', '--env-file', '/dev/null',
                         '-f', str(self.bundle / 'compose.production.yml'), '--profile', role]
+
+    @staticmethod
+    def _write_env_file(path, lines):
+        content = ''.join(f'{line}\n' for line in lines)
+        if path.is_file() and path.read_text() == content:
+            return
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        descriptor, filename = tempfile.mkstemp(prefix='.' + path.name, dir=path.parent)
+        temporary = Path(filename)
+        try:
+            with os.fdopen(descriptor, 'w') as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                stream.write(content)
+                stream.flush()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def _prepare_isolated_env_files(self):
+        shared_path = self.bundle / 'shared.env'
+        if not shared_path.is_file():
+            return
+        raw_lines = [line for line in shared_path.read_text().splitlines() if line and not line.startswith('#') and '=' in line]
+        registry = self.manifest.get('services', _SERVICE_REGISTRY)
+        for name in self.names:
+            if name == 'nginx':
+                continue
+            migration_key = (registry.get(name) or _SERVICE_REGISTRY.get(name) or {}).get('migration')
+            own_suffix = migration_key.upper().replace('-', '_') if migration_key else None
+            own_db_key = f'DATABASE_URL_{own_suffix}' if own_suffix else None
+            own_pool_keys = {f'DB_POOL_MAX_{own_suffix}', f'DB_POOL_GROUP_{own_suffix}', f'DB_POOL_REPLICAS_{own_suffix}'} if own_suffix else set()
+            filtered = []
+            for line in raw_lines:
+                key = line.partition('=')[0]
+                if key in ('DATABASE_URL', 'DIRECT_URL') or key.startswith(('DIRECT_URL_', 'DB_DDL_VERIFIED_')):
+                    continue
+                if key.startswith('DATABASE_URL_') and key != own_db_key:
+                    continue
+                if key.startswith(('DB_POOL_MAX_', 'DB_POOL_GROUP_', 'DB_POOL_REPLICAS_')) and key not in own_pool_keys:
+                    continue
+                filtered.append(line)
+            target = self.bundle / 'service-envs' / f'{name}.env'
+            self._write_env_file(target, filtered)
+
+    def _host_preflight_env_file(self):
+        shared_path = self.bundle / 'shared.env'
+        raw_lines = [line for line in shared_path.read_text().splitlines() if line and not line.startswith('#') and '=' in line]
+        allowed_db_keys = {'DATABASE_URL_' + svc.upper().replace('-', '_') for svc in MIGRATIONS.get(self.role, ())}
+        filtered = [
+            line for line in raw_lines
+            if not (line.partition('=')[0] in ('DATABASE_URL', 'DIRECT_URL')
+                    or line.partition('=')[0].startswith(('DIRECT_URL_', 'DB_DDL_VERIFIED_'))
+                    or (line.partition('=')[0].startswith('DATABASE_URL_') and line.partition('=')[0] not in allowed_db_keys))
+        ]
+        target = self.bundle / 'host-preflight.env'
+        self._write_env_file(target, filtered)
+        return target
+
+    def _migration_env_file(self, service):
+        shared_path = self.bundle / 'shared.env'
+        raw_lines = [line for line in shared_path.read_text().splitlines() if line and not line.startswith('#') and '=' in line]
+        suffix = service.upper().replace('-', '_')
+        direct = f'DIRECT_URL_{suffix}'
+        endpoint = direct if any(line.startswith(direct + '=') and line.partition('=')[2].strip() for line in raw_lines) else f'DATABASE_URL_{suffix}'
+        allowed = {'NODE_ENV', endpoint}
+        filtered = [line for line in raw_lines if line.partition('=')[0] in allowed]
+        target = self.bundle / 'migration-envs' / f'{service}.env'
+        self._write_env_file(target, filtered)
+        return target
 
     def compose(self, *args, label=None):
         return run([*self.command, *args], self.env, label=label or f'{self.role} compose {shlex.join(args)}')
@@ -694,6 +789,7 @@ class Host:
         if onboard_vps4:
             state['onboarding'] = True
         if self.manifest.get('container_verification_version') == 1:
+            self._prepare_isolated_env_files()
             state['container_evidence'] = self._capture_baseline()
         write(ROOT / 'pending.json', state)
         staged = staging_records(self.role).get(self.release_id)
@@ -703,9 +799,10 @@ class Host:
         return {'previous': stable, 'previous_manifest': previous if stable else None,
                 'migration_hash': previous['migration_hash'] if stable else None}
 
-    def validate_bundle(self):
+    def validate_bundle(self, *, historical=False):
         path = self.bundle / 'shared.env'
-        validate_env(path)
+        if not historical:
+            validate_env(path)
         if hashlib.sha256(path.read_bytes()).hexdigest() != self.manifest['config_sha256']:
             raise ValueError('Shared ENV fingerprint mismatch')
         for name, digest in self.manifest['files'].items():
@@ -786,6 +883,7 @@ class Host:
     def prepare(self, transaction):
         self.owner(transaction)
         self.validate_bundle()
+        self._prepare_isolated_env_files()
         version = run(['docker', 'compose', 'version', '--short'])
         match = re.match(r'v?(\d+)\.(\d+)', version)
         if not match or tuple(map(int, match.groups())) < (2, 30):
@@ -831,10 +929,11 @@ class Host:
                          'message-service', '--input-type=module', '-e', script, self.role,
                          label='vps4 validate candidate ENV dependencies (no application writes)')
             return
+        preflight_env = self._host_preflight_env_file()
         run(['docker', 'run', '--rm', '--pull=never', '--network', 'handygo_default',
              '--user', '1000:1000', '--read-only', '--memory=128m', '--memory-swap=256m', '--cpus=0.25',
              '--pids-limit=64', '--cap-drop=ALL', '--security-opt=no-new-privileges',
-             '--env-file', str(self.bundle / 'shared.env'),
+             '--env-file', str(preflight_env),
              '-e', 'NODE_OPTIONS=--max-old-space-size=64',
              self.manifest['app_image'], 'node', '--input-type=module', '-e', script, self.role],
             label=f'{self.role} validate candidate ENV dependencies (no application writes)')
@@ -843,6 +942,7 @@ class Host:
         state = self.owner(transaction)
         if state.get('phase', 'SNAPSHOT') not in ('SNAPSHOT', 'APPLYING'):
             raise RuntimeError('Cannot apply a terminal or verified transaction')
+        self._prepare_isolated_env_files()
         tracked = self.manifest.get('container_verification_version') == 1
         evidence = state.get('container_evidence') if tracked else None
         if tracked and not evidence:
@@ -866,9 +966,10 @@ class Host:
                 write(ROOT / 'pending.json', state)
             self.compose('stop', *self.names)
             for service in migrations:
+                migration_env = self._migration_env_file(service)
                 run(['docker', 'run', '--rm', '--memory=384m', '--memory-swap=768m',
                      '--pids-limit=100', '--cap-drop=ALL', '--security-opt=no-new-privileges',
-                     '--env-file', str(self.bundle / 'shared.env'), '-e', 'NODE_OPTIONS=--max-old-space-size=192', '-e', 'HANDYGO_MIGRATION=1',
+                     '--env-file', str(migration_env), '-e', 'NODE_OPTIONS=--max-old-space-size=192', '-e', 'HANDYGO_MIGRATION=1',
                      self.manifest['migration_image'], 'pnpm', 'run', f'prisma:migrate:{service}'],
                     label=f'{self.role} migrate {service}')
         order = sorted(self.names, key=lambda n: {'user-trust-service': -3, 'auth-service': -2,
@@ -969,7 +1070,8 @@ class Host:
             write(ROOT / 'pending.json', state)
             return {'rollback': 'NO_PREVIOUS_RELEASE', 'release_id': None}
         old = Host(self.role, state['previous']['release_id'])
-        old.validate_bundle()
+        old.validate_bundle(historical=True)
+        old._prepare_isolated_env_files()
         if not rollback_migrations_compatible(self.manifest, old.manifest):
             raise RuntimeError('MANUAL_INTERVENTION_REQUIRED: migration compatibility is not proven')
         state.pop('verification', None)

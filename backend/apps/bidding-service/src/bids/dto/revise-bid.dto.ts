@@ -26,7 +26,7 @@ export class ReviseBidDto {
   @ApiPropertyOptional({
     description: 'Mức giá báo mới sau khi điều chỉnh (VNĐ)',
     example: 220000,
-    minimum: 1000,
+    minimum: 1,
     maximum: 9999999999,
   })
   @IsOptional()
@@ -35,7 +35,7 @@ export class ReviseBidDto {
     { maxDecimalPlaces: 2 },
     { message: 'Báo giá không được có quá 2 chữ số thập phân' },
   )
-  @Min(1000, { message: 'Báo giá phải tối thiểu là 1,000 VND' })
+  @Min(1)
   @Max(9999999999, { message: 'Báo giá không được vượt quá 9,999,999,999 VND' })
   amount?: number;
 

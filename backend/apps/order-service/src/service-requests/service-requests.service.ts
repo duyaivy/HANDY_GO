@@ -20,6 +20,7 @@ import {
 import { UpdateServiceRequestDto } from './dto/update-service-request.dto.js';
 import { QueryServiceRequestDto } from './dto/query-service-request.dto.js';
 import { PricingEstimatorService } from './services/pricing-estimator.service.js';
+import { CatalogPricingClient } from './services/catalog-pricing.client.js';
 
 @Injectable()
 export class ServiceRequestsService {
@@ -30,14 +31,15 @@ export class ServiceRequestsService {
     private readonly outboxRepo: OrderOutboxRepository,
     @Optional()
     private readonly pricingEstimator?: PricingEstimatorService,
+    private readonly catalogPricing?: CatalogPricingClient,
   ) { }
 
   /**
    * Authoritative server-side reference price resolution (HG96-REM-01, HG96-REM-04).
    * Never trust client-supplied reference prices as authoritative.
-   * 1. PricingEstimatorService (AI semantic similarity)
-   * 2. Direct catalog fallback using schema-qualified catalog_service.services table
-   * 3. Documented system fallback (150,000 - 350,000 VND)
+   * 1. PricingEstimatorService (AI semantic similarity via Catalog internal API)
+   * 2. CatalogPricingClient internal REST fallback
+   * 3. Documented system fallback (150,000 - 350,000 VND) for draft estimation only
    */
   private async resolveReferencePrices(
     serviceId?: string | null,
@@ -72,30 +74,21 @@ export class ServiceRequestsService {
         }
       }
 
-      // 2. Direct catalog fallback using schema-qualified catalog_service.services table (HG96-REM-02)
+      // 2. Catalog internal API fallback when PricingEstimatorService is unavailable
       if (
-        resolvedMin === undefined ||
-        resolvedMax === undefined ||
-        !Number.isFinite(resolvedMin) ||
-        !Number.isFinite(resolvedMax) ||
-        resolvedMin <= 0 ||
-        resolvedMin >= resolvedMax
+        (resolvedMin === undefined ||
+          resolvedMax === undefined ||
+          !Number.isFinite(resolvedMin) ||
+          !Number.isFinite(resolvedMax) ||
+          resolvedMin <= 0 ||
+          resolvedMin >= resolvedMax) &&
+        this.catalogPricing
       ) {
         try {
-          const rows = await this.prisma.$queryRaw<
-            Array<{
-              base_price_min: number | null;
-              base_price_max: number | null;
-            }>
-          >`
-            SELECT base_price_min, base_price_max
-            FROM "catalog_service"."services"
-            WHERE id = ${serviceId}::uuid
-            LIMIT 1
-          `;
-          if (rows.length > 0) {
-            const bMin = rows[0].base_price_min != null ? Number(rows[0].base_price_min) : undefined;
-            const bMax = rows[0].base_price_max != null ? Number(rows[0].base_price_max) : undefined;
+          const pricing = await this.catalogPricing.getServicePricing(serviceId);
+          if (pricing) {
+            const bMin = pricing.basePriceMin != null ? Number(pricing.basePriceMin) : undefined;
+            const bMax = pricing.basePriceMax != null ? Number(pricing.basePriceMax) : undefined;
             if (bMin !== undefined && bMax !== undefined && bMin > 0 && bMin < bMax) {
               resolvedMin = Math.round(bMin);
               resolvedMax = Math.round(bMax);
@@ -762,6 +755,12 @@ export class ServiceRequestsService {
     // Fail-fast validation before acquiring transaction lock
     this.validatePublishableDraft(initialRequest);
 
+    if (!this.catalogPricing) {
+      throw new AppException(HttpStatus.SERVICE_UNAVAILABLE, ORDER_ERROR_CODES.SERVICE_UNAVAILABLE,
+        'Catalog pricing could not be verified. Please retry publication.');
+    }
+    const minimumBidPriceSnapshot = await this.catalogPricing.getMinimumPrice(initialRequest.serviceId!);
+
     const now = new Date();
     const biddingClosesAt = new Date(
       now.getTime() +
@@ -775,13 +774,11 @@ export class ServiceRequestsService {
     return this.prisma.$transaction(async (tx) => {
       // 1. Pessimistic row-level locking
       if (typeof tx.$queryRaw === 'function') {
-        try {
-          await tx.$queryRaw`
-            SELECT id FROM order_service.service_requests
-            WHERE id = ${id}::uuid
-            FOR UPDATE
-          `;
-        } catch { }
+        await tx.$queryRaw`
+          SELECT id FROM order_service.service_requests
+          WHERE id = ${id}::uuid
+          FOR UPDATE
+        `;
       }
 
       // 2. Re-read the latest state after acquiring the lock to prevent TOCTOU race with updateDraft
@@ -817,6 +814,11 @@ export class ServiceRequestsService {
       // 3. Re-validate all required fields on the locked row inside the transaction
       this.validatePublishableDraft(lockedRequest);
 
+      if (lockedRequest.serviceId !== initialRequest.serviceId) {
+        throw new AppException(HttpStatus.CONFLICT, ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+          'Catalog service changed while publishing. Reload the draft and retry.');
+      }
+
       // 4. Update status with version CAS guard
       const updateResult = await tx.serviceRequest.updateMany({
         where: {
@@ -827,6 +829,7 @@ export class ServiceRequestsService {
         data: {
           status: RequestStatus.open_for_bidding,
           publishedAt: now,
+          minimumBidPriceSnapshot,
           biddingClosesAt,
           selectionExpiresAt,
           version: { increment: 1 },

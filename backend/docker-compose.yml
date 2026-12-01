@@ -44,7 +44,6 @@ x-development-environment: &development-environment
   CHOKIDAR_USEPOLLING: 'true'
   CHOKIDAR_INTERVAL: '500'
   WATCHPACK_POLLING: 'true'
-  DATABASE_URL: ${DATABASE_URL}
   REDIS_URL: ${REDIS_URL:-redis://redis:6379}
   RABBITMQ_URL: ${RABBITMQ_URL:-amqp://handygo:handygo@rabbitmq:5672}
   INTERNAL_SERVICE_SECRET: ${INTERNAL_SERVICE_SECRET:-handy-go-internal-service-secret-key-12345}
@@ -103,8 +102,8 @@ services:
     environment:
       <<: *development-environment
       NEST_PROJECT: auth-service
+      DATABASE_URL_AUTH: ${DATABASE_URL_AUTH:-}
       PORT: '3001'
-      DATABASE_URL_AUTH: ${DATABASE_URL_AUTH}
       SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
       SMTP_PORT: ${SMTP_PORT:-465}
       SMTP_SECURE: ${SMTP_SECURE:-true}
@@ -132,9 +131,9 @@ services:
     environment:
       <<: *development-environment
       NEST_PROJECT: user-trust-service
+      DATABASE_URL_USER_TRUST: ${DATABASE_URL_USER_TRUST:-}
       PORT: '3002'
       AUTH_SERVICE_URL: http://auth-service:3001
-      DATABASE_URL_USER_TRUST: ${DATABASE_URL_USER_TRUST}
       CATALOG_SERVICE_URL: http://catalog-service:3003
       ORDER_SERVICE_URL: http://order-service:3004
       AI_SERVICE_URL: ${AI_SERVICE_URL:-http://host.docker.internal:8000}
@@ -150,6 +149,7 @@ services:
     environment:
       <<: *development-environment
       NEST_PROJECT: catalog-service
+      DATABASE_URL_CATALOG: ${DATABASE_URL_CATALOG:-}
       PORT: '3003'
     ports:
       - '3003:3003'
@@ -163,6 +163,7 @@ services:
     environment:
       <<: *development-environment
       NEST_PROJECT: order-service
+      DATABASE_URL_ORDER: ${DATABASE_URL_ORDER:-}
       PORT: '3004'
       ORDER_ENABLE_MOCK_VERIFIER: ${ORDER_ENABLE_MOCK_VERIFIER:-true}
       BIDDING_SERVICE_URL: http://bidding-service:3005
@@ -187,6 +188,7 @@ services:
     environment:
       <<: *development-environment
       NEST_PROJECT: bidding-service
+      DATABASE_URL_BIDDING: ${DATABASE_URL_BIDDING:-}
       PORT: '3005'
       ORDER_SERVICE_URL: http://order-service:3004
       USER_TRUST_SERVICE_URL: http://user-trust-service:3002
@@ -198,6 +200,7 @@ services:
     environment:
       <<: *development-environment
       NEST_PROJECT: matching-service
+      DATABASE_URL_MATCHING: ${DATABASE_URL_MATCHING:-}
       PORT: '3006'
       USER_TRUST_SERVICE_URL: http://user-trust-service:3002
       AI_SERVICE_URL: ${AI_SERVICE_URL:-http://host.docker.internal:8000}
@@ -212,6 +215,7 @@ services:
     environment:
       <<: *development-environment
       NEST_PROJECT: payment-service
+      DATABASE_URL_PAYMENT: ${DATABASE_URL_PAYMENT:-}
       PORT: '3007'
     ports:
       - '3007:3007'
@@ -236,8 +240,8 @@ services:
     environment:
       <<: *development-environment
       NEST_PROJECT: notification-service
-      PORT: '3008'
       DATABASE_URL_NOTIFICATION: ${DATABASE_URL_NOTIFICATION:-}
+      PORT: '3008'
       NOTIFICATION_EVENTS_ENABLED: ${NOTIFICATION_EVENTS_ENABLED:-true}
       NOTIFICATION_EVENT_PREFETCH: ${NOTIFICATION_EVENT_PREFETCH:-10}
       NOTIFICATION_EVENT_POLICIES: ${NOTIFICATION_EVENT_POLICIES:-'{"events":{"bid.submitted":{"mode":"optional","roles":["customer"]},"bid.revised":{"mode":"optional","roles":["customer"]},"matching.eligible_workers.ready":{"mode":"optional","roles":["worker"]},"booking_proposal.created":{"mode":"mandatory","roles":["worker"]},"matching.completed":{"mode":"optional","roles":["customer"]}},"transitions":{}}'}
@@ -261,6 +265,7 @@ services:
     environment:
       <<: *development-environment
       NEST_PROJECT: wallet-service
+      DATABASE_URL_WALLET: ${DATABASE_URL_WALLET:-}
       PORT: '3009'
       USER_TRUST_SERVICE_URL: http://user-trust-service:3002
       WALLET_WITHDRAWALS_ENABLED: ${WALLET_WITHDRAWALS_ENABLED:-false}
@@ -276,6 +281,7 @@ services:
     environment:
       <<: *development-environment
       NEST_PROJECT: tracking-service
+      DATABASE_URL_TRACKING: ${DATABASE_URL_TRACKING:-}
       PORT: '3010'
     ports:
       - '3010:3010'
@@ -289,10 +295,9 @@ services:
     environment:
       <<: *development-environment
       NEST_PROJECT: message-service
+      DATABASE_URL_MESSAGE: ${DATABASE_URL_MESSAGE:-}
       PORT: '3009'
       MESSAGE_CURSOR_SECRET: ${MESSAGE_CURSOR_SECRET:-handy-go-message-cursor-secret-development-only-32-chars}
-      DATABASE_URL_MESSAGE: ${DATABASE_URL_MESSAGE:-${DATABASE_URL}}
-      DIRECT_URL_MESSAGE: ${DIRECT_URL_MESSAGE:-${DATABASE_URL}}
       BIDDING_SERVICE_URL: http://bidding-service:3005
       ORDER_SERVICE_URL: http://order-service:3004
       AUTH_SERVICE_URL: http://auth-service:3001

@@ -43,6 +43,14 @@ export class ServiceRequestResponseDto {
   @ApiPropertyOptional()
   aiRefPriceMax?: string | null;
 
+  @ApiPropertyOptional({
+    description: 'Frozen mandatory minimum in whole VND. Null for legacy requests and drafts.',
+    type: String,
+    example: '150000',
+    nullable: true,
+  })
+  minimumBidPriceSnapshot?: string | null;
+
   @ApiPropertyOptional()
   addressText?: string | null;
 

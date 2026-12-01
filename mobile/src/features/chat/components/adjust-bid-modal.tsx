@@ -18,6 +18,8 @@ import { CloseIcon } from '@/components/ui/icons/handy-icons';
 import { PriceSuggestions } from '@/features/bidding/components/price-suggestions';
 import { useBidDetail, useReviseBid } from '@/features/bidding/hooks/use-worker-bidding';
 import { workerBiddingKeys } from '@/features/candidates/hooks/candidate-query-keys';
+import { RequestPricingStatus } from '@/features/orders/components/request-pricing-status';
+import { MAX_VND_AMOUNT, priceValidationError, useRequestPricing } from '@/features/orders/hooks/use-request-pricing';
 
 export type AdjustBidModalProps = {
   visible: boolean;
@@ -30,8 +32,6 @@ export type AdjustBidModalProps = {
 
 const MAX_REVISIONS = 5;
 const COOLDOWN_MS = 120000; // 2 minutes per contract
-const MIN_AMOUNT = 1000;
-const MAX_AMOUNT = 500000000;
 
 function formatCurrency(num: number): string {
   return `${num.toLocaleString('vi-VN')} đ`;
@@ -46,6 +46,7 @@ function AdjustBidModalContent({
 }: Omit<AdjustBidModalProps, 'visible'>) {
   const queryClient = useQueryClient();
   const reviseBidMutation = useReviseBid(requestId);
+  const pricing = useRequestPricing(requestId);
 
   const revisionsCount = bid.revisionsCount ?? 0;
   const revisionsLeft = Math.max(0, MAX_REVISIONS - revisionsCount);
@@ -61,10 +62,10 @@ function AdjustBidModalContent({
 
   const [userAmountStr, setUserAmountStr] = React.useState<string | null>(null);
   const [userMessage, setUserMessage] = React.useState<string | null>(null);
-  const [validationError, setValidationError] = React.useState<string | null>(null);
-
   const amountStr = userAmountStr ?? String(effectiveBid.amount);
   const message = userMessage ?? (effectiveBid.message || '');
+  const numericAmount = Number(amountStr);
+  const validationError = amountStr ? priceValidationError(amountStr, pricing.minimum) : null;
 
   // 2-minute cooldown tracking between revisions
   // Rule: 1st revision (revisionsCount === 0) has NO cooldown based on submission time.
@@ -96,26 +97,12 @@ function AdjustBidModalContent({
 
   const isCooldownActive = cooldownRemainingSec > 0;
   const isSubmitting = reviseBidMutation.isPending;
-  const submitDisabled = isMaxRevisions || isCooldownActive || isSubmitting || isDetailLoading || isDetailError;
-
-  const handleAmountChange = (text: string) => {
-    const numeric = text.replace(/\D/g, '');
-    setUserAmountStr(numeric);
-    if (validationError) {
-      setValidationError(null);
-    }
-  };
+  const editingDisabled = isMaxRevisions || isCooldownActive || isSubmitting || isDetailLoading || isDetailError;
+  const submitDisabled = editingDisabled || !pricing.canSubmit || !amountStr || Boolean(validationError);
 
   const handleSubmit = async () => {
-    const numericAmount = Number(amountStr);
-    if (Number.isNaN(numericAmount) || numericAmount < MIN_AMOUNT) {
-      setValidationError(`Số tiền tối thiểu là ${formatCurrency(MIN_AMOUNT)}`);
+    if (submitDisabled)
       return;
-    }
-    if (numericAmount > MAX_AMOUNT) {
-      setValidationError(`Số tiền tối đa là ${formatCurrency(MAX_AMOUNT)}`);
-      return;
-    }
 
     try {
       const cleanMessage = message.trim();
@@ -134,6 +121,9 @@ function AdjustBidModalContent({
       onClose();
     }
     catch (err: any) {
+      if (pricing.applyMinimumError(err) !== null) {
+        return;
+      }
       const isConflict = err?.statusCode === 409 || err?.response?.status === 409 || err?.status === 409;
       if (isConflict) {
         void queryClient.invalidateQueries({
@@ -265,12 +255,13 @@ function AdjustBidModalContent({
           <Text style={{ fontSize: 14, fontWeight: '600', color: '#334155', marginBottom: 8 }}>
             Mức giá mới (VNĐ) *
           </Text>
+          <RequestPricingStatus pricing={pricing} />
           <TextInput
             value={amountStr}
-            onChangeText={handleAmountChange}
+            onChangeText={setUserAmountStr}
             placeholder="Nhập số tiền (VNĐ)"
             keyboardType="numeric"
-            editable={!submitDisabled}
+            editable={!editingDisabled}
             style={{
               borderWidth: 1,
               borderColor: validationError ? '#EF4444' : '#CBD5E1',
@@ -279,7 +270,7 @@ function AdjustBidModalContent({
               paddingVertical: 12,
               fontSize: 16,
               color: '#0F172A',
-              backgroundColor: submitDisabled ? '#F8FAFC' : 'white',
+              backgroundColor: editingDisabled ? '#F8FAFC' : 'white',
             }}
           />
           {validationError
@@ -295,9 +286,9 @@ function AdjustBidModalContent({
             )}
           <PriceSuggestions
             value={amountStr}
-            maxAmount={MAX_AMOUNT}
-            disabled={submitDisabled}
-            onSelect={handleAmountChange}
+            maxAmount={MAX_VND_AMOUNT}
+            disabled={editingDisabled}
+            onSelect={setUserAmountStr}
           />
         </View>
 
@@ -313,7 +304,7 @@ function AdjustBidModalContent({
             multiline
             numberOfLines={3}
             maxLength={500}
-            editable={!submitDisabled}
+            editable={!editingDisabled}
             style={{
               borderWidth: 1,
               borderColor: '#CBD5E1',
@@ -324,7 +315,7 @@ function AdjustBidModalContent({
               color: '#0F172A',
               minHeight: 70,
               textAlignVertical: 'top',
-              backgroundColor: submitDisabled ? '#F8FAFC' : 'white',
+              backgroundColor: editingDisabled ? '#F8FAFC' : 'white',
             }}
           />
         </View>
@@ -376,7 +367,7 @@ export function AdjustBidModal({
         style={{ flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.5)', justifyContent: 'center', padding: 20 }}
       >
         <AdjustBidModalContent
-          key={`${bid.id}-${bid.version}`}
+          key={`${requestId}-${bid.id}-${bid.version}`}
           onClose={onClose}
           bid={bid}
           requestId={requestId}

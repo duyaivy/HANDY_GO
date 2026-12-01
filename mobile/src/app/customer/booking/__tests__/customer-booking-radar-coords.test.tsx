@@ -122,7 +122,7 @@ describe('customerBookingRadar - Coordinates Validation & Lifecycle Isolation (P
 
       // Request B resolves and flies to B's coordinates
       await waitFor(() => {
-        expect(getDetailSpy).toHaveBeenCalledWith('req-B-456');
+        expect(getDetailSpy).toHaveBeenCalledWith('req-B-456', expect.any(AbortSignal));
         expect(mockFlyTo).toHaveBeenCalledWith(
           { latitude: 10.7769, longitude: 106.7009 },
           12.0,
@@ -184,13 +184,13 @@ describe('customerBookingRadar - Coordinates Validation & Lifecycle Isolation (P
         // Notice of unverified location should be visible
         expect(screen.getByTestId('unverified-location-notice')).toBeOnTheScreen();
         expect(screen.getByText(/Chưa có vị trí chính xác • Nhấn nút GPS để định vị/)).toBeOnTheScreen();
+        expect(useBookingDraftStore.getState().addressText).toBe('Khu công nghệ cao Hòa Lạc, Hà Nội');
       });
 
       // Draft store should NOT be contaminated with fake Da Nang (16.0748, 108.1499)
       const currentDraft = useBookingDraftStore.getState();
       expect(currentDraft.latitude).not.toBe(16.0748);
       expect(currentDraft.longitude).not.toBe(108.1499);
-      expect(currentDraft.addressText).toBe('Khu công nghệ cao Hòa Lạc, Hà Nội');
     });
 
     it('P2-RC-03: ignores stale route params from Request A when activeRequestId is Request B', async () => {

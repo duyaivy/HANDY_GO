@@ -7,6 +7,7 @@ export * from './events/event-patterns.js';
 export * from './events/order-tracking-payloads.js';
 export * from './events/domain-event.js';
 export * from './errors/app-error.js';
+export * from './money/vnd.js';
 export * from './filters/http-exception.filter.js';
 export * from './outbox/index.js';
 export * from './templates/index.js';

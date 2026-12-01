@@ -15,17 +15,36 @@ async function http(url, expected = 200, headers = {}) {
 try {
   await http(`http://127.0.0.1:${process.env.PORT}/health`);
   const database = {
-    'auth-service': [process.env.DATABASE_URL_AUTH?.trim() || process.env.DATABASE_URL, 'SELECT count(*) FROM auth_service.roles'],
-    'user-trust-service': [process.env.DATABASE_URL_USER_TRUST?.trim() || process.env.DATABASE_URL, 'SELECT 1 FROM user_trust_service.users LIMIT 1'],
-    'catalog-service': [process.env.DATABASE_URL_CATALOG?.trim() || process.env.DATABASE_URL, 'SELECT 1 FROM catalog_service.outbox_events LIMIT 1'],
-    'message-service': [process.env.DATABASE_URL_MESSAGE?.trim() || process.env.DATABASE_URL, 'SELECT 1 FROM message.conversations LIMIT 1'],
+    'auth-service': [process.env.DATABASE_URL_AUTH?.trim(), 'SELECT count(*) FROM auth_service.roles'],
+    'user-trust-service': [process.env.DATABASE_URL_USER_TRUST?.trim(), 'SELECT 1 FROM user_trust_service.users LIMIT 1'],
+    'catalog-service': [process.env.DATABASE_URL_CATALOG?.trim(), 'SELECT 1 FROM catalog_service.outbox_events LIMIT 1'],
+    'order-service': [process.env.DATABASE_URL_ORDER?.trim(), 'SELECT 1 FROM order_service.service_requests LIMIT 1'],
+    'bidding-service': [process.env.DATABASE_URL_BIDDING?.trim(), 'SELECT 1 FROM bidding_service.bidding_rounds LIMIT 1'],
+    'matching-service': [process.env.DATABASE_URL_MATCHING?.trim(), 'SELECT 1 FROM matching_service.match_runs LIMIT 1'],
+    'payment-service': [process.env.DATABASE_URL_PAYMENT?.trim(), 'SELECT 1 FROM payment_service.payments LIMIT 1'],
+    'wallet-service': [process.env.DATABASE_URL_WALLET?.trim(), 'SELECT 1 FROM wallet_service.wallets LIMIT 1'],
+    'tracking-service': [process.env.DATABASE_URL_TRACKING?.trim(), 'SELECT 1 FROM tracking_service.tracking_flows LIMIT 1'],
+    'notification-service': [process.env.DATABASE_URL_NOTIFICATION?.trim(), 'SELECT 1 FROM notification_service.notifications LIMIT 1'],
+    'message-service': [process.env.DATABASE_URL_MESSAGE?.trim(), 'SELECT 1 FROM message.conversations LIMIT 1'],
   }[service];
   if (database) {
+    if (!database[0]) throw new Error(`Missing dedicated database URL for ${service}`);
     probe = 'database SQL';
     const { default: pg } = await import('pg');
     const client = new pg.Client({ connectionString: database[0], connectionTimeoutMillis: 5000, query_timeout: 5000 });
     await client.connect();
-    try { await client.query(database[1]); } finally { await client.end(); }
+    try {
+      const schema = service === 'message-service' ? 'message' : service.replaceAll('-', '_');
+      const { rows } = await client.query(
+        `SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls
+                     OR has_database_privilege(current_user, current_database(), 'CREATE')
+                     OR has_schema_privilege(current_user, $1, 'CREATE')) AS restricted
+           FROM pg_catalog.pg_roles WHERE rolname = current_user`,
+        [schema],
+      );
+      if (rows[0]?.restricted !== true) throw new Error('Runtime database role is overprivileged');
+      await client.query(database[1]);
+    } finally { await client.end(); }
   }
   if (service === 'user-trust-service') {
     probe = 'RabbitMQ User Trust consumer';

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Alert, Linking } from 'react-native';
 import { CatalogApi } from '@/features/catalog/api/catalog.api';
+import { ChatApi } from '@/features/chat/chat-api';
 import { PaymentApi } from '@/features/wallet/api/payment.api';
 import { WalletApi } from '@/features/wallet/api/wallet.api';
 import { queryClient } from '@/lib/api/query-client';
@@ -63,6 +64,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  jest.useRealTimers();
   cleanup();
   queryClient.clear();
   useAuthStore.setState(initialAuthState, true);
@@ -168,7 +170,7 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
       expect(screen.getByTestId('worker-quote-section')).toBeOnTheScreen();
       expect(screen.getByText('Nguyễn Văn Thợ')).toBeOnTheScreen();
       expect(screen.getByText('4.9')).toBeOnTheScreen();
-      expect(screen.getByText('Gọi điện')).toBeOnTheScreen();
+      expect(screen.queryByTestId('worker-call-btn')).toBeNull();
       expect(screen.getByText('Nhắn tin')).toBeOnTheScreen();
       expect(screen.getByTestId('worker-profile-btn')).toBeOnTheScreen();
 
@@ -193,38 +195,76 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
     });
   });
 
-  it('triggers phone calling when pressing Gọi điện button', async () => {
+  it('hides Gọi điện button on worker card', async () => {
     jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
       data: baseOrder,
       statusCode: 200,
       message: 'OK',
     } as any);
-
-    const canOpenSpy = jest.spyOn(Linking, 'canOpenURL').mockResolvedValue(true);
-    const openSpy = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined as any);
 
     render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
 
     await waitFor(() => {
       expect(screen.getByText('Nguyễn Văn Thợ')).toBeOnTheScreen();
-      expect(screen.getByText('Gọi điện')).toBeOnTheScreen();
-    });
-
-    const callBtn = screen.getByText('Gọi điện');
-    fireEvent.press(callBtn);
-
-    await waitFor(() => {
-      expect(canOpenSpy).toHaveBeenCalledWith('tel:0905123456');
-      expect(openSpy).toHaveBeenCalledWith('tel:0905123456');
+      expect(screen.queryByTestId('worker-call-btn')).toBeNull();
     });
   });
 
-  it('navigates to chat when pressing Nhắn tin button', async () => {
+  it('resolves existing conversation or creates via selectedBidId and navigates to /chat/:id (including multi-request disambiguation and BE denial)', async () => {
+    useAuthStore.setState({
+      ...initialAuthState,
+      isAuthenticated: true,
+      user: { id: 'cust-1', fullName: 'Khách Hàng', role: 'Customer', roles: ['Customer'] } as any,
+      activeMode: 'Customer',
+    });
+
+    const orderWithBid = {
+      ...baseOrder,
+      selectedBidId: 'bid-real-01',
+    };
     jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
-      data: baseOrder,
+      data: orderWithBid,
       statusCode: 200,
       message: 'OK',
     } as any);
+
+    // Case 1: Multiple requests with same worker -> picks conversation matching current orderId/requestId
+    jest.spyOn(ChatApi, 'list').mockResolvedValueOnce({
+      items: [
+        {
+          id: 'conv-other-req',
+          requestId: 'req-other',
+          orderId: 'ord-other',
+          customerId: 'cust-1',
+          workerId: 'worker-uuid-123',
+          workerName: 'Nguyễn Văn Thợ',
+          status: 'OPEN',
+          lastSequence: '1',
+          lastMessageAt: null,
+          createdAt: '2026-11-01T00:00:00Z',
+          updatedAt: '2026-11-01T00:00:00Z',
+          permissions: { read: true, send: true, reason: null },
+          readStates: [],
+        },
+        {
+          id: 'conv-current-order',
+          requestId: 'req-01',
+          orderId: 'ord-test-001',
+          customerId: 'cust-1',
+          workerId: 'worker-uuid-123',
+          workerName: 'Nguyễn Văn Thợ',
+          status: 'OPEN',
+          lastSequence: '2',
+          lastMessageAt: null,
+          createdAt: '2026-11-01T00:00:00Z',
+          updatedAt: '2026-11-01T00:00:00Z',
+          permissions: { read: true, send: true, reason: null },
+          readStates: [],
+        },
+      ],
+      nextCursor: null,
+    });
+    const createSpy = jest.spyOn(ChatApi, 'create');
 
     render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
 
@@ -233,18 +273,61 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
       expect(screen.getByText('Nhắn tin')).toBeOnTheScreen();
     });
 
-    const chatBtn = screen.getByText('Nhắn tin');
-    fireEvent.press(chatBtn);
+    fireEvent.press(screen.getByText('Nhắn tin'));
 
-    expect(mockPush).toHaveBeenCalledWith(
-      expect.objectContaining({
-        pathname: '/customer/chat',
-        params: expect.objectContaining({
-          workerId: 'worker-uuid-123',
-          workerName: 'Nguyễn Văn Thợ',
-        }),
-      }),
-    );
+    await waitFor(() => {
+      expect(mockPush).toHaveBeenCalledWith('/chat/conv-current-order?name=Nguy%E1%BB%85n%20V%C4%83n%20Th%E1%BB%A3');
+    });
+    expect(createSpy).not.toHaveBeenCalled();
+
+    // Case 2: No existing conversation for this order -> creates conversation using selectedBidId
+    jest.clearAllMocks();
+    jest.spyOn(ChatApi, 'list').mockResolvedValueOnce({ items: [], nextCursor: null });
+    createSpy.mockResolvedValueOnce({
+      id: 'conv-created-01',
+      requestId: 'req-01',
+      orderId: 'ord-test-001',
+      customerId: 'cust-1',
+      workerId: 'worker-uuid-123',
+      workerName: 'Nguyễn Văn Thợ',
+      status: 'OPEN',
+      lastSequence: '0',
+      lastMessageAt: null,
+      createdAt: '2026-11-01T00:00:00Z',
+      updatedAt: '2026-11-01T00:00:00Z',
+      permissions: { read: true, send: true, reason: null },
+      readStates: [],
+    });
+
+    fireEvent.press(screen.getByText('Nhắn tin'));
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledWith('bid-real-01');
+      expect(mockPush).toHaveBeenCalledWith('/chat/conv-created-01?name=Nguy%E1%BB%85n%20V%C4%83n%20Th%E1%BB%A3');
+    });
+
+    // Case 3: Unauthorized / BE policy rejection -> shows alert and does not navigate
+    jest.clearAllMocks();
+    const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    jest.spyOn(ChatApi, 'list').mockResolvedValueOnce({ items: [], nextCursor: null });
+    createSpy.mockRejectedValueOnce({ code: 'CHAT_INELIGIBLE' });
+
+    fireEvent.press(screen.getByText('Nhắn tin'));
+    await waitFor(() => {
+      expect(alertSpy).toHaveBeenCalledWith('Chưa thể nhắn tin', expect.any(String));
+    });
+    expect(mockPush).not.toHaveBeenCalled();
+
+    // Case 4: Pressing Xem hồ sơ forwards orderId, requestId, bidId context so WorkerDetailScreen keeps Nhắn tin enabled
+    jest.clearAllMocks();
+    fireEvent.press(screen.getByTestId('worker-profile-btn'));
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/customer/workers/worker-uuid-123',
+      params: {
+        orderId: 'ord-test-001',
+        requestId: 'req-01',
+        bidId: 'bid-real-01',
+      },
+    });
   });
 
   it('opens and closes evidence image Lightbox modal on tap', async () => {
@@ -543,15 +626,12 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
       expect(screen.queryByText('5.0')).toBeNull();
       // Should not show fake 98% hoàn thành
       expect(screen.queryByText(/98% hoàn thành/)).toBeNull();
-      // Should display 'Chưa có số'
-      expect(screen.getByText('Chưa có số')).toBeOnTheScreen();
+      // Call button is hidden
+      expect(screen.queryByTestId('worker-call-btn')).toBeNull();
     });
 
-    const callBtn = screen.getByLabelText('Gọi điện cho thợ');
-    fireEvent.press(callBtn);
-
     expect(openSpy).not.toHaveBeenCalled();
-    expect(alertSpy).toHaveBeenCalledWith('Thông báo', 'Thợ chưa cập nhật số điện thoại.');
+    expect(alertSpy).not.toHaveBeenCalled();
   });
 
   it('P1-04: displays error alert when confirmCompletion or requestRework rejects and does not show success alert', async () => {
@@ -1009,6 +1089,180 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
         expect(screen.getByText('4.8')).toBeOnTheScreen();
         expect(screen.getByText(/88 đơn thành công/)).toBeOnTheScreen();
         expect(getWorkerProfileSpy).not.toHaveBeenCalled();
+      });
+    });
+  });
+
+  describe('order dispute flows (HG-82)', () => {
+    it('shows 7-day warranty dispute button on completed order within window and submits dispute via modal', async () => {
+      const completedTwoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+      const completedOrder = {
+        ...baseOrder,
+        status: 'completed',
+        paymentState: 'paid',
+        completedAt: completedTwoDaysAgo,
+      };
+
+      jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
+        data: completedOrder,
+        statusCode: 200,
+        message: 'OK',
+      } as any);
+      const openDisputeSpy = jest.spyOn(OrdersApi, 'openDispute').mockResolvedValue({
+        data: { ...completedOrder, status: 'disputed', disputeReason: 'Ống nước lại rò rỉ' },
+        statusCode: 200,
+        message: 'OK',
+      } as any);
+
+      render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
+
+      const disputeBtn = await screen.findByTestId('customer-open-dispute-btn');
+      expect(disputeBtn).toBeOnTheScreen();
+
+      fireEvent.press(disputeBtn);
+      expect(await screen.findByTestId('order-dispute-modal')).toBeOnTheScreen();
+      expect(screen.getByTestId('dispute-warranty-notice')).toBeOnTheScreen();
+
+      fireEvent.changeText(screen.getByTestId('dispute-reason-input'), 'Ống nước lại rò rỉ sau khi thợ sửa xong.');
+      fireEvent.press(screen.getByTestId('dispute-submit-btn'));
+
+      await waitFor(() => {
+        expect(openDisputeSpy).toHaveBeenCalledWith('ord-test-001', {
+          reason: 'Ống nước lại rò rỉ sau khi thợ sửa xong.',
+          category: 'service_quality',
+          evidenceUrls: [],
+        });
+      });
+    });
+
+    it('hides warranty dispute button when completed order is past 7-day window', async () => {
+      const completedNineDaysAgo = new Date(Date.now() - 9 * 24 * 60 * 60 * 1000).toISOString();
+      const expiredOrder = {
+        ...baseOrder,
+        status: 'completed',
+        paymentState: 'paid',
+        completedAt: completedNineDaysAgo,
+      };
+
+      jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
+        data: expiredOrder,
+        statusCode: 200,
+        message: 'OK',
+      } as any);
+
+      render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
+
+      await waitFor(() => {
+        expect(screen.getByText('Đơn hàng hoàn tất thành công!')).toBeOnTheScreen();
+        expect(screen.getByTestId('customer-dispute-expired-note')).toBeOnTheScreen();
+      });
+      expect(screen.queryByTestId('customer-open-dispute-btn')).toBeNull();
+    });
+
+    it('displays dispute resolution note with refunded amount and blocks new dispute when fully refunded', async () => {
+      const completedYesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const refundedOrder = {
+        ...baseOrder,
+        status: 'completed',
+        paymentState: 'refunded',
+        completedAt: completedYesterday,
+        disputeResolutionNote: 'Chấp thuận hoàn 100% tiền cho khách hàng.',
+        disputeResolvedAt: '2026-11-26T10:00:00Z',
+      };
+
+      jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
+        data: refundedOrder,
+        statusCode: 200,
+        message: 'OK',
+      } as any);
+      jest.spyOn(PaymentApi, 'getPaymentByOrder').mockResolvedValue({
+        data: {
+          ...testPayment,
+          status: 'refunded',
+          refundedAmount: '450000',
+        },
+        statusCode: 200,
+        message: 'OK',
+      } as any);
+
+      render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('customer-dispute-resolution-card')).toBeOnTheScreen();
+        expect(screen.getByText('Chấp thuận hoàn 100% tiền cho khách hàng.')).toBeOnTheScreen();
+        expect(screen.getByTestId('dispute-refund-amount-text')).toHaveTextContent(/450\.000 đ/);
+        expect(screen.getByTestId('customer-dispute-refunded-note')).toBeOnTheScreen();
+      });
+      expect(screen.queryByTestId('customer-open-dispute-btn')).toBeNull();
+    });
+
+    it('P2-03: hides warranty dispute button automatically when clock crosses 168h boundary', async () => {
+      const completedOrder = {
+        ...baseOrder,
+        status: 'completed',
+        paymentState: 'paid',
+        completedAt: new Date(Date.now() - (7 * 24 * 60 * 60 * 1000 - 800)).toISOString(),
+      };
+
+      jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
+        data: completedOrder,
+        statusCode: 200,
+        message: 'OK',
+      } as any);
+
+      render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
+
+      expect(await screen.findByTestId('customer-open-dispute-btn')).toBeOnTheScreen();
+
+      await waitFor(() => {
+        expect(screen.queryByTestId('customer-open-dispute-btn')).toBeNull();
+        expect(screen.getByTestId('customer-dispute-expired-note')).toBeOnTheScreen();
+      }, { timeout: 3000 });
+    });
+
+    it('P2-05 & P2-06: does not let stale succeeded payment override refunded order, refetches payment on refresh, and separates non-dispute refund from dispute card', async () => {
+      const completedYesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const nonDisputeRefundOrder = {
+        ...baseOrder,
+        status: 'completed',
+        paymentState: 'refunded',
+        completedAt: completedYesterday,
+        disputeResolvedAt: null,
+        disputeResolutionNote: null,
+      };
+
+      jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
+        data: nonDisputeRefundOrder,
+        statusCode: 200,
+        message: 'OK',
+      } as any);
+      const paymentSpy = jest.spyOn(PaymentApi, 'getPaymentByOrder').mockResolvedValue({
+        data: {
+          ...testPayment,
+          status: 'succeeded',
+          refundedAmount: '200000',
+        },
+        statusCode: 200,
+        message: 'OK',
+      } as any);
+
+      render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('customer-dispute-refunded-note')).toBeOnTheScreen();
+        expect(screen.getByTestId('payment-card-refunded-row')).toBeOnTheScreen();
+      });
+
+      expect(screen.queryByTestId('customer-open-dispute-btn')).toBeNull();
+      expect(screen.queryByTestId('customer-dispute-resolution-card')).toBeNull();
+
+      const scrollView = screen.getByTestId('orders-customer-detail-screen');
+      await act(async () => {
+        scrollView.props.refreshControl.props.onRefresh();
+      });
+
+      await waitFor(() => {
+        expect(paymentSpy).toHaveBeenCalledTimes(2);
       });
     });
   });

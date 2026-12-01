@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/catalog-client';
 import type { PrismaService } from '../prisma/prisma.service.js';
 
 type SearchQuery = {

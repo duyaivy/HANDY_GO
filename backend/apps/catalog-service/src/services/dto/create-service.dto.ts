@@ -1,15 +1,18 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Transform, Type } from 'class-transformer';
+import { Transform } from 'class-transformer';
+import { MAX_WHOLE_VND } from '@app/common';
 import {
   IsBoolean,
   IsNotEmpty,
-  IsNumber,
+  IsInt,
   IsOptional,
   IsString,
   IsUUID,
+  Max,
   MaxLength,
   Min,
   Validate,
+  ValidateIf,
   ValidationArguments,
   ValidatorConstraint,
   ValidatorConstraintInterface,
@@ -113,7 +116,7 @@ export class CreateServiceDto {
   })
   @IsOptional()
   @IsBoolean({ message: 'isActive must be a boolean' })
-  isActive?: boolean = true;
+  isActive?: boolean;
 
   @ApiPropertyOptional({
     description:
@@ -132,24 +135,24 @@ export class CreateServiceDto {
   suggestionGroups?: ServiceSuggestionGroupDto[] | null;
 
   @ApiPropertyOptional({
-    description: 'Baseline minimum reference price for the service in VND',
+    description: 'Mandatory minimum transaction price in whole VND. Required for active services.',
     example: 150000,
   })
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber({}, { message: 'basePriceMin must be a number' })
-  @Min(0, { message: 'basePriceMin must be non-negative' })
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsInt()
+  @Min(1)
+  @Max(MAX_WHOLE_VND)
   @Validate(IsLessThanBasePriceMaxConstraint)
   basePriceMin?: number;
 
   @ApiPropertyOptional({
-    description: 'Baseline maximum reference price for the service in VND',
+    description: 'Upper AI pricing reference in whole VND. Required for active services.',
     example: 400000,
   })
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber({}, { message: 'basePriceMax must be a number' })
-  @Min(0, { message: 'basePriceMax must be non-negative' })
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsInt()
+  @Min(1)
+  @Max(MAX_WHOLE_VND)
   @Validate(IsGreaterThanBasePriceMinConstraint)
   basePriceMax?: number;
 }

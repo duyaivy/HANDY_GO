@@ -2,25 +2,30 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import amqp from 'amqplib';
+import { PrismaClient as CatalogClient } from '@prisma/catalog-client';
 import { PrismaClient as OrderClient } from '@prisma/order-client';
 import { PrismaClient as TrackingClient } from '@prisma/tracking-client';
 import { PrismaPg } from '@prisma/adapter-pg';
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 30_000 });
 const required = process.env.HG64_E2E_REQUIRED === '1';
+const catalogUrl = process.env.HG64_CATALOG_DATABASE_URL;
 const orderUrl = process.env.HG64_ORDER_DATABASE_URL;
 const trackingUrl = process.env.HG64_TRACKING_DATABASE_URL;
 const orderApi = process.env.HG64_ORDER_URL;
 const gatewayApi = process.env.HG64_GATEWAY_URL;
 const rabbitUrl = process.env.HG64_RABBITMQ_URL;
 const privateKeyPath = process.env.HG64_JWT_PRIVATE_KEY_PATH;
-const missing = Object.entries({ orderUrl, trackingUrl, orderApi, gatewayApi, rabbitUrl, privateKeyPath })
+const missing = Object.entries({ catalogUrl, orderUrl, trackingUrl, orderApi, gatewayApi, rabbitUrl, privateKeyPath })
   .filter(([, value]) => !value).map(([key]) => key);
 if (required && missing.length) throw new Error(`HG64 integration environment missing: ${missing.join(', ')}`);
 
 describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway', () => {
+  const catalog = new CatalogClient({ adapter: new PrismaPg({ connectionString: catalogUrl!, max: 1 }) });
   const orders = new OrderClient({ adapter: new PrismaPg({ connectionString: orderUrl! }) });
   const tracking = new TrackingClient({ adapter: new PrismaPg({ connectionString: trackingUrl! }) });
+  const serviceId = randomUUID();
+  const minimumBidPrice = 150000;
   let connection: Awaited<ReturnType<typeof amqp.connect>>;
   let channel: Awaited<ReturnType<typeof connection.createConfirmChannel>>;
   let privateKey: string;
@@ -73,12 +78,13 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
   const createOrder = async () => {
     const customerId = randomUUID(), workerId = randomUUID();
     const request = await requestOrder('/api/v1/service-requests', 'POST', customerId, 'customer', {
-      serviceId: randomUUID(), description: 'HG64 integration repair',
+      serviceId, description: 'HG64 integration repair',
       addressText: '123 Test Street, Da Nang', latitude: 16.0748, longitude: 108.1499,
       scheduledAt: new Date(Date.now() + 5 * 60_000).toISOString(),
       aiRefPriceMin: 200000, aiRefPriceMax: 400000,
     });
-    await requestOrder(`/api/v1/service-requests/${request.id}/publish`, 'POST', customerId, 'customer');
+    const published = await requestOrder(`/api/v1/service-requests/${request.id}/publish`, 'POST', customerId, 'customer');
+    expect(published.minimumBidPriceSnapshot).toBe(String(minimumBidPrice));
     const proposal = await requestOrder('/api/v1/booking-proposals', 'POST', customerId, 'customer', {
       serviceRequestId: request.id, workerUserId: workerId,
       selectionSource: 'bid', sourceBidId: randomUUID(),
@@ -121,6 +127,16 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
     privateKey = readFileSync(privateKeyPath!, 'utf8');
     await orders.$connect();
     await tracking.$connect();
+    await catalog.$executeRaw`
+      WITH category AS (
+        INSERT INTO catalog_service.categories (id, name, updated_at)
+        VALUES (${randomUUID()}::uuid, 'HG64 integration', now())
+        RETURNING id
+      )
+      INSERT INTO catalog_service.services (id, category_id, name, base_price_min, base_price_max, updated_at)
+      SELECT ${serviceId}::uuid, id, 'HG64 integration repair', ${minimumBidPrice}, 450000, now()
+      FROM category
+    `;
     connection = await amqp.connect(rabbitUrl!);
     channel = await connection.createConfirmChannel();
     await waitFor(async () => (await channel.checkQueue('tracking-service')).consumerCount > 0, 'Tracking RabbitMQ consumer');
@@ -129,6 +145,7 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
     if (channel) await channel.close();
     if (connection) await connection.close();
     await orders.$disconnect();
+    await catalog.$disconnect();
     await tracking.$disconnect();
   });
 
