@@ -1197,15 +1197,11 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
     });
 
     it('P2-03: hides warranty dispute button automatically when clock crosses 168h boundary', async () => {
-      jest.useFakeTimers();
-      const baseTime = new Date('2026-11-20T10:00:00.000Z').getTime();
-      jest.setSystemTime(baseTime);
-
       const completedOrder = {
         ...baseOrder,
         status: 'completed',
         paymentState: 'paid',
-        completedAt: new Date(baseTime - (7 * 24 * 60 * 60 * 1000 - 5000)).toISOString(),
+        completedAt: new Date(Date.now() - (7 * 24 * 60 * 60 * 1000 - 800)).toISOString(),
       };
 
       jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
@@ -1214,31 +1210,14 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
         message: 'OK',
       } as any);
 
-      try {
-        render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
+      render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
 
-        await act(async () => {
-          await Promise.resolve();
-          jest.advanceTimersByTime(50);
-        });
-        await act(async () => {
-          await Promise.resolve();
-          jest.advanceTimersByTime(50);
-        });
+      expect(await screen.findByTestId('customer-open-dispute-btn')).toBeOnTheScreen();
 
-        expect(screen.getByTestId('customer-open-dispute-btn')).toBeOnTheScreen();
-
-        await act(async () => {
-          jest.advanceTimersByTime(6000);
-          await Promise.resolve();
-        });
-
+      await waitFor(() => {
         expect(screen.queryByTestId('customer-open-dispute-btn')).toBeNull();
         expect(screen.getByTestId('customer-dispute-expired-note')).toBeOnTheScreen();
-      }
-      finally {
-        jest.useRealTimers();
-      }
+      }, { timeout: 3000 });
     });
 
     it('P2-05 & P2-06: does not let stale succeeded payment override refunded order, refetches payment on refresh, and separates non-dispute refund from dispute card', async () => {
