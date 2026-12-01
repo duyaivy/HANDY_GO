@@ -2,13 +2,38 @@ import pg from 'pg';
 
 export const PRICE_BATCH_SIZE = 100;
 
+const EXPECTED_SCHEMAS = {
+  order: 'order_service',
+  catalog: 'catalog_service',
+  bidding: 'bidding_service',
+};
+
 export function pricingPool(service) {
-  const key = `DATABASE_URL_${service.toUpperCase()}`;
-  const connectionString =
-    process.env[key]?.trim() || process.env.DATABASE_URL?.trim();
-  if (!connectionString) throw new Error('Missing database configuration');
+  const normalized = service.trim().toLowerCase().replace(/-service$/, '');
+  const key = `DATABASE_URL_${normalized.toUpperCase().replaceAll('-', '_')}`;
+  const raw = process.env[key]?.trim();
+  if (!raw) throw new Error(`${key} is required`);
+
+  const expectedSchema = EXPECTED_SCHEMAS[normalized];
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`Invalid PostgreSQL URL for ${normalized}; check ${key}`);
+  }
+  if (!['postgres:', 'postgresql:'].includes(url.protocol) || !url.hostname || !url.pathname.replaceAll('/', '')) {
+    throw new Error(`Invalid PostgreSQL URL for ${normalized}; check ${key}`);
+  }
+  const configuredSchema = url.searchParams.get('schema')?.trim();
+  if (expectedSchema && configuredSchema && configuredSchema !== expectedSchema) {
+    throw new Error(`Invalid database schema for ${normalized}; expected ${expectedSchema}`);
+  }
+  if (expectedSchema) {
+    url.searchParams.set('schema', expectedSchema);
+  }
+
   return new pg.Pool({
-    connectionString,
+    connectionString: url.toString(),
     max: 1,
     connectionTimeoutMillis: 5000,
   });
