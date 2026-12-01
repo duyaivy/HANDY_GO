@@ -23,7 +23,7 @@ for name, item in registry.items():
     assert item['state'] in ('READY', 'PARTIAL', 'NOT_READY')
     assert not (item['state'] == 'NOT_READY' and item['deploy'])
     assert service['profiles'] == ([item['host']] if item['deploy'] else ['disabled'])
-    assert service['env_file'] == [{'path': '${APP_ENV_FILE:?Shared application ENV required}', 'format': 'raw'}]
+    assert service['env_file'] == [{'path': '${SERVICE_ENV_DIR:?Service ENV directory required}/' + name + '.env', 'format': 'raw'}]
     assert service['environment']['PORT'] == str(item['port'])
     assert service['mem_limit'] == f'{item["memory_mib"]}m'
     assert service['memswap_limit'] == f'{2 * item["memory_mib"]}m'

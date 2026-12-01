@@ -73,6 +73,8 @@ class EnvRefreshCoordinator(Coordinator):
                 if digest(content) != previous['files'][name]:
                     raise RuntimeError(f'Stable bundle checksum mismatch: {name}')
             files[name] = content
+        if b'SERVICE_ENV_DIR:' not in files['compose.production.yml']:
+            raise ValueError('ENV-only refresh requires the database-per-service Compose release')
         files[PREFLIGHT] = Path(__file__).with_name(PREFLIGHT).read_bytes()
 
         from host import validate_env, validate_service_endpoints
@@ -90,10 +92,13 @@ class EnvRefreshCoordinator(Coordinator):
         validate_service_endpoints(values, endpoint_registry)
         # Older images do not honor DB_POOL_*: never claim their budgets are enforced.
         # For budget-aware releases, ENV-only refresh must revalidate the new limits.
+        from database_plan import database_targets, validate_database_plan
         database_budget = None
         if 'database_budget' in previous:
-            from database_plan import validate_database_plan
-            database_budget = validate_database_plan(values, json.loads(files['services.json'])['services'])
+            database_budget = validate_database_plan(values, deployed_registry)
+        if ('database_targets' in previous
+                and database_targets(values, deployed_registry) != previous['database_targets']):
+            raise ValueError('ENV-only refresh cannot change database destinations')
         shared_env = env_path.read_bytes()
 
         manifest = copy.deepcopy(previous)
