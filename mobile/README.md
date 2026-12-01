@@ -1,24 +1,88 @@
 # HANDYGO MOBILE
 
-## Build APK production trên máy local (macOS/Linux)
+## Phát hành APK production
 
-Máy cần Node.js, pnpm, JDK, Android SDK/NDK và cấu hình `JAVA_HOME`,
-`ANDROID_HOME` phù hợp. Đăng nhập tài khoản Expo có quyền vào project `handygo`.
+### Phiên bản và pull request
+
+- Chỉ sửa `version` trong `mobile/package.json`. Theo [Semantic Versioning](https://semver.org/), tăng `MAJOR` cho thay đổi phá vỡ tương thích, `MINOR` cho tính năng tương thích ngược, `PATCH` cho bản sửa lỗi tương thích ngược. Đặt các phần bên phải về `0` khi tăng `MAJOR` hoặc `MINOR`.
+- Expo lấy `version` từ `package.json` để tạo Android `versionName`. Expo Updates dùng `runtimeVersion.policy = appVersion`, nên mỗi phiên bản mới có runtime riêng trên kênh `production`.
+- EAS quản lý `versionCode` của `com.handygo`. Local APK và production AAB dùng cùng bộ đếm và tự tăng khi khởi tạo build. Build lỗi hoặc build lại có thể tiêu tốn một số. Chạy các build production lần lượt và chỉ phát hành APK có `versionCode` cao hơn mọi bản đã phân phối. Giữ nguyên bộ đếm hiện có.
+- Mọi thay đổi Mobile đi qua pull request vào `main`. Nhánh `release` tiếp tục phục vụ việc deploy Backend, Frontend và AI.
+
+Ví dụ chuẩn bị bản đầu tiên từ thư mục gốc repo. Kiểm tra [GitHub Releases](https://github.com/duyaivy/HANDY_GO/releases) và danh sách tag đã push trước khi chọn phiên bản.
+
+```bash
+git ls-remote --tags origin 'refs/tags/mobile-v*'
+git fetch origin main
+git switch -c chore/mobile-release-v1.0.0 origin/main
+```
+
+Đặt `mobile/package.json` thành `1.0.0` nếu chưa có bản chính thức. Chạy kiểm tra ở mục 14, commit với `chore(mobile): prepare release v1.0.0`, rồi mở PR vào `main` để review và chờ CI pass. Bản hotfix dùng cùng quy trình từ `main`, tăng `PATCH` và dùng nhánh, tag và file APK theo phiên bản mới.
+
+### Gắn tag sau khi PR được merge
+
+Chọn SHA đã được duyệt và đã có trên `origin/main`. Kiểm tra GitHub Releases và tag từ xa lần nữa trước khi tạo tag. Nếu tag chỉ tồn tại ở local và trỏ đến commit cũ, dùng một clone sạch từ `origin` để tạo tag chính thức. Giữ nguyên các tag đã push.
+
+```bash
+git fetch origin main --tags
+git ls-remote --tags origin refs/tags/mobile-v1.0.0
+```
+
+Nếu `ls-remote` thành công với kết quả trống, thay `APPROVED_MAIN_SHA` bằng SHA đã chọn và chạy:
+
+```bash
+git merge-base --is-ancestor APPROVED_MAIN_SHA origin/main &&
+  git tag -a mobile-v1.0.0 APPROVED_MAIN_SHA -m 'Release HandyGo Mobile v1.0.0' &&
+  git switch --detach mobile-v1.0.0
+```
+
+### Build trên macOS
+
+Máy cần Node.js, pnpm theo `packageManager`, JDK, Android SDK/NDK và cấu hình `JAVA_HOME`, `ANDROID_HOME` phù hợp. Từ checkout của tag, chuẩn bị `mobile/.env` cục bộ với `EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN`, `MAPBOX_DOWNLOADS_TOKEN` và `GOOGLE_SERVICES_JSON_BASE64` của Firebase Android `com.handygo` để hỗ trợ bản đồ và push. Base64 cho phép tái tạo file Firebase trong thư mục build tạm. Hai profile production lấy `EXPO_PUBLIC_APP_ENV` và `EXPO_PUBLIC_API_URL` từ `eas.json`. Tin nhắn production đi qua Gateway.
 
 ```bash
 cd mobile
 pnpm install --frozen-lockfile
 pnpm dlx eas-cli login
-pnpm run build:production:android:local
+pnpm dlx eas-cli build:version:get --platform android --profile production-apk --non-interactive
+pnpm dlx eas-cli credentials --platform android
+curl -fsS -o /dev/null https://handygo.duyaivy.id.vn/api/v1/categories
 ```
 
-Trước khi build, cấu hình `mobile/.env`: `EXPO_PUBLIC_API_URL` phải là URL
-backend production mà điện thoại truy cập được; điền `EXPO_PUBLIC_MAPBOX_ACCESS_TOKEN`
-và `MAPBOX_DOWNLOADS_TOKEN` thật. Nếu dùng push notification, cung cấp
-`GOOGLE_SERVICES_JSON_BASE64` của Firebase Android package `com.handygo`.
-Nên dùng Base64 vì file Firebase bị gitignore không được đưa vào thư mục build tạm.
-Script nạp `.env` vào môi trường build (biến đã export trong terminal được ưu tiên),
-ép `EXPO_PUBLIC_APP_ENV=production` và bật kiểm tra env nghiêm ngặt.
+Ghi lại `versionCode` EAS và đối chiếu với các APK đã phân phối. Nếu EAS chưa có bộ đếm hoặc thấp hơn bản đã phân phối, dừng để đối chiếu với maintainer trước khi build. Trong `eas credentials`, chọn `production-apk` và kiểm tra SHA-256 của keystore mặc định hiện có cho `com.handygo` với APK đã ký trước đó. Thoát menu sau khi kiểm tra. Nếu EAS hỏi tạo hoặc thay keystore, hủy build và xác minh lại credentials.
+
+Xác nhận các API mà app cần đã được deploy qua nhánh `release` và vẫn tương thích với APK đang dùng. Sau đó chạy build từ checkout sạch của tag.
+
+```bash
+pnpm run build:production:android:local
+cp dist/handygo-production.apk dist/HandyGo-v1.0.0.apk
+```
+
+`production-apk` kế thừa cấu hình production và xuất `dist/handygo-production.apk`. Lệnh `pnpm run build:production:android` tạo AAB trên EAS. Build local cần mạng để lấy dependency, đọc signing credentials và tăng bộ đếm EAS. Mỗi build thành công có thể ghi đè `dist/handygo-production.apk`.
+
+### Kiểm tra và đăng GitHub Release
+
+Chạy các lệnh sau trong `mobile`, với `aapt` và `apksigner` từ Android SDK Build Tools trong `PATH`.
+
+```bash
+aapt dump badging dist/HandyGo-v1.0.0.apk | sed -n '1p'
+apksigner verify --print-certs dist/HandyGo-v1.0.0.apk
+```
+
+Kiểm tra package `com.handygo`, `versionName` `1.0.0`, `versionCode` lớn hơn số đã ghi trước build và SHA-256 của certificate khớp với APK đã ký trước đó. Thử `adb install dist/HandyGo-v1.0.0.apk` trên thiết bị sạch. Trên thiết bị khác đang chạy APK đã phân phối, thử `adb install -r dist/HandyGo-v1.0.0.apk` và kiểm tra dữ liệu còn nguyên. Bản development cũng dùng package `com.handygo`, nên dùng APK production đã phân phối làm mốc thử nâng cấp. Trên thiết bị, mở app độc lập với Metro và kiểm tra đăng nhập, luồng đặt dịch vụ, chat, bản đồ, push và Expo Updates với Backend production.
+
+Nếu phát hành AAB qua Google Play sau này, kiểm tra certificate App Signing của Play với certificate APK đã phân phối để thiết bị có thể nâng cấp giữa hai kênh.
+
+Sau khi các bước trên đạt, push đúng tag và tạo GitHub Release **HandyGo Mobile v1.0.0** từ tag `mobile-v1.0.0`, đính kèm `mobile/dist/HandyGo-v1.0.0.apk`. Ghi thay đổi và yêu cầu Backend trong release notes.
+
+```bash
+git push origin refs/tags/mobile-v1.0.0
+```
+
+Để build lại từ tag, chạy `git fetch origin --tags` và `git switch --detach mobile-v1.0.0`, rồi lặp lại phần build và kiểm tra. Build lại giữ nguyên `versionName` và runtime, đồng thời nhận `versionCode` mới. Tải APK gốc từ GitHub Release khi cần đúng file đã công bố. Nếu cần phát hành bản sửa lỗi, dùng phiên bản `PATCH` và tag mới.
+
+### Tài nguyên build và dry run
+
 Script tự chọn tài nguyên theo RAM và số CPU của từng máy:
 
 | RAM | Profile | Gradle heap tối đa | Metaspace tối đa | Gradle/Metro worker tối đa |
@@ -52,18 +116,6 @@ pnpm run build:production:android:local --dry-run
 
 Khi chỉ sửa JS/TS hoặc giao diện hằng ngày, dùng dev client đã cài và `pnpm start`
 để Fast Refresh; không cần xuất lại APK production mỗi lần sửa.
-
-Kết quả: `mobile/dist/handygo-production.apk`, bản release chạy độc lập không cần
-Metro. Profile `production-apk` kế thừa production, xuất APK và không tự tăng
-version trên EAS. Lệnh `build:production:android` hiện có vẫn tạo AAB trên EAS.
-Build local vẫn cần mạng để tải dependency và truy cập Expo/project/signing credentials;
-lần đầu EAS có thể yêu cầu thiết lập keystore. Các secret chỉ lưu trên EAS phải được
-cung cấp ở môi trường local. Mỗi lần build thành công sẽ ghi đè APK tại đường dẫn trên.
-
-Cài lên điện thoại đã bật USB debugging: `adb install -r dist/handygo-production.apk`
-(chạy trong `mobile`). Development và production cùng package `com.handygo`;
-nếu báo `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, bản đang cài dùng chữ ký khác.
-Cần ký cùng keystore hoặc gỡ bản cũ trước (gỡ app sẽ xóa dữ liệu local).
 
 Tham khảo: [Expo local builds](https://docs.expo.dev/build-reference/local-builds/)
 và [APK profiles](https://docs.expo.dev/build-reference/apk/),
@@ -223,7 +275,7 @@ Kiểm tra tối thiểu các biến sau trong `.env`:
 
 ```dotenv
 EXPO_PUBLIC_APP_ENV=development
-EXPO_PUBLIC_API_URL=https://api.handygo.vn/v1
+EXPO_PUBLIC_API_URL=https://handygo.duyaivy.id.vn/api/v1
 ```
 
 Lưu ý:
