@@ -57,10 +57,18 @@ export class ServicesService {
   async getServicePricing(id: string) {
     const service = await this.prisma.service.findUnique({
       where: { id },
-      select: { isActive: true, basePriceMin: true, basePriceMax: true },
+      select: {
+        id: true,
+        name: true,
+        isActive: true,
+        basePriceMin: true,
+        basePriceMax: true,
+      },
     });
     if (!service) throw new NotFoundException(`Service with ID '${id}' not found`);
     return {
+      id: service.id,
+      name: service.name,
       isActive: service.isActive,
       basePriceMin: service.basePriceMin == null ? null : Number(service.basePriceMin),
       basePriceMax: service.basePriceMax == null ? null : Number(service.basePriceMax),

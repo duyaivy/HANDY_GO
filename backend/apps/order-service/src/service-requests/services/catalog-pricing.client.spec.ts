@@ -42,6 +42,32 @@ describe('Catalog pricing authority', () => {
     });
   });
 
+  it('fetches full pricing and service name via getServicePricing and returns null on 404', async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          data: {
+            id,
+            name: 'Sửa máy lạnh',
+            isActive: true,
+            basePriceMin: 150000,
+            basePriceMax: 450000,
+          },
+        }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 404 }));
+    vi.stubGlobal('fetch', fetch);
+    await expect(client.getServicePricing(id)).resolves.toEqual({
+      id,
+      name: 'Sửa máy lạnh',
+      isActive: true,
+      basePriceMin: 150000,
+      basePriceMax: 450000,
+    });
+    await expect(client.getServicePricing(id)).resolves.toBeNull();
+  });
+
   it('distinguishes missing services and Catalog outages', async () => {
     vi.stubGlobal(
       'fetch',
