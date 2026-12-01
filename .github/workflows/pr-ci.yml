@@ -105,7 +105,10 @@ jobs:
       - name: Generate Prisma clients
         # Config parsing only; client generation does not connect to a database.
         env:
-          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/prisma_generate
+          DATABASE_URL_ORDER: postgresql://ci:ci@127.0.0.1:5432/prisma_generate
+          DATABASE_URL_BIDDING: postgresql://ci:ci@127.0.0.1:5432/prisma_generate
+          DATABASE_URL_MATCHING: postgresql://ci:ci@127.0.0.1:5432/prisma_generate
+          DATABASE_URL_TRACKING: postgresql://ci:ci@127.0.0.1:5432/prisma_generate
           DATABASE_URL_MESSAGE: postgresql://ci:ci@127.0.0.1:5432/prisma_generate?schema=message
         run: pnpm run prisma:generate
 
@@ -231,11 +234,15 @@ jobs:
           cache: pnpm
           cache-dependency-path: backend/pnpm-lock.yaml
       - name: Install backend dependencies and create test keys
+        env:
+          DATABASE_URL_ORDER: postgresql://ci:ci@127.0.0.1:5432/prisma_generate
+          DATABASE_URL_TRACKING: postgresql://ci:ci@127.0.0.1:5432/prisma_generate
         run: |
           pnpm install --frozen-lockfile
           mkdir -p keys
           openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out keys/jwt-private.pem
           openssl pkey -in keys/jwt-private.pem -pubout -out keys/jwt-public.pem
+          pnpm run prisma:generate:catalog
           pnpm run prisma:generate:order
           pnpm run prisma:generate:tracking
           pnpm exec tsc --noEmit -p apps/tracking-service/test/tsconfig.hg64.json

@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { describe, expect, it } from 'vitest';
-import { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/catalog-client';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import {

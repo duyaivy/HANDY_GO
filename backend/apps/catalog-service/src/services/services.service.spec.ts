@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/catalog-client';
 import { CategoriesService } from '../categories/categories.service.js';
 import { ServicesService } from './services.service.js';
 import { SUGGESTION_GROUPS_SWAGGER_EXAMPLE } from '../common/dto/suggestion-group.dto.js';

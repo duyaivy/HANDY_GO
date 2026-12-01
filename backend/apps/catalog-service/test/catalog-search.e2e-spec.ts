@@ -1,4 +1,4 @@
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import {
   afterAll,
@@ -9,7 +9,7 @@ import {
   it,
   vi,
 } from 'vitest';
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient } from '@prisma/catalog-client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Client } from 'pg';
 import { Test } from '@nestjs/testing';
@@ -69,18 +69,17 @@ describe('Catalog search (real PostgreSQL)', () => {
 
   beforeAll(async () => {
     await sql.connect();
-    // CREATE TABLE fails safely if this is not an empty fixture database.
-    await sql.query(
-      readFileSync(
-        'apps/catalog-service/prisma/migrations/20261001000000_init_catalog/migration.sql',
-        'utf8',
-      ),
-    );
+    const { rows } = await sql.query("SELECT to_regnamespace('catalog_service') AS schema");
+    if (rows[0].schema !== null) throw new Error('Catalog search needs an empty disposable database');
     ownsSchema = true;
-    const extensionMigration =
-      'apps/catalog-service/prisma/migrations/20261106000000_catalog_unaccent/migration.sql';
-    if (existsSync(extensionMigration))
-      await sql.query(readFileSync(extensionMigration, 'utf8'));
+    const root = new URL('../prisma/migrations/', import.meta.url);
+    const migrations = readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort();
+    for (const migration of migrations) {
+      await sql.query(readFileSync(new URL(`${migration}/migration.sql`, root), 'utf8'));
+    }
     await prisma.category.create({
       data: { id: categoryId, name: 'Cắt tỉa cảnh' },
     });

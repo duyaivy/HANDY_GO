@@ -1,4 +1,9 @@
-import { databasePoolConfig, databasePoolError, runtimeDatabaseUrl } from './pool.config.js';
+import {
+  databasePoolConfig,
+  databasePoolError,
+  resolveServiceDatabaseConfig,
+  sanitizeDatabaseErrorMessage,
+} from './pool.config.js';
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { PrismaClient } from '@prisma/auth-client';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -11,25 +16,11 @@ export class AuthPrismaService
   public readonly schema: string;
 
   constructor() {
-    const rawUrl = runtimeDatabaseUrl('auth', 'postgresql://postgres:postgres@localhost:5432/handygo?schema=auth_service');
-
-    let connectionString = rawUrl;
-    let schema = 'auth_service';
-
-    try {
-      const url = new URL(rawUrl);
-      const urlSchema = url.searchParams.get('schema');
-      if (urlSchema) {
-        schema = urlSchema;
-      } else {
-        url.searchParams.set('schema', schema);
-        connectionString = url.toString();
-      }
-    } catch {
-      // ignore custom parsing error
-    }
-
-    const adapter = new PrismaPg(databasePoolConfig(connectionString, 'auth'), { schema, onPoolError: databasePoolError('auth') });
+    const { connectionString, schema } = resolveServiceDatabaseConfig('auth', 'auth_service');
+    const adapter = new PrismaPg(databasePoolConfig(connectionString, 'auth'), {
+      schema,
+      onPoolError: databasePoolError('auth'),
+    });
     super({ adapter });
 
     this.schema = schema;
@@ -41,7 +32,7 @@ export class AuthPrismaService
         await this.$connect();
       } catch (error) {
         throw new Error(
-          `AuthPrismaService failed to connect to database: ${(error as Error).message}`,
+          `AuthPrismaService failed to connect to database: ${sanitizeDatabaseErrorMessage(error)}`,
         );
       }
     }

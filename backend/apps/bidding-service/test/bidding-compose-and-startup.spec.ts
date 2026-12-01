@@ -37,6 +37,10 @@ describe('Bidding Service Compose Configuration & Startup Validation', () => {
     beforeEach(() => {
       vi.stubEnv('NODE_ENV', 'test');
       vi.stubEnv('INTERNAL_SERVICE_SECRET', 'test-internal-secret');
+      vi.stubEnv(
+        'DATABASE_URL_BIDDING',
+        'postgresql://bidding:secret@localhost:5432/handygo_bidding?schema=bidding_service',
+      );
     });
 
     afterEach(() => {
@@ -113,6 +117,25 @@ describe('Bidding Service Compose Configuration & Startup Validation', () => {
       }).compile();
 
       expect(module).toBeDefined();
+    });
+
+    it('fails startup validation when DATABASE_URL_BIDDING is missing', async () => {
+      vi.stubEnv('DATABASE_URL_BIDDING', '');
+      vi.stubEnv('ORDER_SERVICE_URL', 'http://order-service:3004');
+      vi.stubEnv('USER_TRUST_SERVICE_URL', 'http://user-trust-service:3002');
+
+      await expect(
+        Test.createTestingModule({
+          imports: [
+            ConfigModule.forRoot({
+              serviceName: 'bidding-service',
+              defaultPort: 3005,
+              requiredUrls: ['ORDER_SERVICE_URL', 'USER_TRUST_SERVICE_URL'],
+              requiredKeys: ['INTERNAL_SERVICE_SECRET'],
+            }),
+          ],
+        }).compile(),
+      ).rejects.toThrow('DATABASE_URL_BIDDING is required');
     });
   });
 });

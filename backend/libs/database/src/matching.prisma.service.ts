@@ -1,4 +1,9 @@
-import { databasePoolConfig, databasePoolError, runtimeDatabaseUrl } from './pool.config.js';
+import {
+  databasePoolConfig,
+  databasePoolError,
+  resolveServiceDatabaseConfig,
+  sanitizeDatabaseErrorMessage,
+} from './pool.config.js';
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { PrismaClient } from '@prisma/matching-client';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -11,25 +16,14 @@ export class MatchingPrismaService
   public readonly schema: string;
 
   constructor() {
-    const rawUrl = runtimeDatabaseUrl('matching', 'postgresql://postgres:postgres@localhost:5432/handygo?schema=matching_service');
-
-    let connectionString = rawUrl;
-    let schema = 'matching_service';
-
-    try {
-      const url = new URL(rawUrl);
-      const urlSchema = url.searchParams.get('schema');
-      if (urlSchema) {
-        schema = urlSchema;
-      } else {
-        url.searchParams.set('schema', schema);
-        connectionString = url.toString();
-      }
-    } catch {
-      // ignore custom parsing error
-    }
-
-    const adapter = new PrismaPg(databasePoolConfig(connectionString, 'matching'), { schema, onPoolError: databasePoolError('matching') });
+    const { connectionString, schema } = resolveServiceDatabaseConfig(
+      'matching',
+      'matching_service',
+    );
+    const adapter = new PrismaPg(databasePoolConfig(connectionString, 'matching'), {
+      schema,
+      onPoolError: databasePoolError('matching'),
+    });
     super({ adapter });
 
     this.schema = schema;
@@ -41,7 +35,7 @@ export class MatchingPrismaService
         await this.$connect();
       } catch (error) {
         throw new Error(
-          `MatchingPrismaService failed to connect to database: ${(error as Error).message}`,
+          `MatchingPrismaService failed to connect to database: ${sanitizeDatabaseErrorMessage(error)}`,
         );
       }
     }
