@@ -2,13 +2,14 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import easConfig from '../eas.json' with { type: 'json' };
 import { configureLocalBuild } from './local-build-resources.mjs';
 
 const projectRoot = fileURLToPath(new URL('../', import.meta.url));
 process.chdir(projectRoot);
 // Export local secrets to EAS's temporary build directory; .env is gitignored.
 dotenv.config({ path: '.env', quiet: true });
-process.env.EXPO_PUBLIC_APP_ENV = 'production';
+Object.assign(process.env, easConfig.build.production.env);
 process.env.STRICT_ENV_VALIDATION = '1';
 
 // EAS regenerates Android in a temporary directory, so configure its daemon

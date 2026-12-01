@@ -5,7 +5,6 @@
   "build": {
     "production-apk": {
       "extends": "production",
-      "autoIncrement": false,
       "android": {
         "buildType": "apk"
       }
@@ -23,7 +22,8 @@
         "image": "latest"
       },
       "env": {
-        "EXPO_PUBLIC_APP_ENV": "production"
+        "EXPO_PUBLIC_APP_ENV": "production",
+        "EXPO_PUBLIC_API_URL": "https://handygo.duyaivy.id.vn/api/v1"
       }
     },
     "preview": {
