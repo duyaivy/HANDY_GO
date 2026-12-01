@@ -152,8 +152,8 @@ describe("DisputeManagement", () => {
   it("validates date range filter when disputedFrom is after disputedTo", () => {
     render(<DisputeManagement />);
 
-    const fromInput = screen.getByLabelText("Khiếu nại từ ngày");
-    const toInput = screen.getByLabelText("Khiếu nại đến ngày");
+    const fromInput = screen.getByLabelText("Từ ngày khiếu nại");
+    const toInput = screen.getByLabelText("Đến ngày khiếu nại");
 
     fireEvent.change(fromInput, { target: { value: "2026-11-30" } });
     fireEvent.change(toInput, { target: { value: "2026-11-01" } });
