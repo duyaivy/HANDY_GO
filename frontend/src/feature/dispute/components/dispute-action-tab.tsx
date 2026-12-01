@@ -30,48 +30,48 @@ const LEGACY_DISPUTE_OPTIONS: {
   title: string;
   description: string;
 }[] = [
-  {
-    value: "resume_previous_state",
-    title: "Khôi phục trạng thái trước tranh chấp",
-    description:
-      "Đưa đơn hàng trở về trạng thái trước khi phát sinh tranh chấp.",
-  },
-  {
-    value: "cancel",
-    title: "Hủy đơn hàng",
-    description: "Kết thúc đơn hàng bằng quyết định hủy.",
-  },
-  {
-    value: "complete",
-    title: "Hoàn thành đơn hàng",
-    description: "Đánh dấu đơn hàng đã hoàn thành sau khi xem xét.",
-  },
-];
+    {
+      value: "resume_previous_state",
+      title: "Khôi phục trạng thái trước tranh chấp",
+      description:
+        "Đưa đơn hàng trở về trạng thái trước khi phát sinh tranh chấp.",
+    },
+    {
+      value: "cancel",
+      title: "Hủy đơn hàng",
+      description: "Kết thúc đơn hàng bằng quyết định hủy.",
+    },
+    {
+      value: "complete",
+      title: "Hoàn thành đơn hàng",
+      description: "Đánh dấu đơn hàng đã hoàn thành sau khi xem xét.",
+    },
+  ];
 
 const COMPLETED_DISPUTE_OPTIONS: {
   value: DisputeAction;
   title: string;
   description: string;
 }[] = [
-  {
-    value: "dismiss",
-    title: "Bác bỏ khiếu nại",
-    description:
-      "Giữ nguyên trạng thái hoàn thành của đơn hàng và không hoàn tiền.",
-  },
-  {
-    value: "rework",
-    title: "Yêu cầu thợ làm lại",
-    description:
-      "Đưa đơn hàng trở lại trạng thái Đang thực hiện để thợ khắc phục hoặc bảo hành.",
-  },
-  {
-    value: "refund",
-    title: "Hoàn tiền cho khách hàng",
-    description:
-      "Ghi nhận quyết định hoàn tiền (toàn phần hoặc một phần) và chờ hệ thống Thanh toán xác nhận.",
-  },
-];
+    {
+      value: "dismiss",
+      title: "Bác bỏ khiếu nại",
+      description:
+        "Giữ nguyên trạng thái hoàn thành của đơn hàng và không hoàn tiền.",
+    },
+    {
+      value: "rework",
+      title: "Yêu cầu thợ làm lại",
+      description:
+        "Đưa đơn hàng trở lại trạng thái Đang thực hiện để thợ khắc phục hoặc bảo hành.",
+    },
+    {
+      value: "refund",
+      title: "Hoàn tiền cho khách hàng",
+      description:
+        "Ghi nhận quyết định hoàn tiền (toàn phần hoặc một phần) và chờ hệ thống Thanh toán xác nhận.",
+    },
+  ];
 
 interface Props {
   disputeReason?: string | null;
@@ -103,7 +103,6 @@ export default function DisputeActionTab({
   completedAt,
   previousStatus,
   isWarrantyCycle = false,
-  agreedPrice,
   resolutionNote,
   resolution,
   isResolutionRefreshing = false,
@@ -136,7 +135,7 @@ export default function DisputeActionTab({
     : "bg-slate-100 text-slate-700";
 
   const parsedRefund = Number(refundAmountVnd.replace(/[^\d]/g, ""));
-  const hasValidAgreedPrice = Number.isFinite(agreedPrice) && agreedPrice > 0;
+
 
   return (
     <div className="min-w-0 space-y-5 sm:space-y-6">
@@ -331,13 +330,12 @@ export default function DisputeActionTab({
               return (
                 <label
                   key={option.value}
-                  className={`flex min-w-0 items-start gap-3 rounded-xl border p-3.5 transition-[border-color,background-color,box-shadow] duration-150 has-[:focus-visible]:ring-4 has-[:focus-visible]:ring-orange-100 sm:p-4 ${
-                    isCancelBlocked
-                      ? "cursor-not-allowed border-slate-200 bg-slate-50/70 opacity-65"
-                      : selected
-                        ? "cursor-pointer border-[#FF5E14] bg-orange-50/40"
-                        : "cursor-pointer border-slate-200 bg-white hover:border-orange-200"
-                  }`}
+                  className={`flex min-w-0 items-start gap-3 rounded-xl border p-3.5 transition-[border-color,background-color,box-shadow] duration-150 has-[:focus-visible]:ring-4 has-[:focus-visible]:ring-orange-100 sm:p-4 ${isCancelBlocked
+                    ? "cursor-not-allowed border-slate-200 bg-slate-50/70 opacity-65"
+                    : selected
+                      ? "cursor-pointer border-[#FF5E14] bg-orange-50/40"
+                      : "cursor-pointer border-slate-200 bg-white hover:border-orange-200"
+                    }`}
                 >
                   <input
                     type="radio"
@@ -400,32 +398,7 @@ export default function DisputeActionTab({
                             <span className="text-rose-500">*</span>
                           </label>
 
-                          {hasValidAgreedPrice && (
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onRefundAmountChange(
-                                    String(Math.round(agreedPrice * 0.5)),
-                                  )
-                                }
-                                className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 transition-colors hover:border-orange-200 hover:bg-orange-50 hover:text-[#FF5E14]"
-                              >
-                                Hoàn 50%
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onRefundAmountChange(
-                                    String(Math.round(agreedPrice)),
-                                  )
-                                }
-                                className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 transition-colors hover:border-orange-200 hover:bg-orange-50 hover:text-[#FF5E14]"
-                              >
-                                Hoàn 100% ({formatCurrency(agreedPrice)})
-                              </button>
-                            </div>
-                          )}
+
                         </div>
 
                         <input
@@ -452,10 +425,13 @@ export default function DisputeActionTab({
                               <span className="font-semibold text-slate-900">
                                 {formatCurrency(parsedRefund)}
                               </span>
-                              {hasValidAgreedPrice &&
-                                ` / ${formatCurrency(agreedPrice)}`}
+
                             </p>
                           )}
+                        <p className="text-[11.5px] leading-5 text-slate-500">
+                          Hệ thống sẽ kiểm tra số tiền còn đủ điều kiện hoàn
+                          khi gửi quyết định.
+                        </p>
 
                         {refundAmountError && (
                           <p role="alert" className="text-xs text-rose-600">
