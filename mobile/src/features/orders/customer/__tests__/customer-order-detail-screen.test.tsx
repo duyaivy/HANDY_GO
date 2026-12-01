@@ -64,6 +64,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  jest.useRealTimers();
   cleanup();
   queryClient.clear();
   useAuthStore.setState(initialAuthState, true);
@@ -1216,16 +1217,24 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
       try {
         render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
 
-        expect(await screen.findByTestId('customer-open-dispute-btn')).toBeOnTheScreen();
+        await act(async () => {
+          await Promise.resolve();
+          jest.advanceTimersByTime(50);
+        });
+        await act(async () => {
+          await Promise.resolve();
+          jest.advanceTimersByTime(50);
+        });
+
+        expect(screen.getByTestId('customer-open-dispute-btn')).toBeOnTheScreen();
 
         await act(async () => {
           jest.advanceTimersByTime(6000);
+          await Promise.resolve();
         });
 
-        await waitFor(() => {
-          expect(screen.queryByTestId('customer-open-dispute-btn')).toBeNull();
-          expect(screen.getByTestId('customer-dispute-expired-note')).toBeOnTheScreen();
-        });
+        expect(screen.queryByTestId('customer-open-dispute-btn')).toBeNull();
+        expect(screen.getByTestId('customer-dispute-expired-note')).toBeOnTheScreen();
       }
       finally {
         jest.useRealTimers();
