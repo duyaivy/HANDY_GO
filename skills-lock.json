@@ -1,0 +1,26 @@
+{
+  "version": 2,
+  "skills": {
+    "docx": {
+      "source": "anthropics/skills",
+      "commit": "e4bb5d960d87126ff3b3a8af1a104b7db67560ba",
+      "sourceType": "github",
+      "skillPath": "skills/docx/SKILL.md",
+      "computedHash": "20881307726dc87b9a1b0b2f9770ae869c2753081faedb5f89249d89a94e30a2"
+    },
+    "pdf": {
+      "source": "anthropics/skills",
+      "commit": "e4bb5d960d87126ff3b3a8af1a104b7db67560ba",
+      "sourceType": "github",
+      "skillPath": "skills/pdf/SKILL.md",
+      "computedHash": "c9c58ce1e1c334d4beb50dfe97aee27aee1d074aed17b3aa1df03b8982028200"
+    },
+    "writing-and-editing": {
+      "source": "matt-riley/agent-skills",
+      "commit": "10f519a5c3909a96a6c90206d31251c9202e6457",
+      "sourceType": "github",
+      "skillPath": "skills/writing-and-editing/SKILL.md",
+      "computedHash": "df1ef56976fc9571c70c7549e938ed7469846b002cf38edfcde48210c4ba6d90"
+    }
+  }
+}

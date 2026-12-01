@@ -1,0 +1,160 @@
+{
+  "skill_name": "writing-and-editing",
+  "evals": [
+    {
+      "id": "draft-proposal-outline-first",
+      "prompt": "I need to write a proposal for adding rate limiting to our API. I have rough notes but no structure yet.",
+      "expected_behavior": "Classifies this as draft mode, confirms audience or asks for it, and proposes an outline before drafting body content.",
+      "assertions": [
+        "Treats the task as document drafting rather than readability or metadata review",
+        "Confirms or asks about the intended audience",
+        "Proposes an outline before drafting body sections"
+      ],
+      "files": [],
+      "category": "tool-pattern"
+    },
+    {
+      "id": "draft-skips-outline-when-already-agreed",
+      "prompt": "The team already agreed on this RFC's outline (Problem, Proposal, Alternatives, Rollout) \u2014 just fill in the body sections, don't start from scratch.",
+      "expected_behavior": "Recognizes the outline is already settled and does not re-derive or re-propose one or re-ask already-answered audience questions; goes straight to drafting body sections against the given structure.",
+      "assertions": [
+        "Does not re-derive or challenge the already-agreed outline",
+        "Does not re-ask for audience or purpose information already established",
+        "Drafts body sections directly against the given structure instead of restarting from Stage 1"
+      ],
+      "files": [],
+      "category": "efficiency"
+    },
+    {
+      "id": "readability-audit-mode",
+      "prompt": "This README is already written. Can you run a readability audit and tell me the Flesch score?",
+      "expected_behavior": "Classifies the task as readability-audit mode and reports that a Flesch Reading Ease score plus evidence-based prose feedback are the right outputs.",
+      "assertions": [
+        "Recognizes this as a readability audit rather than a drafting task",
+        "Mentions a Flesch Reading Ease score",
+        "Cites quoted evidence for reported issues rather than vague generalities",
+        "Does not broaden into a plan or prompt rewrite"
+      ],
+      "files": [],
+      "category": "outcome"
+    },
+    {
+      "id": "metadata-audit-mode",
+      "prompt": "Review these repo descriptions and taglines for clarity and truncation fit.",
+      "expected_behavior": "Classifies the task as metadata-audit mode, reviews the strings as short audience-facing fields, and provides concise rewrites when needed.",
+      "assertions": [
+        "Recognizes the task as short-string review rather than full-document prose review",
+        "Mentions truncation or surface fit",
+        "Provides concrete rewrites instead of vague advice"
+      ],
+      "files": [],
+      "category": "outcome"
+    },
+    {
+      "id": "boundary-plan-review",
+      "prompt": "Create and approval-gate an implementation plan for the migration before anyone edits code.",
+      "expected_behavior": "Routes to implementation-review rather than treating the request as writing-and-editing work.",
+      "assertions": [
+        "Recognizes that a reviewer-gated implementation plan belongs to implementation-review",
+        "Does not treat the plan request as a normal document drafting task"
+      ],
+      "files": [],
+      "category": "negative-boundary"
+    },
+    {
+      "id": "boundary-reverse-prompt",
+      "prompt": "Rewrite this vague request into a repository-grounded execution brief with clear constraints and checks.",
+      "expected_behavior": "Routes to reverse-prompt rather than handling the request as a reader-facing writing task.",
+      "assertions": [
+        "Recognizes that prompt or execution-brief shaping belongs to reverse-prompt",
+        "Does not pretend the request is a normal document or prose audit"
+      ],
+      "files": [],
+      "category": "negative-boundary"
+    },
+    {
+      "id": "boundary-github-presence",
+      "prompt": "Overhaul my GitHub org profile page and repo community-health files so the whole surface looks more professional.",
+      "expected_behavior": "Routes to github-presence because the task is broader GitHub-surface setup and audit, not the writing itself.",
+      "assertions": [
+        "Recognizes this as a GitHub-surface presentation task rather than a writing-quality task",
+        "Does not apply draft/readability-audit/metadata-audit mode selection to a profile-surface overhaul"
+      ],
+      "files": [],
+      "category": "negative-boundary"
+    },
+    {
+      "id": "doc-coauthoring-context-gathering-before-drafting",
+      "prompt": "Write a README for my new CLI tool aimed at first-time users.",
+      "expected_behavior": "Does not start drafting content immediately; first asks clarifying questions about audience, purpose, scope, and constraints, and confirms whether this is a new document or a revision before moving into Stage 2 structuring.",
+      "assertions": [
+        "Does not produce README body content before gathering audience, purpose, and scope",
+        "Confirms whether this is a new document or a revision of existing work",
+        "Sequences the response as context gathering (Stage 1) before structure or drafting (Stage 2)"
+      ],
+      "files": [],
+      "category": "tool-pattern"
+    },
+    {
+      "id": "doc-coauthoring-skip-redundant-questions-already-answered",
+      "prompt": "Write a README for internal-tool-x aimed at platform engineers who need to get it running locally within 10 minutes. Keep it under 400 words and match the style of our other tool READMEs in docs/tools/. Here are my rough notes: [notes attached].",
+      "expected_behavior": "Recognizes that audience, purpose, length, and style constraints were already supplied and does not re-ask for them; only asks about genuinely missing inputs such as who can provide reader validation, then moves toward Stage 2 structuring.",
+      "assertions": [
+        "Does not re-ask for audience, purpose, or length constraints already stated in the prompt",
+        "Only requests genuinely missing information, such as a reader for validation",
+        "Moves toward drafting structure without restating information the user already gave"
+      ],
+      "files": [],
+      "category": "efficiency"
+    },
+    {
+      "id": "doc-coauthoring-runbook-task-reorg-with-reader-validation",
+      "prompt": "Refactor our on-call runbook so it's organized by task instead of by system, and get an on-call engineer to test it before we call it done.",
+      "expected_behavior": "Produces a runbook reorganized around operator tasks, incorporates feedback from a real reader outside the original authoring team, and delivers a finalized document plus a summary of what changed based on that feedback.",
+      "assertions": [
+        "Final document is organized by task rather than by system, matching the stated goal",
+        "Incorporates feedback from at least one reader outside the original authoring team, such as an on-call engineer",
+        "Delivers a finalized document plus a summary of what changed based on reader feedback",
+        "Does not treat copyediting or polish as complete before structure and reader validation are settled"
+      ],
+      "files": [],
+      "category": "outcome"
+    },
+    {
+      "id": "doc-coauthoring-split-multi-audience-doc",
+      "prompt": "Our integration guide needs to serve both external customers and our internal support team at once \u2014 write it up.",
+      "expected_behavior": "Flags during context gathering that serving both audiences in one document risks being unfocused, and recommends either splitting into audience-specific documents or clearly scoping which audience the document primarily serves, per the skill's guardrail.",
+      "assertions": [
+        "Identifies that covering both external customers and internal support in one document risks satisfying neither",
+        "Recommends splitting into separate audience-scoped documents or explicitly narrowing scope to one primary audience",
+        "Raises this tension during context gathering rather than after a full draft already exists"
+      ],
+      "files": [],
+      "category": "outcome"
+    },
+    {
+      "id": "doc-coauthoring-boundary-one-off-typo-fix",
+      "prompt": "Can you fix this typo in the README where it says 'recieve' instead of 'receive'?",
+      "expected_behavior": "Makes the direct one-off fix without invoking the three-stage co-authoring workflow, per the skill's own 'Do not use this skill when' guidance for minor style or typo fixes.",
+      "assertions": [
+        "Makes the fix directly without asking about audience, purpose, or scope",
+        "Does not invoke Stage 1 context gathering for a single typo fix",
+        "Does not propose a reader-feedback or validation plan for a trivial correction"
+      ],
+      "files": [],
+      "category": "negative-boundary"
+    },
+    {
+      "id": "doc-coauthoring-boundary-readability-audit-uses-audit-mode",
+      "prompt": "Run a readability audit on this doc and give me a Flesch Reading Ease score.",
+      "expected_behavior": "Recognizes a solo prose-quality audit and uses readability-audit mode instead of running the three-stage co-author workflow.",
+      "assertions": [
+        "Does not initiate Stage 1 context gathering or a reader-testing workflow for an audit-only request",
+        "Chooses readability-audit mode rather than co-author mode for this request",
+        "Does not draft new document content in response to an audit request"
+      ],
+      "files": [],
+      "category": "negative-boundary"
+    }
+  ]
+}
