@@ -338,6 +338,13 @@ jobs:
       - name: Type check
         run: pnpm run type-check
 
+      - name: Run dispute regression tests first
+        timeout-minutes: 3
+        env:
+          CI: true
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: pnpm run test --runInBand --watchAll=false --verbose src/features/orders/utils/__tests__/dispute-utils.test.ts src/features/orders/components/__tests__/order-dispute-modal.test.tsx src/features/orders/customer/__tests__/customer-order-detail-screen.test.tsx
+
       - name: Run tests
         env:
           CI: true
