@@ -1,4 +1,8 @@
-import { databasePoolConfig, databasePoolError } from '@app/database';
+import {
+  databasePoolConfig,
+  databasePoolError,
+  sanitizeDatabaseErrorMessage,
+} from '@app/database';
 import {
   Injectable,
   type OnModuleInit,
@@ -14,28 +18,29 @@ export class NotificationPrismaService
   extends PrismaClient
   implements OnModuleInit, OnModuleDestroy
 {
-  readonly schema: string;
+  readonly schema = 'notification_service';
 
   constructor(config: ConfigService) {
     const connectionString = resolveNotificationDatabaseUrl(
       config.get<string>('DATABASE_URL_NOTIFICATION'),
-      config.get<string>('DATABASE_URL'),
     );
-    const url = new URL(connectionString);
-    const schema = url.searchParams.get('schema') || 'notification_service';
     const adapter = new PrismaPg(
       databasePoolConfig(connectionString, 'notification'),
-      { schema, onPoolError: databasePoolError('notification') },
+      {
+        schema: 'notification_service',
+        onPoolError: databasePoolError('notification'),
+      },
     );
     super({ adapter });
-    this.schema = schema;
   }
 
   async onModuleInit() {
     try {
       await this.$connect();
-    } catch {
-      throw new Error('Notification database connection failed');
+    } catch (error) {
+      throw new Error(
+        `Notification database connection failed: ${sanitizeDatabaseErrorMessage(error)}`,
+      );
     }
   }
 

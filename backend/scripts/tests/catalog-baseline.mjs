@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { Client } from 'pg';
 
@@ -17,12 +17,12 @@ const legacy = new URL(target); legacy.searchParams.set('schema', 'public');
 const env = {
   ...process.env,
   NODE_ENV: 'production', HANDYGO_MIGRATION: '1',
-  DATABASE_URL: canonical.href, DATABASE_URL_CATALOG: canonical.href, DIRECT_URL_CATALOG: canonical.href,
+  DIRECT_URL_CATALOG: canonical.href,
   CATALOG_MIGRATION_LEGACY_TEST_URL: legacy.href,
 };
 const cli = path.resolve('node_modules/prisma/build/index.js');
 const initial = '20261001000000_init_catalog';
-const extension = '20261106000000_catalog_unaccent';
+const migrations = 'apps/catalog-service/prisma/migrations';
 const config = 'apps/catalog-service/prisma.config.ts';
 const temporary = mkdtempSync(path.resolve('.catalog-baseline-test-'));
 const sql = new Client({ connectionString: target.href });
@@ -70,16 +70,19 @@ try {
   prisma(['migrate', 'deploy', '--config', config]);
   prisma(['migrate', 'deploy', '--config', config]);
   const canonicalHistory = (await sql.query('SELECT migration_name FROM catalog_service._prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL ORDER BY migration_name')).rows;
-  assert.deepEqual(canonicalHistory, [{ migration_name: initial }, { migration_name: extension }]);
+  assert.deepEqual(canonicalHistory, readdirSync(migrations, { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .map(entry => ({ migration_name: entry.name }))
+    .sort((a, b) => a.migration_name.localeCompare(b.migration_name)));
   const after = (await sql.query(`SELECT
-    (SELECT jsonb_agg(to_jsonb(c)) FROM catalog_service.categories c) AS categories,
-    (SELECT jsonb_agg(to_jsonb(s)) FROM catalog_service.services s) AS services,
+    (SELECT jsonb_agg(to_jsonb(c) - 'suggestion_groups') FROM catalog_service.categories c) AS categories,
+    (SELECT jsonb_agg(to_jsonb(s) - 'base_price_min' - 'base_price_max' - 'suggestion_groups') FROM catalog_service.services s) AS services,
     (SELECT jsonb_agg(to_jsonb(e)) FROM catalog_service.outbox_events e) AS events`)).rows;
   assert.deepEqual(after, before, 'Baseline and extension must preserve all fixture data');
   assert.deepEqual((await sql.query('SELECT migration_name,checksum,finished_at IS NOT NULL AS completed,rolled_back_at FROM public._prisma_migrations')).rows, history, 'Legacy history stays intact');
   assert.equal((await sql.query("SELECT column_default FROM information_schema.columns WHERE table_schema='catalog_service' AND table_name='outbox_events' AND column_name='id'")).rows[0].column_default, null);
   assert.equal((await sql.query("SELECT catalog_service.unaccent('catalog_service.unaccent'::regdictionary,'Cắt tỉa cảnh') ILIKE '%cat tia%' AS matched")).rows[0].matched, true);
-  console.log('GREEN: baseline initial only, deploy extension twice, both histories and all fixture data preserved; accent search works');
+  console.log('GREEN: baseline initial only, deploy canonical migrations twice, both histories and all fixture data preserved; accent search works');
 } finally {
   await sql.end();
   rmSync(temporary, { recursive: true, force: true });

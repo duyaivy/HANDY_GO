@@ -7,17 +7,28 @@ import {
 } from '../../common/constants/order-errors.js';
 import { ORDER_CONSTANTS } from '../../common/constants/order.constants.js';
 
+function finitePrice(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+export interface CatalogServicePricing {
+  id?: string;
+  name?: string;
+  isActive: boolean;
+  basePriceMin: number | null;
+  basePriceMax: number | null;
+}
+
 @Injectable()
 export class CatalogPricingClient {
   constructor(private readonly config: ConfigService) {}
 
-  async getMinimumPrice(serviceId: string): Promise<number> {
+  private async fetchPricing(
+    serviceId: string,
+  ): Promise<Record<string, unknown> | undefined> {
     const origin =
       this.config.get('CATALOG_SERVICE_URL') || 'http://localhost:3003';
     const secret = this.config.internalServiceSecret;
-    let pricing:
-      | { isActive?: unknown; basePriceMin?: unknown; basePriceMax?: unknown }
-      | undefined;
     try {
       if (!secret) throw new Error('Missing internal authorization');
       const response = await fetch(
@@ -31,9 +42,9 @@ export class CatalogPricingClient {
           signal: AbortSignal.timeout(3000),
         },
       );
-      if (!response.ok && response.status !== 404)
-        throw new Error('Catalog unavailable');
-      if (response.ok) pricing = (await response.json()).data;
+      if (response.status === 404) return undefined;
+      if (!response.ok) throw new Error('Catalog unavailable');
+      return (await response.json())?.data as Record<string, unknown> | undefined;
     } catch {
       throw new AppException(
         HttpStatus.SERVICE_UNAVAILABLE,
@@ -41,6 +52,24 @@ export class CatalogPricingClient {
         'Catalog pricing could not be verified. Please retry publication.',
       );
     }
+  }
+
+  async getServicePricing(
+    serviceId: string,
+  ): Promise<CatalogServicePricing | null> {
+    const pricing = await this.fetchPricing(serviceId);
+    if (!pricing) return null;
+    return {
+      id: typeof pricing.id === 'string' ? pricing.id : undefined,
+      name: typeof pricing.name === 'string' ? pricing.name : undefined,
+      isActive: pricing.isActive === true,
+      basePriceMin: finitePrice(pricing.basePriceMin),
+      basePriceMax: finitePrice(pricing.basePriceMax),
+    };
+  }
+
+  async getMinimumPrice(serviceId: string): Promise<number> {
+    const pricing = await this.fetchPricing(serviceId);
 
     if (
       pricing?.isActive !== true ||

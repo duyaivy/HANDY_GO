@@ -1,4 +1,9 @@
-import { databasePoolConfig, databasePoolError, runtimeDatabaseUrl } from './pool.config.js';
+import {
+  databasePoolConfig,
+  databasePoolError,
+  resolveServiceDatabaseConfig,
+  sanitizeDatabaseErrorMessage,
+} from './pool.config.js';
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { PrismaClient } from '@prisma/user-trust-client';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -11,25 +16,14 @@ export class UserTrustPrismaService
   public readonly schema: string;
 
   constructor() {
-    const rawUrl = runtimeDatabaseUrl('user-trust', 'postgresql://postgres:postgres@localhost:5432/handygo?schema=user_trust_service');
-
-    let connectionString = rawUrl;
-    let schema = 'user_trust_service';
-
-    try {
-      const url = new URL(rawUrl);
-      const urlSchema = url.searchParams.get('schema');
-      if (urlSchema) {
-        schema = urlSchema;
-      } else {
-        url.searchParams.set('schema', schema);
-        connectionString = url.toString();
-      }
-    } catch {
-      // ignore custom parsing error
-    }
-
-    const adapter = new PrismaPg(databasePoolConfig(connectionString, 'user-trust'), { schema, onPoolError: databasePoolError('user-trust') });
+    const { connectionString, schema } = resolveServiceDatabaseConfig(
+      'user-trust',
+      'user_trust_service',
+    );
+    const adapter = new PrismaPg(databasePoolConfig(connectionString, 'user-trust'), {
+      schema,
+      onPoolError: databasePoolError('user-trust'),
+    });
     super({ adapter });
 
     this.schema = schema;
@@ -41,7 +35,7 @@ export class UserTrustPrismaService
         await this.$connect();
       } catch (error) {
         throw new Error(
-          `UserTrustPrismaService failed to connect to database: ${(error as Error).message}`,
+          `UserTrustPrismaService failed to connect to database: ${sanitizeDatabaseErrorMessage(error)}`,
         );
       }
     }

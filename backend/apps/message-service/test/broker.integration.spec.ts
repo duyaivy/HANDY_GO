@@ -46,7 +46,8 @@ describe.skipIf(!databaseUrl || !rabbitUrl)(
       worker = randomUUID(),
       requestId = randomUUID();
     const suffix = randomUUID().replaceAll('-', '');
-    const schema = `notification_test_${suffix}`;
+    const notificationDatabase = `notification_test_${suffix}`;
+    const schema = 'notification_service';
     const exchange = `message_test.${suffix}`;
     let conversationId: string;
     let event: any;
@@ -60,27 +61,35 @@ describe.skipIf(!databaseUrl || !rabbitUrl)(
       )
         throw new Error('Disposable loopback database required');
       admin = new Pool({ connectionString: databaseUrl });
-      await admin.query(`CREATE SCHEMA "${schema}"`);
-      const client = await admin.connect();
+      await admin.query(`CREATE DATABASE "${notificationDatabase}"`);
+      const notifUrl = new URL(url.toString());
+      notifUrl.pathname = `/${notificationDatabase}`;
+      const notifPool = new Pool({ connectionString: notifUrl.toString() });
       try {
-        await client.query(`SET search_path TO "${schema}"`);
-        const root = new URL(
-          '../../../apps/notification-service/prisma/migrations/',
-          import.meta.url,
-        );
-        for (const entry of readdirSync(root, { withFileTypes: true })
-          .filter((entry) => entry.isDirectory())
-          .sort((a, b) => a.name.localeCompare(b.name))) {
-          await client.query(
-            readFileSync(new URL(`${entry.name}/migration.sql`, root), 'utf8'),
+        await notifPool.query(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
+        const client = await notifPool.connect();
+        try {
+          await client.query(`SET search_path TO "${schema}"`);
+          const root = new URL(
+            '../../../apps/notification-service/prisma/migrations/',
+            import.meta.url,
           );
+          for (const entry of readdirSync(root, { withFileTypes: true })
+            .filter((entry) => entry.isDirectory())
+            .sort((a, b) => a.name.localeCompare(b.name))) {
+            await client.query(
+              readFileSync(new URL(`${entry.name}/migration.sql`, root), 'utf8'),
+            );
+          }
+        } finally {
+          client.release();
         }
       } finally {
-        client.release();
+        await notifPool.end();
       }
-      url.searchParams.set('schema', schema);
+      notifUrl.searchParams.set('schema', schema);
       const config = new ConfigService({
-        DATABASE_URL_NOTIFICATION: url.toString(),
+        DATABASE_URL_NOTIFICATION: notifUrl.toString(),
         NOTIFICATION_EVENTS_ENABLED: 'true',
         NOTIFICATION_SIMULATED_POLICIES: 'false',
         NOTIFICATION_EVENT_POLICIES: '{"events":{},"transitions":{}}',
@@ -132,7 +141,7 @@ describe.skipIf(!databaseUrl || !rabbitUrl)(
       await notification?.$disconnect();
       await db?.$disconnect();
       if (admin) {
-        await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+        await admin.query(`DROP DATABASE IF EXISTS "${notificationDatabase}" WITH (FORCE)`);
         await admin.end();
       }
     }, 30000);

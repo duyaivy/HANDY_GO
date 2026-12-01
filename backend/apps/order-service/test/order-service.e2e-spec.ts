@@ -1,5 +1,11 @@
 import crypto from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  process.env.DATABASE_URL_ORDER =
+    process.env.DATABASE_URL_ORDER ||
+    'postgresql://order_test:order_test@localhost:5432/handygo_order_test?schema=order_service';
+});
 import {
   BadRequestException,
   ConflictException,
@@ -39,6 +45,9 @@ describe('OrderService E2E Test Suite (Comprehensive Lifecycle)', () => {
   };
 
   beforeAll(async () => {
+    process.env.DATABASE_URL_ORDER =
+      process.env.DATABASE_URL_ORDER ||
+      'postgresql://order_test:order_test@localhost:5432/handygo_order_test?schema=order_service';
     process.env.INTERNAL_SERVICE_SECRET = INTERNAL_SECRET;
     process.env.CLOUDINARY_CLOUD_NAME = 'handygo';
     const serviceRequestsServiceMock = {

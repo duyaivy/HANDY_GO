@@ -12,7 +12,12 @@ RUN apt-get update && apt-get install --yes --no-install-recommends openssl \
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY . .
-RUN DATABASE_URL_MESSAGE='postgresql://ci:ci@127.0.0.1:5432/prisma_generate?schema=message' pnpm run prisma:generate \
+RUN DATABASE_URL_ORDER='postgresql://ci:ci@127.0.0.1:5432/prisma_generate?schema=order_service' \
+  DATABASE_URL_BIDDING='postgresql://ci:ci@127.0.0.1:5432/prisma_generate?schema=bidding_service' \
+  DATABASE_URL_MATCHING='postgresql://ci:ci@127.0.0.1:5432/prisma_generate?schema=matching_service' \
+  DATABASE_URL_TRACKING='postgresql://ci:ci@127.0.0.1:5432/prisma_generate?schema=tracking_service' \
+  DATABASE_URL_MESSAGE='postgresql://ci:ci@127.0.0.1:5432/prisma_generate?schema=message' \
+  pnpm run prisma:generate \
   && pnpm exec nest build api-gateway \
   && pnpm exec nest build catalog-service \
   && pnpm exec nest build order-service \
