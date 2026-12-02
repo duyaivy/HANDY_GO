@@ -164,6 +164,19 @@ class HostRecoveryTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in compose.call_args_list], ['config', 'pull'])
         self.assertEqual(host.read(self.root / 'pending.json')['phase'], 'SNAPSHOT')
 
+    def test_prepare_accepts_the_runtime_url_for_migrations_without_an_override(self):
+        self.executor.manifest['run_migrations'] = True
+        with patch.dict(host.MIGRATIONS, vps3=('wallet',)), \
+                patch.object(host, 'run', side_effect=['2.30.0', 'inet 10.77.0.3/24', 'x86_64', '']) as run, \
+                patch.object(self.executor, 'check_memory'), patch.object(self.executor, 'compose'), \
+                patch.object(host.shutil, 'disk_usage', return_value=Mock(free=3 * 1024 ** 3)), \
+                patch.object(self.executor, 'check_env_dependencies') as preflight, \
+                patch.object(self.executor, 'check_database_pairs') as check:
+            self.assertTrue(self.executor.prepare(TARGET)['prepared'])
+        check.assert_called_once_with([])
+        preflight.assert_called_once_with()
+        run.assert_called_with(['docker', 'pull', self.executor.manifest['migration_image']])
+
     def test_snapshot_with_touched_flag_is_never_unlocked(self):
         self.pending(touched=True)
         with self.assertRaises(RuntimeError):

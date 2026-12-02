@@ -192,8 +192,9 @@ Các biến được liệt kê đầy đủ không đồng nghĩa source đã s
 | --- | --- |
 | PORT_* | Thông tin tham chiếu; cổng thực tế là PORT do Compose đặt. Đổi cổng cần cập nhật Compose, services.json và upstream URL. |
 | RABBITMQ_QUEUE_* | Thông tin tham chiếu; queue hiện được truyền trong code, source chưa đọc các biến này. Muốn cấu hình queue qua ENV cần bổ sung code đọc biến. |
-| `DATABASE_URL_<SERVICE>` | Bắt buộc cho cả 11 service sở hữu database, gồm Notification và Message. Dùng role runtime riêng với quyền tối thiểu và schema của service. |
-| `DIRECT_URL_<SERVICE>` và `DB_DDL_VERIFIED_<SERVICE>` | Khi chạy migration, dùng role DDL riêng trên cùng database và đặt `DB_DDL_VERIFIED_<SERVICE>=true` sau khi xác minh. |
+| `DATABASE_URL_<SERVICE>` | Bắt buộc cho cả 11 service sở hữu database, gồm Notification và Message. Dùng schema của service. Prisma cũng dùng URL này cho migration khi không có URL riêng. |
+| `DIRECT_URL_<SERVICE>` | Tùy chọn ghi đè URL migration trên cùng database. Khuyến nghị dùng role DDL riêng để role runtime chỉ cần quyền thao tác dữ liệu. |
+| `DB_DDL_VERIFIED_<SERVICE>` | Khi chạy migration, đặt `true` sau khi xác minh URL được chọn dùng endpoint direct hoặc session trên đúng database và role có quyền DDL trên schema của service. |
 
 Xóa `DATABASE_URL` và `DIRECT_URL` toàn cục khỏi secret dùng cho release mới. Các bản rollback dùng nguyên snapshot ENV, Compose và image digest đã lưu. ENV refresh chỉ dùng được sau khi deploy thành công một release có Compose tách ENV theo service.
 
@@ -608,14 +609,10 @@ Before an owner-authorized release-branch run, complete these prerequisites:
    `ORDER_SERVICE_URL`, `AUTH_SERVICE_URL`, and `MEDIA_SERVICE_URL`. Keep
    `REDIS_URL` because it is part of the shared production dependency contract.
    Do not use shared `DATABASE_URL` as the Message Service database fallback.
-4. Review database backup/PITR and DDL access. Set
-   `DB_DDL_VERIFIED_MESSAGE=true`, `DB_DDL_VERIFIED_NOTIFICATION=true`, and
-   `DB_DDL_VERIFIED_ORDER=true` only after confirming the effective migration
-   endpoints and schema permissions. The onboarding operation executes the
-   additive Message schema migration on VPS4, the additive `chat` notification-category
-   migration on VPS1, and the additive order evidence client ID migration on VPS2.
-   It does not execute Bidding, Matching, Tracking, Wallet, Catalog, or unrelated
-   Auth/User Trust migrations.
+4. Review database backup/PITR and DDL access. Set `DB_DDL_VERIFIED_<SERVICE>=true`
+   for Message, Notification, Order, and Tracking after confirming their selected
+   migration endpoints and schema permissions. Onboarding runs these migrations on
+   VPS4 (Message), VPS1 (Notification), and VPS2 (Order and Tracking).
 5. Dispatch **Backend production** from `release`, choose a reviewed CI-proven
    candidate, set `onboard_vps4=true` and `run_migrations=true`, and leave
    `rollback_release` empty. This is a coordinated deployment, not a standalone

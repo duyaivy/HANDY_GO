@@ -338,6 +338,12 @@ def _expected_schema(service):
     return 'message' if service == 'message' else service.replace('-', '_') + '_service'
 
 
+def migration_database_key(values, service):
+    suffix = service.upper().replace('-', '_')
+    direct = f'DIRECT_URL_{suffix}'
+    return direct if values.get(direct, '').strip() else f'DATABASE_URL_{suffix}'
+
+
 def validate_env(path, *, legacy=False, registry=None):
     values = {}
     for line in path.read_text().splitlines():
@@ -498,12 +504,10 @@ class Host:
 
     def _migration_env_file(self, service):
         shared_path = self.bundle / 'shared.env'
-        raw_lines = [line for line in shared_path.read_text().splitlines() if line and not line.startswith('#') and '=' in line]
-        suffix = service.upper().replace('-', '_')
-        direct = f'DIRECT_URL_{suffix}'
-        endpoint = direct if any(line.startswith(direct + '=') and line.partition('=')[2].strip() for line in raw_lines) else f'DATABASE_URL_{suffix}'
-        allowed = {'NODE_ENV', endpoint}
-        filtered = [line for line in raw_lines if line.partition('=')[0] in allowed]
+        values = dict(line.split('=', 1) for line in shared_path.read_text().splitlines()
+                      if line and not line.startswith('#') and '=' in line)
+        allowed = {'NODE_ENV', migration_database_key(values, service)}
+        filtered = [f'{key}={value}' for key, value in values.items() if key in allowed]
         target = self.bundle / 'migration-envs' / f'{service}.env'
         self._write_env_file(target, filtered)
         return target
@@ -954,8 +958,10 @@ class Host:
             previous = Host(self.role, state['previous']['release_id'])
             checks = self.database_transition_checks(previous.database_urls(previous.validate_bundle()), urls)
         for service in migrations:
-            suffix = service.upper().replace('-', '_')
-            checks.append((f'{service} migration', urls[service], values['DIRECT_URL_' + suffix].strip()))
+            runtime_url = urls[service]
+            migration_url = values[migration_database_key(values, service)].strip()
+            if migration_url != runtime_url:
+                checks.append((f'{service} migration', runtime_url, migration_url))
         self._prepare_isolated_env_files()
         version = run(['docker', 'compose', 'version', '--short'])
         match = re.match(r'v?(\d+)\.(\d+)', version)

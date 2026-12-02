@@ -150,7 +150,7 @@ class DatabaseIncidentTests(unittest.TestCase):
             values["DB_POOL_TIMEOUT_MS"] = values["DB_POOL_IDLE_MS"] = blank or ""
             with self.subTest(blank=blank):
                 self.assertEqual(
-                    validate_database_plan(values, self.registry)[
+                    validate_database_plan(values, self.registry, run_migrations=True)[
                         "PRIMARY"
                     ]["application_connections"],
                     len(SERVICES),
@@ -237,20 +237,24 @@ class DatabaseIncidentTests(unittest.TestCase):
                     f"postgresql://{service}.tenant:secret@aws-0-region.pooler.supabase.com:{port}/db_{service}"
                 )
             validate_database_plan(values, self.registry)  # runtime accepts both modes
-            error = "dedicated migration role" if port == 5432 else "transaction pooler"
-            with self.assertRaisesRegex(ValueError, error):
+            if port == 5432:
                 validate_database_plan(values, self.registry, run_migrations=True)
+            else:
+                with self.assertRaisesRegex(ValueError, "transaction pooler"):
+                    validate_database_plan(values, self.registry, run_migrations=True)
         for service in SERVICES:
             suffix = service.upper().replace('-', '_')
             values[f'DIRECT_URL_{suffix}'] = f'postgresql://{service}_ddl:secret@db.tenant.supabase.co:5432/db_{service}'
         validate_database_plan(values, self.registry, run_migrations=True)
-        for host_or_role, error in (
-            ('auth_ddl:secret@db.tenant.supabase.co:6543', 'transaction pooler'),
-            ('auth:secret@db.tenant.supabase.co:5432', 'dedicated migration role'),
-        ):
-            with self.subTest(host_or_role=host_or_role), self.assertRaisesRegex(ValueError, error):
-                validate_database_plan(values | {'DIRECT_URL_AUTH': f'postgresql://{host_or_role}/db_auth'},
-                                       self.registry, run_migrations=True)
+        with self.assertRaisesRegex(ValueError, 'transaction pooler'):
+            validate_database_plan(
+                values | {'DIRECT_URL_AUTH': 'postgresql://auth_ddl:secret@db.tenant.supabase.co:6543/db_auth'},
+                self.registry, run_migrations=True,
+            )
+        validate_database_plan(
+            values | {'DIRECT_URL_AUTH': 'postgresql://auth:secret@db.tenant.supabase.co:5432/db_auth'},
+            self.registry, run_migrations=True,
+        )
 
     def test_selected_override_is_used_and_invalid_nonempty_override_is_rejected(self):
         values = self.values | {
