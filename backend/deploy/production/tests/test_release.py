@@ -127,6 +127,9 @@ class ReleaseTests(unittest.TestCase):
             self.assertNotIn('DATABASE_URL_AUTH=', mig_env)
             self.assertNotIn('DATABASE_URL_ORDER=', mig_env)
             self.assertNotIn('SMTP_PASS=', mig_env)
+            user_trust_mig_env = obj._migration_env_file('user-trust').read_text().splitlines()
+            self.assertEqual([line.partition('=')[0] for line in user_trust_mig_env],
+                             ['NODE_ENV', 'DATABASE_URL_USER_TRUST'])
 
     def make_coordinator(self, failure=None, unreachable=False, bootstrap=False):
         obj = coordinator.Coordinator.__new__(coordinator.Coordinator)
@@ -250,7 +253,7 @@ class ReleaseTests(unittest.TestCase):
                                       app_image='ghcr.io/example/backend@sha256:' + 'c' * 64,
                                       migration_image='ghcr.io/example/backend@sha256:' + 'd' * 64,
                                       nginx_image='nginx@sha256:' + 'e' * 64,
-                                      run_id=100, attempt=1, run_migrations=False)
+                                      run_id=100, attempt=1, run_migrations=True)
         manifest, data = coordinator.Coordinator.bundle(obj)
         with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as archive:
             self.assertIn('release_log.py', archive.getnames())

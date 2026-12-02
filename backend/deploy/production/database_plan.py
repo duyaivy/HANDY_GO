@@ -3,9 +3,9 @@ import json
 from pathlib import Path
 import re
 import shlex
-from urllib.parse import urlsplit, parse_qs, unquote
+from urllib.parse import urlsplit, parse_qs
 
-from host import database_destination
+from host import database_destination, migration_database_key
 
 # Compatibility export for existing callers/tests, derived from the authoritative registry.
 # Runtime budget checks use the supplied (possibly historical) registry instead.
@@ -56,20 +56,10 @@ def migration_schema(service):
     return 'message' if service == 'message' else service.replace('-', '_') + '_service'
 
 
-def database_role(url):
-    username = unquote(url.username)
-    if url.hostname.rstrip('.').endswith('.pooler.supabase.com'):
-        return username.rsplit('.', 1)[0]
-    return username
-
-
 def migration_endpoint(values, service, migrating=False):
     suffix = service.upper().replace('-', '_')
-    override = values.get('DATABASE_URL_' + suffix, '').strip()
-    direct = values.get('DIRECT_URL_' + suffix, '').strip()
-    raw = direct or override
-    label = 'DIRECT_URL_' + suffix if direct else 'DATABASE_URL_' + suffix
-    url = endpoint(raw, label)
+    label = migration_database_key(values, service)
+    url = endpoint(values.get(label, ''), label)
     schema = parse_qs(url.query, keep_blank_values=True).get('schema', [migration_schema(service)])
     if schema != [migration_schema(service)]:
         raise ValueError(f'{label}: wrong migration schema')
@@ -121,10 +111,7 @@ def validate_database_plan(values, registry, run_migrations=False, migration_sco
         replicas = integer(values, 'DB_POOL_REPLICAS_' + suffix)
         groups[group] = groups.get(group, 0) + maximum * replicas
         migrating = run_migrations and (scope is None or service in scope)
-        ddl = migration_endpoint(values, service, migrating=migrating)
-        if migrating and (not values.get('DIRECT_URL_' + suffix, '').strip()
-                          or database_role(url) == database_role(ddl)):
-            raise ValueError(f'DIRECT_URL_{suffix}: a dedicated migration role is required')
+        migration_endpoint(values, service, migrating=migrating)
     integer(values, 'DB_POOL_TIMEOUT_MS', '5000', maximum=60000)
     integer(values, 'DB_POOL_IDLE_MS', '10000', maximum=300000)
     result = {}
