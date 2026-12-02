@@ -1,6 +1,7 @@
 """Container identity verification across release, repeated probes and recovery."""
 import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import sys
@@ -16,6 +17,18 @@ spec.loader.exec_module(host)
 
 
 class ContainerVerificationTests(unittest.TestCase):
+    def test_successful_probes_surface_role_warnings_without_dumping_command_output(self):
+        env_warning = 'Security warning: PostgreSQL runtime role for DATABASE_URL_MESSAGE has CREATE or elevated privileges.'
+        verify_warning = 'Security warning: PostgreSQL runtime role for message-service could not be assessed.'
+        stdout = f'{env_warning}\nprivate command output\n'
+        process = Mock(returncode=0, stdout=stdout, stderr=f'{verify_warning}\nprivate driver output\n')
+        logs = io.StringIO()
+        with patch.object(host.subprocess, 'run', return_value=process), contextlib.redirect_stderr(logs):
+            self.assertEqual(host.run(['docker', 'exec']), stdout.strip())
+        self.assertIn(env_warning, logs.getvalue())
+        self.assertIn(verify_warning, logs.getvalue())
+        self.assertNotIn('private', logs.getvalue())
+
     def test_created_after_preserves_nanosecond_ordering(self):
         earlier = '2026-11-04T00:00:00.123456001Z'
         later = '2026-11-04T00:00:00.123456999Z'
