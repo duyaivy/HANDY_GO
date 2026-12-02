@@ -458,6 +458,10 @@ function createInMemoryPaymentStore(ruleId: string) {
           nextRetryAt: new Date(0),
           settledAt: null,
           failureReason: null,
+          disbursementOperationId: null,
+          disbursementAttemptNo: 0,
+          disbursementDispatchedAt: null,
+          orderClaimId: null,
           createdAt: new Date(),
           updatedAt: new Date(),
           ...data,
@@ -465,12 +469,21 @@ function createInMemoryPaymentStore(ruleId: string) {
         settlements.set(row.id, row);
         return row;
       },
-      findUnique: async ({ where }: any) => {
-        if (where.id) return settlements.get(where.id) ?? null;
-        for (const s of settlements.values()) {
-          if (where.paymentId && s.paymentId === where.paymentId) return s;
+      findUnique: async ({ where, include }: any) => {
+        let found: Record<string, any> | null = null;
+        if (where.id) found = settlements.get(where.id) ?? null;
+        else {
+          for (const s of settlements.values()) {
+            if (where.paymentId && s.paymentId === where.paymentId) {
+              found = s;
+              break;
+            }
+          }
         }
-        return null;
+        if (!found) return null;
+        return include?.payment
+          ? { ...found, payment: payments.get(found.paymentId) ?? null }
+          : found;
       },
       upsert: async ({ where, create, update }: any) => {
         const existing = await client.paymentSettlement.findUnique({ where });
@@ -507,6 +520,8 @@ function createInMemoryPaymentStore(ruleId: string) {
             (where.status === undefined || matchesScalar(s.status, where.status)) &&
             (where.disputeFrozenAt === undefined ||
               matchesScalar(s.disputeFrozenAt, where.disputeFrozenAt)) &&
+            (where.orderClaimId === undefined ||
+              matchesScalar(s.orderClaimId ?? null, where.orderClaimId)) &&
             (where.nextRetryAt === undefined || matchesScalar(s.nextRetryAt, where.nextRetryAt))
           ) {
             Object.assign(s, data, { updatedAt: new Date() });
@@ -515,34 +530,56 @@ function createInMemoryPaymentStore(ruleId: string) {
         }
         return { count };
       },
-      findMany: async ({ where = {} }: any) =>
-        [...settlements.values()]
+      findMany: async ({ where = {} }: any) => {
+        const matchesClause = (s: Record<string, any>, clause: Record<string, any>): boolean => {
+          if (clause.status !== undefined && !matchesScalar(s.status, clause.status)) return false;
+          if (clause.releaseAt !== undefined) {
+            if (s.releaseAt === null || !matchesScalar(s.releaseAt, clause.releaseAt)) {
+              return false;
+            }
+          }
+          if (
+            clause.disputeFrozenAt !== undefined &&
+            !matchesScalar(s.disputeFrozenAt, clause.disputeFrozenAt)
+          ) {
+            return false;
+          }
+          if (
+            clause.orderClaimId !== undefined &&
+            !matchesScalar(s.orderClaimId ?? null, clause.orderClaimId)
+          ) {
+            return false;
+          }
+          if (clause.nextRetryAt !== undefined && !matchesScalar(s.nextRetryAt, clause.nextRetryAt)) {
+            return false;
+          }
+          return true;
+        };
+        return [...settlements.values()]
           .filter((s) => {
             const p = payments.get(s.paymentId);
             if (!p) return false;
-            if (!matchesScalar(s.status, where.status)) return false;
-            if (where.releaseAt !== undefined) {
-              if (s.releaseAt === null || !matchesScalar(s.releaseAt, where.releaseAt)) {
+            if (!matchesClause(s, where)) return false;
+            if (Array.isArray(where.OR)) {
+              if (!where.OR.some((branch: Record<string, any>) => matchesClause(s, branch))) {
                 return false;
               }
             }
-            if (where.disputeFrozenAt !== undefined && s.disputeFrozenAt !== where.disputeFrozenAt) {
-              return false;
-            }
-            if (!matchesScalar(s.nextRetryAt, where.nextRetryAt)) return false;
             if (where.payment) {
               if (!matchesScalar(p.method, where.payment.method)) return false;
               if (!matchesScalar(p.status, where.payment.status)) return false;
             }
             return true;
           })
-          .map((s) => ({ ...s, payment: payments.get(s.paymentId)! })),
+          .map((s) => ({ ...s, payment: payments.get(s.paymentId)! }));
+      },
     },
     refund: {
       create: async ({ data }: any) => {
         const row = {
           id: randomUUID(),
           disputeResolutionId: null,
+          isExtraCostCompensation: false,
           walletTransferId: null,
           refundedAt: null,
           failureReason: null,
@@ -606,7 +643,9 @@ function createInMemoryPaymentStore(ruleId: string) {
         const list = [...refunds.values()].filter(
           (r) =>
             matchesScalar(r.paymentId, where.paymentId) &&
-            matchesScalar(r.status, where.status),
+            matchesScalar(r.status, where.status) &&
+            (where.isExtraCostCompensation === undefined ||
+              Boolean(r.isExtraCostCompensation) === where.isExtraCostCompensation),
         );
         return {
           _sum: {
@@ -797,6 +836,11 @@ function createInMemoryOrderStore() {
           id: data.id ?? randomUUID(),
           status: data.status ?? 'created',
           paymentState: data.paymentState ?? 'unpaid',
+          paymentFlow: data.paymentFlow ?? 'upfront_escrow',
+          settlementClaimState: data.settlementClaimState ?? 'none',
+          settlementClaimId: data.settlementClaimId ?? null,
+          settlementClaimedAt: data.settlementClaimedAt ?? null,
+          settledAt: data.settledAt ?? null,
           extraCostsTotal: new OrderPrisma.Decimal(String(data.extraCostsTotal ?? 0)),
           currency: 'VND',
           startedAt: null,
@@ -901,6 +945,8 @@ function createInMemoryOrderStore() {
           id: randomUUID(),
           status: 'pending_approval',
           paymentState: 'unpaid',
+          activePaymentAttemptId: null,
+          paymentReservedAt: null,
           approvedAt: null,
           rejectedAt: null,
           rejectionNote: null,
@@ -945,10 +991,20 @@ function createInMemoryOrderStore() {
       updateMany: async ({ where, data }: any) => {
         let count = 0;
         for (const c of extraCosts.values()) {
+          const matchesOr = !Array.isArray(where.OR)
+            ? true
+            : where.OR.some(
+                (branch: any) =>
+                  matchesScalar(c.status, branch.status) &&
+                  matchesScalar(c.paymentState, branch.paymentState) &&
+                  (branch.activePaymentAttemptId === undefined ||
+                    matchesScalar(c.activePaymentAttemptId ?? null, branch.activePaymentAttemptId)),
+              );
           if (
             matchesScalar(c.id, where.id) &&
             matchesScalar(c.orderId, where.orderId) &&
-            matchesScalar(c.status, where.status)
+            matchesScalar(c.status, where.status) &&
+            matchesOr
           ) {
             const { version, ...rest } = data;
             Object.assign(c, rest, { updatedAt: new Date() });
@@ -977,6 +1033,7 @@ function createInMemoryOrderStore() {
         const list = [...extraCosts.values()].filter(
           (c) =>
             matchesScalar(c.orderId, where.orderId) &&
+            matchesScalar(c.status, where.status) &&
             matchesScalar(c.paymentState, where.paymentState),
         );
         return {
@@ -1127,6 +1184,9 @@ describe('HG-99 Cross-Service E2E Scenarios (Real NestJS HTTP + Stateful Ledger 
           if (evt.eventType === 'order.cancelled') {
             await orderEventsService.executeCancelRefundAfterInbox(envelope);
           }
+          if (evt.eventType === 'order.extra_cost.cancelled') {
+            await orderEventsService.executeExtraCostCompensationAfterInbox(envelope);
+          }
           if (evt.eventType === 'order.dispute.decision.recorded') {
             const resId = (evt.payload as any).resolutionId;
             const ref = await paymentStore.client.refund.findUnique({
@@ -1153,6 +1213,8 @@ describe('HG-99 Cross-Service E2E Scenarios (Real NestJS HTTP + Stateful Ledger 
           await orderPaymentConsumer.handlePaymentExtraCostSucceeded(envelope as never);
         } else if (evt.eventType === 'payment.extra_cost.failed') {
           await orderPaymentConsumer.handlePaymentExtraCostFailed(envelope as never);
+        } else if (evt.eventType === 'payment.settled') {
+          await orderPaymentConsumer.handlePaymentSettled(envelope as never);
         } else if (evt.eventType === 'payment.dispute.refund.completed') {
           await orderPaymentConsumer.handleDisputeRefundCompleted(envelope as never);
         } else if (evt.eventType === 'payment.dispute.refund.needs_review') {
@@ -1315,6 +1377,7 @@ describe('HG-99 Cross-Service E2E Scenarios (Real NestJS HTTP + Stateful Ledger 
       walletClient,
       paymentOutbox,
       paymentQuery,
+      refundsService,
     );
     settlementDisbursement = new SettlementDisbursementService(
       paymentDb,
@@ -1752,17 +1815,462 @@ describe('HG-99 Cross-Service E2E Scenarios (Real NestJS HTTP + Stateful Ledger 
     );
 
     expect(orderMigrationSql).toContain('CREATE TYPE "order_service"."ExtraCostStatus"');
+    expect(orderMigrationSql).toContain('CREATE TYPE "order_service"."PaymentFlow"');
+    expect(orderMigrationSql).toContain('CREATE TYPE "order_service"."SettlementClaimState"');
+    expect(orderMigrationSql).toContain(`DEFAULT 'legacy_postpaid'`);
+    expect(orderMigrationSql).toContain(`SET DEFAULT 'upfront_escrow'`);
+    expect(orderMigrationSql).toContain('"active_payment_attempt_id"');
     expect(orderMigrationSql).toContain('orders_extra_costs_total_nonnegative');
     expect(orderMigrationSql).toContain('order_extra_costs_amount_positive');
     expect(orderMigrationSql).toContain('CREATE TABLE "order_service"."order_extra_costs"');
 
     expect(paymentMigrationSql).toContain(`ADD VALUE IF NOT EXISTS 'cancelled'`);
+    expect(paymentMigrationSql).toContain('CREATE TYPE "payment_service"."payment_flow"');
+    expect(paymentMigrationSql).toContain(`DEFAULT 'legacy_postpaid'`);
+    expect(paymentMigrationSql).toContain(`SET DEFAULT 'upfront_escrow'`);
     expect(paymentMigrationSql).toContain('UPDATE "payment_service"."payments"');
     expect(paymentMigrationSql).toContain('SET "base_amount" = "amount"');
     expect(paymentMigrationSql).toContain('payments_base_amount_check');
     expect(paymentMigrationSql).toContain('payment_settlements_due_scan_idx');
+    expect(paymentMigrationSql).toContain('payment_settlements_processing_reconcile_idx');
+    expect(paymentMigrationSql).toContain('"disbursement_operation_id"');
+    expect(paymentMigrationSql).toContain('"order_claim_id"');
+    expect(paymentMigrationSql).toContain('"is_extra_cost_compensation"');
     expect(paymentMigrationSql).toContain('CREATE TABLE "payment_service"."payment_extra_charges"');
     expect(paymentMigrationSql).toContain('payment_extra_charges_amount_check');
     expect(paymentMigrationSql).toContain('payment_attempts_extra_charge_id_fkey');
+  });
+
+  it('Scenario 8 (PR #116 P1 #01): Legacy upgraded orders (legacy_postpaid) in in_progress / awaiting_customer_confirmation / completed+unpaid complete and pay smoothly without getting stuck', async () => {
+    const customerId = randomUUID();
+    const workerId = randomUUID();
+    await walletStore.prisma.wallet.create({ data: { userId: customerId, balance: 500000n } });
+    await walletStore.prisma.wallet.create({ data: { userId: workerId, balance: 0n } });
+
+    // 8a. Upgraded legacy order already in `in_progress` + `unpaid` -> finishes, completes without paid, pays Point, and settles immediately (0ms hold)
+    const reqId = randomUUID();
+    const propId = randomUUID();
+    const legacyOrder = await orderStore.prisma.order.create({
+      data: {
+        orderCode: `ORD-LEG-${randomUUID().slice(0, 6)}`,
+        serviceRequestId: reqId,
+        bookingProposalId: propId,
+        customerUserId: customerId,
+        workerUserId: workerId,
+        serviceId: randomUUID(),
+        selectionSource: 'bid',
+        agreedPrice: 200000,
+        agreedScope: 'Legacy order in progress before deploy',
+        addressText: '123 Legacy St',
+        latitude: 16.05,
+        longitude: 108.2,
+        status: 'in_progress',
+        paymentState: 'unpaid',
+        paymentFlow: 'legacy_postpaid',
+      },
+    });
+    const legacyPayment = await paymentStore.client.payment.create({
+      data: {
+        orderId: legacyOrder.id,
+        customerUserId: customerId,
+        workerUserId: workerId,
+        paymentFlow: 'legacy_postpaid',
+        baseAmount: 200000n,
+        amount: 200000n,
+        commissionRuleId: ruleId,
+        commissionRatePercent: '10.00',
+        platformFee: 20000n,
+        workerEarning: 180000n,
+        status: 'pending',
+      },
+    });
+
+    await ordersService.addEvidence(legacyOrder.id, workerId, {
+      mediaType: 'image',
+      mediaUrl: 'https://cdn.example.com/legacy-work.jpg',
+    });
+    await ordersService.finish(legacyOrder.id, workerId);
+    // Legacy order completes while unpaid (would have deadlocked before #01 fix!)
+    const completedLegacy = await ordersService.confirmCompletion(legacyOrder.id, customerId);
+    expect(completedLegacy.status).toBe('completed');
+    await drainEvents();
+
+    // Customer opens & pays Point AFTER completion
+    const opened = await paymentOrders.open(customerId, { orderId: legacyOrder.id, method: 'point' });
+    expect(opened.id).toBe(legacyPayment.id);
+    await paymentOrders.payWithPoints(customerId, opened.id);
+    await drainEvents();
+
+    // Legacy Point order settles immediately (0ms hold window)
+    expect(await settlementDisbursement.processDueSettlements()).toBe(1);
+    await drainEvents();
+    expect(await walletBalance({ userId: workerId })).toBe(180000n);
+    expect(orderStore.orders.get(legacyOrder.id)!.settlementClaimState).toBe('settled');
+
+    // 8b. Upgraded legacy order already `completed` + `failed` still supports Cash confirmation too
+    const cashCustomerId = randomUUID();
+    const cashWorkerId = randomUUID();
+    await walletStore.prisma.wallet.create({ data: { userId: cashCustomerId, balance: 0n } });
+    await walletStore.prisma.wallet.create({ data: { userId: cashWorkerId, balance: 100000n } });
+    const legacyCashOrder = await orderStore.prisma.order.create({
+      data: {
+        orderCode: `ORD-LEGCASH-${randomUUID().slice(0, 6)}`,
+        serviceRequestId: randomUUID(),
+        bookingProposalId: randomUUID(),
+        customerUserId: cashCustomerId,
+        workerUserId: cashWorkerId,
+        serviceId: randomUUID(),
+        selectionSource: 'bid',
+        agreedPrice: 100000,
+        agreedScope: 'Legacy completed unpaid cash order',
+        addressText: '456 Legacy St',
+        latitude: 16.05,
+        longitude: 108.2,
+        status: 'completed',
+        paymentState: 'failed',
+        paymentFlow: 'legacy_postpaid',
+        completedAt: new Date('2026-11-28T00:00:00.000Z'),
+      },
+    });
+    await paymentStore.client.payment.create({
+      data: {
+        orderId: legacyCashOrder.id,
+        customerUserId: cashCustomerId,
+        workerUserId: cashWorkerId,
+        paymentFlow: 'legacy_postpaid',
+        baseAmount: 100000n,
+        amount: 100000n,
+        commissionRuleId: ruleId,
+        commissionRatePercent: '10.00',
+        platformFee: 10000n,
+        workerEarning: 90000n,
+        status: 'failed',
+        orderCompletedAt: new Date('2026-11-28T00:00:00.000Z'),
+      },
+    });
+    const openedCash = await paymentOrders.open(cashCustomerId, {
+      orderId: legacyCashOrder.id,
+      method: 'cash',
+    });
+    expect(openedCash.method).toBe('cash');
+  });
+
+  it('Scenario 9 (PR #116 P1 #02 & P2 #06): Extra cost cancel-vs-debit reservation blocks cancel/finish during pending, out-of-order cancel tombstone prevents resurrection, and delayed event never corrupts finalTotalAmount', async () => {
+    const customerId = randomUUID();
+    const workerId = randomUUID();
+    await walletStore.prisma.wallet.create({ data: { userId: customerId, balance: 600000n } });
+    await walletStore.prisma.wallet.create({ data: { userId: workerId, balance: 0n } });
+
+    const order = await createOrderThroughProposal(customerId, workerId, 300000);
+    await ordersService.confirmReadiness(order.id, workerId);
+    const opened = await paymentOrders.open(customerId, { orderId: order.id, method: 'point' });
+    await paymentOrders.payWithPoints(customerId, opened.id);
+    await drainEvents();
+    await ordersService.start(order.id, workerId);
+    await ordersService.addEvidence(order.id, workerId, {
+      mediaType: 'image',
+      mediaUrl: 'https://cdn.example.com/work-s9.jpg',
+    });
+
+    // 9a. Out-of-order: order.extra_cost.cancelled delivered BEFORE order.extra_cost.approved
+    const oooExtra = await ordersService.createExtraCost(order.id, workerId, {
+      itemName: 'Dây đồng phát sinh',
+      amount: 80000,
+      reason: 'Kéo dài dây',
+    });
+    await ordersService.approveExtraCost(order.id, oooExtra.id, customerId);
+    await ordersService.cancelExtraCost(order.id, oooExtra.id, customerId);
+
+    // Manually deliver cancelled BEFORE approved to Payment inbox!
+    const pendingOrderEvents = orderStore.outbox.filter((e) => e.status === 'pending');
+    const approvedEvt = pendingOrderEvents.find(
+      (e) => e.eventType === 'order.extra_cost.approved' && (e.payload as any).extraCostId === oooExtra.id,
+    )!;
+    const cancelledEvt = pendingOrderEvents.find(
+      (e) => e.eventType === 'order.extra_cost.cancelled' && (e.payload as any).extraCostId === oooExtra.id,
+    )!;
+    approvedEvt.status = 'published';
+    cancelledEvt.status = 'published';
+
+    await paymentInbox.handle('order.extra_cost.cancelled', {
+      eventId: cancelledEvt.id,
+      data: cancelledEvt.payload,
+    });
+    await paymentInbox.handle('order.extra_cost.approved', {
+      eventId: approvedEvt.id,
+      data: approvedEvt.payload,
+    });
+    await drainEvents();
+
+    const tombstone = await paymentStore.client.paymentExtraCharge.findUnique({
+      where: { extraCostId: oooExtra.id },
+    });
+    expect(tombstone?.status).toBe('cancelled');
+    // Paying a cancelled extra cost is blocked with 409
+    await expect(
+      paymentOrders.payExtraCostWithPoints(customerId, opened.id, oooExtra.id),
+    ).rejects.toMatchObject({ status: 409 });
+
+    // 9b. Order-reserved extra cost blocks BOTH cancelExtraCost() and finish() while debit is in flight
+    const liveExtra = await ordersService.createExtraCost(order.id, workerId, {
+      itemName: 'Tụ quạt',
+      amount: 100000,
+      reason: 'Thay tụ mới',
+    });
+    await ordersService.approveExtraCost(order.id, liveExtra.id, customerId);
+    await drainEvents();
+
+    // Simulate Payment acquiring reservation on Order (HTTP reserve-payment) before Wallet completes
+    const orderRow = orderStore.extraCosts.get(liveExtra.id)!;
+    const internalOrderSvc = new InternalOrderService(orderStore.prisma as unknown as OrderPrismaService);
+    const reserveRes = await internalOrderSvc.reserveExtraCostPayment(order.id, liveExtra.id, {
+      attemptId: 'in-flight-attempt-9b',
+    });
+    expect(reserveRes.outcome).toBe('reserved');
+    expect(orderRow.paymentState).toBe('pending');
+
+    // Concurrent cancelExtraCost -> 409 EXTRA_COST_PAYMENT_IN_PROGRESS
+    await expect(
+      ordersService.cancelExtraCost(order.id, liveExtra.id, customerId),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: expect.objectContaining({ code: 'EXTRA_COST_PAYMENT_IN_PROGRESS' }),
+    });
+    // Concurrent finish -> 409 blocked while reservation pending
+    await expect(ordersService.finish(order.id, workerId)).rejects.toMatchObject({ status: 409 });
+
+    // Release after simulated failure -> now cancelExtraCost succeeds cleanly!
+    await internalOrderSvc.releaseExtraCostPayment(order.id, liveExtra.id, {
+      attemptId: 'in-flight-attempt-9b',
+      outcome: 'failed',
+    });
+    await ordersService.cancelExtraCost(order.id, liveExtra.id, customerId);
+    await drainEvents();
+
+    // Even if a delayed payment.extra_cost.succeeded somehow arrives for cancelled liveExtra, Order ignores it!
+    await orderPaymentConsumer.handlePaymentExtraCostSucceeded({
+      eventId: randomUUID(),
+      payload: { orderId: order.id, extraCostId: liveExtra.id, extraAmount: '100000' },
+    } as never);
+    expect(orderStore.extraCosts.get(liveExtra.id)!.paymentState).not.toBe('paid');
+    expect(orderStore.orders.get(order.id)!.extraCostsTotal.toString()).toBe('0');
+
+    // Order completes cleanly with finalTotalAmount = 300000 matching Payment.amount = 300000
+    await ordersService.finish(order.id, workerId);
+    await ordersService.confirmCompletion(order.id, customerId);
+    await drainEvents();
+    await new Promise((r) => setTimeout(r, HOLD_MS + 40));
+    expect(await settlementDisbursement.processDueSettlements()).toBe(1);
+    await drainEvents();
+    expect(await walletBalance({ userId: workerId })).toBe(270000n);
+  });
+
+  it('Scenario 10 (PR #116 P1 #03): Anti-TOCTOU settlement-claim vs dispute — dispute wins before claim AND claim wins before dispute with post-settlement Branch C refund', async () => {
+    // 10a. Dispute wins before settlement-claim -> settlement frozen, Wallet never disbursed
+    const c1 = randomUUID();
+    const w1 = randomUUID();
+    await walletStore.prisma.wallet.create({ data: { userId: c1, balance: 400000n } });
+    await walletStore.prisma.wallet.create({ data: { userId: w1, balance: 0n } });
+    const o1 = await createOrderThroughProposal(c1, w1, 200000);
+    await ordersService.confirmReadiness(o1.id, w1);
+    const p1 = await paymentOrders.open(c1, { orderId: o1.id, method: 'point' });
+    await paymentOrders.payWithPoints(c1, p1.id);
+    await drainEvents();
+    await ordersService.start(o1.id, w1);
+    await ordersService.addEvidence(o1.id, w1, {
+      mediaType: 'image',
+      mediaUrl: 'https://cdn.example.com/w1.jpg',
+    });
+    await ordersService.finish(o1.id, w1);
+    await ordersService.confirmCompletion(o1.id, c1);
+    await drainEvents();
+    await new Promise((r) => setTimeout(r, HOLD_MS + 40));
+
+    // Customer opens dispute BEFORE draining order.disputed to Payment -> Payment calls HTTP settlement-claim and gets DISPUTE_ACTIVE!
+    await ordersService.dispute(o1.id, c1, { reason: 'Lỗi phát sinh ngay mốc 36h' });
+    expect(await settlementDisbursement.processDueSettlements()).toBe(0);
+    expect(await walletBalance({ userId: w1 })).toBe(0n);
+    const s1 = await paymentStore.client.paymentSettlement.findUnique({ where: { paymentId: p1.id } });
+    expect(s1?.status).toBe('pending');
+    expect(s1?.disputeFrozenAt).not.toBeNull();
+    await drainEvents();
+
+    // 10b. Settlement claim wins BEFORE dispute -> dispute gets 409 SETTLEMENT_IN_PROGRESS while claimed,
+    // then once settled, post-settlement dispute succeeds and refunds via Wallet Branch C!
+    const c2 = randomUUID();
+    const w2 = randomUUID();
+    await walletStore.prisma.wallet.create({ data: { userId: c2, balance: 400000n } });
+    await walletStore.prisma.wallet.create({ data: { userId: w2, balance: 0n } });
+    const o2 = await createOrderThroughProposal(c2, w2, 200000);
+    await ordersService.confirmReadiness(o2.id, w2);
+    const p2 = await paymentOrders.open(c2, { orderId: o2.id, method: 'point' });
+    await paymentOrders.payWithPoints(c2, p2.id);
+    await drainEvents();
+    await ordersService.start(o2.id, w2);
+    await ordersService.addEvidence(o2.id, w2, {
+      mediaType: 'image',
+      mediaUrl: 'https://cdn.example.com/w2.jpg',
+    });
+    await ordersService.finish(o2.id, w2);
+    await ordersService.confirmCompletion(o2.id, c2);
+    await drainEvents();
+    await new Promise((r) => setTimeout(r, HOLD_MS + 40));
+
+    // Order grants settlement claim
+    const internalOrderSvc = new InternalOrderService(orderStore.prisma as unknown as OrderPrismaService);
+    const claimId = `settlement-claim:${p2.id}:1`;
+    const claimRes = await internalOrderSvc.claimSettlement(o2.id, { paymentId: p2.id, claimId });
+    expect(claimRes.outcome).toBe('claimed');
+
+    // Customer tries dispute while settlement claim is active -> blocked with 409 SETTLEMENT_IN_PROGRESS!
+    await expect(
+      ordersService.dispute(o2.id, c2, { reason: 'Tranh chấp trùng lúc đang giải ngân' }),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: expect.objectContaining({ code: 'SETTLEMENT_IN_PROGRESS' }),
+    });
+
+    // Payment finishes settlement disbursement (idempotent claim replay -> Wallet commits -> Order marked settled)
+    const s2 = await paymentStore.client.paymentSettlement.findUnique({ where: { paymentId: p2.id } });
+    s2!.orderClaimId = claimId;
+    expect(await settlementDisbursement.processDueSettlements()).toBe(1);
+    await drainEvents();
+    expect(orderStore.orders.get(o2.id)!.settlementClaimState).toBe('settled');
+    expect(await walletBalance({ userId: w2 })).toBe(180000n);
+
+    // Now post-settlement dispute within 7d succeeds and Admin partial refund recovers from worker + platform fee (Branch C)!
+    await ordersService.dispute(o2.id, c2, { reason: 'Khiếu nại hậu giải ngân hợp lệ' });
+    await ordersService.resolveCompletedDispute(
+      o2.id,
+      adminId,
+      {
+        action: 'refund',
+        refundAmountVnd: '100000',
+        resolutionNote: 'Hoàn 50% hậu giải ngân',
+        idempotencyKey: `post-settle-${o2.id}`,
+      },
+      ['Admin'],
+    );
+    await drainEvents();
+    expect(await walletBalance({ userId: c2 })).toBe(300000n); // 400k - 200k + 100k
+    expect(await walletBalance({ userId: w2 })).toBe(90000n); // 180k - 90k proportional recovery
+  });
+
+  it('Scenario 11 (PR #116 P2 #04 & #05): Wallet commit + lost response + partial refund + retry finalizes committed snapshot without fingerprint mismatch, AND processing -> freeze -> dismiss recovers cleanly', async () => {
+    // 11a. Wallet commits 200k settlement, response lost (row stays processing), then 50k partial refund completes,
+    // then retry runs -> reconciles via Wallet getOperation and finalizes 200k without fingerprint conflict!
+    const c1 = randomUUID();
+    const w1 = randomUUID();
+    await walletStore.prisma.wallet.create({ data: { userId: c1, balance: 300000n } });
+    await walletStore.prisma.wallet.create({ data: { userId: w1, balance: 0n } });
+    const o1 = await createOrderThroughProposal(c1, w1, 200000);
+    await ordersService.confirmReadiness(o1.id, w1);
+    const p1 = await paymentOrders.open(c1, { orderId: o1.id, method: 'point' });
+    await paymentOrders.payWithPoints(c1, p1.id);
+    await drainEvents();
+    await ordersService.start(o1.id, w1);
+    await ordersService.addEvidence(o1.id, w1, {
+      mediaType: 'image',
+      mediaUrl: 'https://cdn.example.com/w11a.jpg',
+    });
+    await ordersService.finish(o1.id, w1);
+    await ordersService.confirmCompletion(o1.id, c1);
+    await drainEvents();
+
+    // Simulate: Wallet already committed settlement:p1.id for 200k, while Payment crashed before finalizing (stays processing)
+    const walletDebitSvc = new PaymentDebitService(walletLedger);
+    const committed = await walletDebitSvc.disburseSettlement({
+      paymentId: p1.id,
+      workerUserId: w1,
+      grossAmount: '200000',
+      workerEarning: '180000',
+      platformFee: '20000',
+    });
+    const s1 = await paymentStore.client.paymentSettlement.findUnique({ where: { paymentId: p1.id } });
+    Object.assign(s1!, {
+      status: 'processing',
+      disbursementOperationId: `settlement:${p1.id}`,
+      disbursementDispatchedAt: new Date(),
+      disbursementAttemptNo: 1,
+      nextRetryAt: new Date(0),
+    });
+
+    // Meanwhile a 50k partial refund runs on Wallet (Branch C recovers from worker + platform fee)
+    const partialRef = await paymentStore.client.refund.create({
+      data: {
+        paymentId: p1.id,
+        requestedByUserId: c1,
+        amountVnd: 50000n,
+        reason: 'Partial refund after lost settlement response',
+        idempotencyKey: `partial-after-lost-${p1.id}`,
+        approvedByUserId: adminId,
+        approvedAt: new Date(),
+        status: 'needs_review',
+      },
+    });
+    await refundsService.execute(partialRef.id);
+    await drainEvents();
+
+    // Retry settlement scanner -> MUST lookup Wallet getOperation FIRST and finalize 200k cleanly!
+    expect(await settlementDisbursement.processDueSettlements(20, new Date(Date.now() + 60_000))).toBe(1);
+    expect(s1!.status).toBe('settled');
+    expect(s1!.walletTransferId).toBe(committed.transferId);
+    expect(s1!.grossAmount).toBe(200000n);
+
+    // 11b. Processing (Wallet NOT committed) -> frozen by order.disputed -> dismissed -> recovers and settles!
+    const c2 = randomUUID();
+    const w2 = randomUUID();
+    await walletStore.prisma.wallet.create({ data: { userId: c2, balance: 300000n } });
+    await walletStore.prisma.wallet.create({ data: { userId: w2, balance: 0n } });
+    const o2 = await createOrderThroughProposal(c2, w2, 200000);
+    await ordersService.confirmReadiness(o2.id, w2);
+    const p2 = await paymentOrders.open(c2, { orderId: o2.id, method: 'point' });
+    await paymentOrders.payWithPoints(c2, p2.id);
+    await drainEvents();
+    await ordersService.start(o2.id, w2);
+    await ordersService.addEvidence(o2.id, w2, {
+      mediaType: 'image',
+      mediaUrl: 'https://cdn.example.com/w11b.jpg',
+    });
+    await ordersService.finish(o2.id, w2);
+    await ordersService.confirmCompletion(o2.id, c2);
+    await drainEvents();
+    await new Promise((r) => setTimeout(r, HOLD_MS + 40));
+
+    // Put s2 in processing (simulating crash before Wallet committed) then freeze via dispute & dismiss!
+    const s2 = await paymentStore.client.paymentSettlement.findUnique({ where: { paymentId: p2.id } });
+    Object.assign(s2!, {
+      status: 'processing',
+      disbursementOperationId: `settlement:${p2.id}`,
+      disbursementDispatchedAt: new Date(),
+      disbursementAttemptNo: 1,
+      nextRetryAt: new Date(0),
+    });
+
+    await ordersService.dispute(o2.id, c2, { reason: 'Kiểm tra xử lý freeze lúc processing' });
+    await drainEvents();
+    expect(s2!.disputeFrozenAt).not.toBeNull();
+
+    // Scanner runs while frozen -> confirms Wallet missing -> safely returns to pending (preserving freeze)
+    expect(await settlementDisbursement.processDueSettlements(20, new Date(Date.now() + 60_000))).toBe(0);
+    expect(s2!.status).toBe('pending');
+    expect(s2!.disputeFrozenAt).not.toBeNull();
+
+    // Admin dismisses dispute -> unfreezes -> scanner recovers and disburses!
+    await ordersService.resolveCompletedDispute(
+      o2.id,
+      adminId,
+      {
+        action: 'dismiss',
+        resolutionNote: 'Khiếu nại không hợp lệ, tiếp tục giải ngân',
+        idempotencyKey: `dismiss-s11b-${o2.id}`,
+      },
+      ['Admin'],
+    );
+    await drainEvents();
+    expect(s2!.disputeFrozenAt).toBeNull();
+    expect(await settlementDisbursement.processDueSettlements(20, new Date(Date.now() + 120_000))).toBe(1);
+    expect(s2!.status).toBe('settled');
+    expect(await walletBalance({ userId: w2 })).toBe(180000n);
   });
 });

@@ -414,11 +414,13 @@ describe('PaymentEventsConsumer', () => {
         data: {
           paymentState: 'paid',
           paidAt: new Date('2026-11-29T10:30:00.000Z'),
+          activePaymentAttemptId: null,
+          paymentReservedAt: null,
           version: { increment: 1 },
         },
       });
       expect(prismaMock.orderExtraCost.aggregate).toHaveBeenCalledWith({
-        where: { orderId: mockOrderId, paymentState: 'paid' },
+        where: { orderId: mockOrderId, status: 'approved', paymentState: 'paid' },
         _sum: { amount: true },
       });
       expect(prismaMock.order.update).toHaveBeenCalledWith({
@@ -434,27 +436,79 @@ describe('PaymentEventsConsumer', () => {
       expect(channelMock.ack).toHaveBeenCalledTimes(2);
     });
 
-    it('marks extraCost failed on payment.extra_cost.failed only when not already paid', async () => {
+    it('NEVER marks a cancelled extraCost paid or includes it in Order.extraCostsTotal on delayed payment.extra_cost.succeeded (PR #116 P1 #02)', async () => {
+      consumedRepoMock.recordEventIfNew.mockResolvedValueOnce(true);
+      prismaMock.orderExtraCost.findFirst.mockResolvedValueOnce({
+        id: mockExtraCostId,
+        orderId: mockOrderId,
+        status: 'cancelled',
+        paymentState: 'unpaid',
+        paidAt: null,
+      });
+
+      await consumer.handlePaymentExtraCostSucceeded(
+        {
+          eventId: 'evt-extra-ok-cancelled',
+          payload: {
+            orderId: mockOrderId,
+            extraCostId: mockExtraCostId,
+            extraAmount: '150000',
+            paidAt: '2026-12-02T10:00:00.000Z',
+          },
+        },
+        contextMock,
+      );
+
+      expect(prismaMock.orderExtraCost.update).not.toHaveBeenCalled();
+      expect(prismaMock.order.update).not.toHaveBeenCalled();
+      expect(channelMock.ack).toHaveBeenCalledTimes(1);
+    });
+
+    it('marks extraCost failed on payment.extra_cost.failed only when approved, not paid, and matching activePaymentAttemptId', async () => {
       consumedRepoMock.recordEventIfNew.mockResolvedValue(true);
       prismaMock.orderExtraCost.findFirst.mockResolvedValueOnce({
         id: mockExtraCostId,
         orderId: mockOrderId,
         status: 'approved',
-        paymentState: 'unpaid',
+        paymentState: 'pending',
+        activePaymentAttemptId: 'attempt-1',
       });
 
       await consumer.handlePaymentExtraCostFailed(
         {
           eventId: 'evt-extra-fail-1',
-          payload: { orderId: mockOrderId, extraCostId: mockExtraCostId },
+          payload: { orderId: mockOrderId, extraCostId: mockExtraCostId, attemptId: 'attempt-1' },
         },
         contextMock,
       );
 
       expect(prismaMock.orderExtraCost.update).toHaveBeenCalledWith({
         where: { id: mockExtraCostId },
-        data: { paymentState: 'failed', version: { increment: 1 } },
+        data: {
+          paymentState: 'failed',
+          activePaymentAttemptId: null,
+          paymentReservedAt: null,
+          version: { increment: 1 },
+        },
       });
+
+      // Stale failed event from an older attempt must NOT clear a newer active attempt reservation
+      prismaMock.orderExtraCost.update.mockClear();
+      prismaMock.orderExtraCost.findFirst.mockResolvedValueOnce({
+        id: mockExtraCostId,
+        orderId: mockOrderId,
+        status: 'approved',
+        paymentState: 'pending',
+        activePaymentAttemptId: 'attempt-2',
+      });
+      await consumer.handlePaymentExtraCostFailed(
+        {
+          eventId: 'evt-extra-fail-stale-attempt',
+          payload: { orderId: mockOrderId, extraCostId: mockExtraCostId, attemptId: 'attempt-1' },
+        },
+        contextMock,
+      );
+      expect(prismaMock.orderExtraCost.update).not.toHaveBeenCalled();
 
       // Late failed event after extraCost is already paid -> ignored!
       prismaMock.orderExtraCost.update.mockClear();
@@ -473,6 +527,44 @@ describe('PaymentEventsConsumer', () => {
         contextMock,
       );
       expect(prismaMock.orderExtraCost.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('handlePaymentSettled (PR #116 P1 #03)', () => {
+    it('locks Order, sets settlementClaimState=settled + settledAt, and deduplicates replays', async () => {
+      consumedRepoMock.recordEventIfNew
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(false);
+      prismaMock.order.findUnique.mockResolvedValueOnce({
+        id: mockOrderId,
+        settlementClaimState: 'claimed',
+        settledAt: null,
+      });
+
+      const envelope = {
+        eventId: 'evt-settled-1',
+        payload: {
+          orderId: mockOrderId,
+          settledAt: '2026-12-02T12:00:00.000Z',
+        },
+      };
+
+      await consumer.handlePaymentSettled(envelope, contextMock);
+
+      expect(prismaMock.$queryRaw).toHaveBeenCalled();
+      expect(prismaMock.order.update).toHaveBeenCalledWith({
+        where: { id: mockOrderId },
+        data: {
+          settlementClaimState: 'settled',
+          settledAt: new Date('2026-12-02T12:00:00.000Z'),
+        },
+      });
+      expect(channelMock.ack).toHaveBeenCalledTimes(1);
+
+      // Duplicate replay -> no second DB update
+      await consumer.handlePaymentSettled(envelope, contextMock);
+      expect(prismaMock.order.update).toHaveBeenCalledTimes(1);
+      expect(channelMock.ack).toHaveBeenCalledTimes(2);
     });
   });
 });

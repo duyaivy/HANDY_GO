@@ -7,13 +7,31 @@ const HOLD_36H_MS = 36 * 60 * 60 * 1000;
 interface TestRow {
   payment: Record<string, any>;
   settlement: Record<string, any>;
-  refunds?: Array<{ amountVnd: bigint; status: string }>;
+  refunds?: Array<{ amountVnd: bigint; status: string; isExtraCostCompensation?: boolean }>;
+}
+
+function matchesScalarCond(actual: unknown, cond: unknown): boolean {
+  if (cond === undefined) return true;
+  if (cond === null || typeof cond !== 'object' || cond instanceof Date) {
+    if (actual instanceof Date && cond instanceof Date) return actual.getTime() === cond.getTime();
+    return actual === cond;
+  }
+  const c = cond as Record<string, unknown>;
+  if ('in' in c && Array.isArray(c.in)) return c.in.includes(actual);
+  if ('not' in c) return !matchesScalarCond(actual, c.not);
+  if ('lte' in c && c.lte instanceof Date) {
+    return actual instanceof Date && actual.getTime() <= c.lte.getTime();
+  }
+  return actual === cond;
 }
 
 function buildHarness(initialRows: TestRow[]) {
   const payments = new Map<string, Record<string, any>>();
   const settlements = new Map<string, Record<string, any>>();
-  const refundsByPayment = new Map<string, Array<{ amountVnd: bigint; status: string }>>();
+  const refundsByPayment = new Map<
+    string,
+    Array<{ amountVnd: bigint; status: string; isExtraCostCompensation?: boolean }>
+  >();
 
   for (const item of initialRows) {
     payments.set(item.payment.id, item.payment);
@@ -21,15 +39,34 @@ function buildHarness(initialRows: TestRow[]) {
     refundsByPayment.set(item.payment.id, item.refunds ?? []);
   }
 
+  const matchesClause = (s: Record<string, any>, clause: Record<string, any>): boolean => {
+    if (clause.status !== undefined && !matchesScalarCond(s.status, clause.status)) return false;
+    if (clause.disputeFrozenAt !== undefined && !matchesScalarCond(s.disputeFrozenAt, clause.disputeFrozenAt)) {
+      return false;
+    }
+    if (clause.releaseAt !== undefined) {
+      if (s.releaseAt === null || s.releaseAt === undefined || !matchesScalarCond(s.releaseAt, clause.releaseAt)) {
+        return false;
+      }
+    }
+    if (clause.orderClaimId !== undefined && !matchesScalarCond(s.orderClaimId ?? null, clause.orderClaimId)) {
+      return false;
+    }
+    if (clause.nextRetryAt !== undefined && !matchesScalarCond(s.nextRetryAt, clause.nextRetryAt)) {
+      return false;
+    }
+    return true;
+  };
+
   const matchesDueFilter = (s: Record<string, any>, where: Record<string, any>) => {
     const p = payments.get(s.paymentId);
     if (!p) return false;
-    if (where.status?.in && !where.status.in.includes(s.status)) return false;
-    if (where.disputeFrozenAt === null && s.disputeFrozenAt !== null) return false;
-    if (where.releaseAt?.lte && (s.releaseAt === null || s.releaseAt === undefined || s.releaseAt > where.releaseAt.lte)) {
-      return false;
+    if (!matchesClause(s, where)) return false;
+    if (Array.isArray(where.OR)) {
+      if (!where.OR.some((branch: Record<string, any>) => matchesClause(s, branch))) {
+        return false;
+      }
     }
-    if (where.nextRetryAt?.lte && s.nextRetryAt > where.nextRetryAt.lte) return false;
     if (where.payment?.method && p.method !== where.payment.method) return false;
     if (where.payment?.status?.in && !where.payment.status.in.includes(p.status)) return false;
     return true;
@@ -56,7 +93,12 @@ function buildHarness(initialRows: TestRow[]) {
       aggregate: vi.fn(async ({ where }: any) => {
         const list = refundsByPayment.get(where.paymentId) ?? [];
         const total = list
-          .filter((r) => r.status === where.status)
+          .filter(
+            (r) =>
+              r.status === where.status &&
+              (where.isExtraCostCompensation === undefined ||
+                Boolean(r.isExtraCostCompensation) === where.isExtraCostCompensation),
+          )
           .reduce((acc, r) => acc + r.amountVnd, 0n);
         return { _sum: { amountVnd: total } };
       }),
@@ -67,6 +109,11 @@ function buildHarness(initialRows: TestRow[]) {
     client: {
       $transaction: vi.fn(async (cb: (client: typeof tx) => unknown) => cb(tx)),
       paymentSettlement: {
+        findUnique: vi.fn(async ({ where, include }: any) => {
+          const s = settlements.get(where.id);
+          if (!s) return null;
+          return include?.payment ? { ...s, payment: payments.get(s.paymentId)! } : s;
+        }),
         findMany: vi.fn(async ({ where, take }: any) =>
           [...settlements.values()]
             .filter((s) => matchesDueFilter(s, where))
@@ -77,10 +124,7 @@ function buildHarness(initialRows: TestRow[]) {
         updateMany: vi.fn(async ({ where, data }: any) => {
           const s = settlements.get(where.id);
           if (!s) return { count: 0 };
-          if (where.status?.in && !where.status.in.includes(s.status)) return { count: 0 };
-          if (where.status && typeof where.status === 'string' && s.status !== where.status) return { count: 0 };
-          if (where.disputeFrozenAt === null && s.disputeFrozenAt !== null) return { count: 0 };
-          if (where.nextRetryAt?.lte && s.nextRetryAt > where.nextRetryAt.lte) return { count: 0 };
+          if (!matchesClause(s, where)) return { count: 0 };
           Object.assign(s, data);
           return { count: 1 };
         }),
@@ -88,7 +132,14 @@ function buildHarness(initialRows: TestRow[]) {
     },
   };
 
-  const orders = { getEligibility: vi.fn() };
+  const orders = {
+    getEligibility: vi.fn(),
+    claimSettlement: vi.fn(),
+    releaseSettlementClaim: vi.fn(async (_orderId: string, body: { settled: boolean }) => ({
+      outcome: body.settled ? ('settled' as const) : ('released' as const),
+      settlementClaimState: body.settled ? ('settled' as const) : ('none' as const),
+    })),
+  };
   const wallet = { disburseSettlement: vi.fn(), getOperation: vi.fn() };
   const outbox = { enqueue: vi.fn().mockResolvedValue(undefined) };
 
@@ -105,7 +156,7 @@ function buildHarness(initialRows: TestRow[]) {
 function makeOrderRow(overrides: {
   payment?: Partial<Record<string, any>>;
   settlement?: Partial<Record<string, any>>;
-  refunds?: Array<{ amountVnd: bigint; status: string }>;
+  refunds?: Array<{ amountVnd: bigint; status: string; isExtraCostCompensation?: boolean }>;
 } = {}): TestRow {
   const paymentId = overrides.payment?.id ?? randomUUID();
   const completedAt = new Date('2026-11-29T00:00:00.000Z');
@@ -114,6 +165,7 @@ function makeOrderRow(overrides: {
     orderId: randomUUID(),
     customerUserId: randomUUID(),
     workerUserId: randomUUID(),
+    paymentFlow: 'upfront_escrow',
     baseAmount: 350000n,
     amount: 350000n,
     commissionRatePercent: { toFixed: () => '10.00', toString: () => '10.00' },
@@ -138,13 +190,17 @@ function makeOrderRow(overrides: {
     nextRetryAt: new Date('2026-11-29T00:00:00.000Z'),
     settledAt: null,
     failureReason: null,
+    disbursementOperationId: null,
+    disbursementAttemptNo: 0,
+    disbursementDispatchedAt: null,
+    orderClaimId: null,
     ...overrides.settlement,
   };
   return { payment, settlement, refunds: overrides.refunds };
 }
 
 describe('SettlementDisbursementService', () => {
-  it('does not disburse at 35h59m before releaseAt, and disburses workerEarning + platformFee at 36h when no dispute exists', async () => {
+  it('does not disburse at 35h59m before releaseAt, and claims + disburses workerEarning + platformFee at 36h when no dispute exists', async () => {
     const item = makeOrderRow();
     const h = buildHarness([item]);
     const completedAt = item.payment.orderCompletedAt as Date;
@@ -153,25 +209,17 @@ describe('SettlementDisbursementService', () => {
     // 35h59m -> not due yet
     const before36h = new Date(completedAt.getTime() + HOLD_36H_MS - 60_000);
     await expect(h.service.processDueSettlements(20, before36h)).resolves.toBe(0);
-    expect(h.orders.getEligibility).not.toHaveBeenCalled();
+    expect(h.orders.claimSettlement).not.toHaveBeenCalled();
     expect(h.wallet.disburseSettlement).not.toHaveBeenCalled();
     expect(item.settlement.status).toBe('pending');
 
-    // 36h00m -> eligible & disbursed
+    // 36h00m -> claim granted & disbursed
     const at36h = new Date(completedAt.getTime() + HOLD_36H_MS);
-    h.orders.getEligibility.mockResolvedValue({
-      orderId: item.payment.orderId,
-      customerUserId: item.payment.customerUserId,
-      workerUserId: item.payment.workerUserId,
-      status: 'completed',
-      paymentState: 'paid',
-      amount: 350000n,
-      currency: 'VND',
-      isEligibleForPayment: false,
-      isEligibleForSettlement: true,
-      hasOpenDispute: false,
+    h.orders.claimSettlement.mockResolvedValue({
+      outcome: 'claimed',
+      claimId: `settlement-claim:${item.payment.id}:1`,
+      paymentFlow: 'upfront_escrow',
       settlementEligibleAt: at36h,
-      completedAt,
     });
     h.wallet.disburseSettlement.mockResolvedValue({
       outcome: 'ok',
@@ -185,6 +233,10 @@ describe('SettlementDisbursementService', () => {
     });
 
     await expect(h.service.processDueSettlements(20, at36h)).resolves.toBe(1);
+    expect(h.orders.claimSettlement).toHaveBeenCalledWith(item.payment.orderId, {
+      paymentId: item.payment.id,
+      claimId: `settlement-claim:${item.payment.id}:1`,
+    });
     expect(h.wallet.disburseSettlement).toHaveBeenCalledWith({
       paymentId: item.payment.id,
       workerUserId: item.payment.workerUserId,
@@ -192,6 +244,13 @@ describe('SettlementDisbursementService', () => {
       workerEarning: '315000',
       platformFee: '35000',
     });
+    expect(h.orders.releaseSettlementClaim).toHaveBeenCalledWith(
+      item.payment.orderId,
+      expect.objectContaining({
+        claimId: `settlement-claim:${item.payment.id}:1`,
+        settled: true,
+      }),
+    );
     expect(item.settlement).toMatchObject({
       status: 'settled',
       walletTransferId: transferId,
@@ -214,30 +273,55 @@ describe('SettlementDisbursementService', () => {
     );
   });
 
-  it('fails closed on Order service error or race-condition dispute right at the 36h mark', async () => {
-    const errRow = makeOrderRow();
+  it('fails closed on Order claim timeout (preserving deterministic claimId for idempotent retry) and freezes when dispute wins before claim (PR #116 P1 #03)', async () => {
+    const timeoutRow = makeOrderRow();
     const disputeRaceRow = makeOrderRow();
-    const h = buildHarness([errRow, disputeRaceRow]);
+    const h = buildHarness([timeoutRow, disputeRaceRow]);
     const past36h = new Date('2026-12-01T00:00:00.000Z');
 
-    h.orders.getEligibility.mockImplementation(async (targetOrderId: string) => {
-      if (targetOrderId === errRow.payment.orderId) {
-        throw new Error('Order service unreachable');
+    h.orders.claimSettlement.mockImplementation(async (targetOrderId: string) => {
+      if (targetOrderId === timeoutRow.payment.orderId) {
+        return { outcome: 'unknown', message: 'Order service is unreachable' };
       }
       return {
-        orderId: disputeRaceRow.payment.orderId,
-        status: 'disputed',
+        outcome: 'denied',
+        denyCode: 'DISPUTE_ACTIVE',
         hasOpenDispute: true,
-        isEligibleForSettlement: false,
         settlementEligibleAt: disputeRaceRow.settlement.releaseAt,
+        reason: 'Order is currently in disputed status',
       };
     });
 
     await expect(h.service.processDueSettlements(20, past36h)).resolves.toBe(0);
     expect(h.wallet.disburseSettlement).not.toHaveBeenCalled();
-    expect(errRow.settlement.status).toBe('pending');
-    expect(errRow.settlement.disputeFrozenAt).toBeNull();
+    expect(timeoutRow.settlement.status).toBe('pending');
+    expect(timeoutRow.settlement.disputeFrozenAt).toBeNull();
+    const persistedClaimId = timeoutRow.settlement.orderClaimId;
+    expect(persistedClaimId).toBe(`settlement-claim:${timeoutRow.payment.id}:1`);
     expect(disputeRaceRow.settlement.disputeFrozenAt).toEqual(past36h);
+    expect(disputeRaceRow.settlement.orderClaimId).toBeNull();
+
+    // Retry after claim timeout MUST reuse exact same claimId so Order replays idempotently
+    const transferId = randomUUID();
+    h.orders.claimSettlement.mockResolvedValueOnce({
+      outcome: 'claimed',
+      claimId: persistedClaimId,
+      paymentFlow: 'upfront_escrow',
+      settlementEligibleAt: timeoutRow.settlement.releaseAt,
+    });
+    h.wallet.disburseSettlement.mockResolvedValueOnce({
+      outcome: 'ok',
+      status: 200,
+      data: { status: 'completed', transferId, amount: '350000' },
+    });
+
+    const afterLease = new Date(past36h.getTime() + 31_000);
+    await expect(h.service.processDueSettlements(20, afterLease)).resolves.toBe(1);
+    expect(h.orders.claimSettlement).toHaveBeenLastCalledWith(timeoutRow.payment.orderId, {
+      paymentId: timeoutRow.payment.id,
+      claimId: persistedClaimId,
+    });
+    expect(timeoutRow.settlement.status).toBe('settled');
   });
 
   it('keeps frozen disputes blocked past 36h, disburses after dismiss, and waits for warranty+36h on rework', async () => {
@@ -255,12 +339,10 @@ describe('SettlementDisbursementService', () => {
     frozen.settlement.disputeFrozenAt = null;
     frozen.settlement.nextRetryAt = past48h;
     const transferId = randomUUID();
-    h.orders.getEligibility.mockResolvedValue({
-      orderId: frozen.payment.orderId,
-      status: 'completed',
-      paymentState: 'paid',
-      hasOpenDispute: false,
-      isEligibleForSettlement: true,
+    h.orders.claimSettlement.mockResolvedValue({
+      outcome: 'claimed',
+      claimId: `settlement-claim:${frozen.payment.id}:1`,
+      paymentFlow: 'upfront_escrow',
       settlementEligibleAt: frozen.settlement.releaseAt,
     });
     h.wallet.disburseSettlement.mockResolvedValue({
@@ -289,18 +371,16 @@ describe('SettlementDisbursementService', () => {
     const past36h = new Date('2026-12-01T00:00:00.000Z');
     const transferId = randomUUID();
 
-    h.orders.getEligibility.mockImplementation(async (orderId: string) => ({
-      orderId,
-      status: 'completed',
-      paymentState: 'partially_refunded',
-      hasOpenDispute: false,
-      isEligibleForSettlement: true,
+    h.orders.claimSettlement.mockImplementation(async (_orderId: string, body: { claimId: string }) => ({
+      outcome: 'claimed',
+      claimId: body.claimId,
+      paymentFlow: 'upfront_escrow',
       settlementEligibleAt: new Date('2026-11-30T12:00:00.000Z'),
     }));
     h.wallet.disburseSettlement.mockResolvedValue({
       outcome: 'ok',
       status: 200,
-      data: { status: 'completed', transferId },
+      data: { status: 'completed', transferId, amount: '250000' },
     });
 
     await expect(h.service.processDueSettlements(20, past36h)).resolves.toBe(1);
@@ -333,12 +413,10 @@ describe('SettlementDisbursementService', () => {
     const past36h = new Date('2026-12-01T00:00:00.000Z');
     const transferId = randomUUID();
 
-    h.orders.getEligibility.mockResolvedValue({
-      orderId: row.payment.orderId,
-      status: 'completed',
-      paymentState: 'paid',
-      hasOpenDispute: false,
-      isEligibleForSettlement: true,
+    h.orders.claimSettlement.mockResolvedValue({
+      outcome: 'claimed',
+      claimId: `settlement-claim:${row.payment.id}:1`,
+      paymentFlow: 'upfront_escrow',
       settlementEligibleAt: row.settlement.releaseAt,
     });
     h.wallet.disburseSettlement.mockResolvedValue({ outcome: 'unknown', message: 'timeout' });
@@ -347,14 +425,245 @@ describe('SettlementDisbursementService', () => {
       status: 200,
       data: {
         operationId: `settlement:${row.payment.id}`,
+        kind: 'settlement',
         status: 'completed',
         transferId,
+        amount: '350000',
       },
     });
 
     await expect(h.service.processDueSettlements(20, past36h)).resolves.toBe(1);
     expect(h.wallet.getOperation).toHaveBeenCalledWith(`settlement:${row.payment.id}`);
     expect(row.settlement).toMatchObject({ status: 'settled', walletTransferId: transferId });
+  });
+
+  it('reconciles committed Wallet operation BEFORE recalculating netGross after Wallet commit + lost response + partial refund + retry (PR #116 P2 #04)', async () => {
+    const row = makeOrderRow();
+    const h = buildHarness([row]);
+    const t1 = new Date('2026-12-01T00:00:00.000Z');
+    const transferId = randomUUID();
+
+    // Sweep 1: Wallet actually committed 350k, but both disburse and immediate getOperation timed out (lost response)
+    h.orders.claimSettlement.mockResolvedValueOnce({
+      outcome: 'claimed',
+      claimId: `settlement-claim:${row.payment.id}:1`,
+      paymentFlow: 'upfront_escrow',
+      settlementEligibleAt: row.settlement.releaseAt,
+    });
+    h.wallet.disburseSettlement.mockResolvedValueOnce({ outcome: 'unknown', message: 'timeout' });
+    h.wallet.getOperation.mockResolvedValueOnce({ outcome: 'unknown', message: 'timeout' });
+
+    await expect(h.service.processDueSettlements(20, t1)).resolves.toBe(0);
+    expect(row.settlement).toMatchObject({
+      status: 'processing',
+      grossAmount: 350000n,
+      platformFee: 35000n,
+      workerEarning: 315000n,
+      disbursementOperationId: `settlement:${row.payment.id}`,
+      disbursementDispatchedAt: t1,
+    });
+
+    // Meanwhile a 100k partial refund completes (making payment.amount - refundedTotal = 250k)
+    row.payment.status = 'partially_refunded';
+    h.refundsByPayment.get(row.payment.id)!.push({ amountVnd: 100000n, status: 'completed' });
+
+    // Sweep 2 (retry): MUST lookup getOperation FIRST, finalize committed 350k snapshot, and NEVER replay disburseSettlement with 250k!
+    h.wallet.getOperation.mockResolvedValueOnce({
+      outcome: 'ok',
+      status: 200,
+      data: {
+        operationId: `settlement:${row.payment.id}`,
+        kind: 'settlement',
+        status: 'completed',
+        transferId,
+        amount: '350000',
+      },
+    });
+
+    const t2 = new Date(t1.getTime() + 60_000);
+    await expect(h.service.processDueSettlements(20, t2)).resolves.toBe(1);
+    expect(h.wallet.disburseSettlement).toHaveBeenCalledTimes(1); // NOT called again with 250k!
+    expect(row.settlement).toMatchObject({
+      status: 'settled',
+      walletTransferId: transferId,
+      grossAmount: 350000n,
+      platformFee: 35000n,
+      workerEarning: 315000n,
+    });
+  });
+
+  it('allows recalculating netGross safely ONLY after Wallet confirms missing (non-commit) on retry (PR #116 P2 #04)', async () => {
+    const row = makeOrderRow({
+      payment: { status: 'partially_refunded' },
+      settlement: {
+        status: 'processing',
+        grossAmount: 350000n,
+        platformFee: 35000n,
+        workerEarning: 315000n,
+        disbursementOperationId: undefined,
+        disbursementDispatchedAt: new Date('2026-12-01T00:00:00.000Z'),
+        disbursementAttemptNo: 1,
+        orderClaimId: 'claim-1',
+      },
+      refunds: [{ amountVnd: 100000n, status: 'completed' }],
+    });
+    row.settlement.disbursementOperationId = `settlement:${row.payment.id}`;
+    const h = buildHarness([row]);
+    const t2 = new Date('2026-12-01T00:05:00.000Z');
+    const transferId = randomUUID();
+
+    // Wallet confirms operation was NEVER committed (404 missing)
+    h.wallet.getOperation.mockResolvedValueOnce({ outcome: 'missing' });
+    h.orders.claimSettlement.mockResolvedValueOnce({
+      outcome: 'claimed',
+      claimId: `settlement-claim:${row.payment.id}:2`,
+      paymentFlow: 'upfront_escrow',
+      settlementEligibleAt: row.settlement.releaseAt,
+    });
+    h.wallet.disburseSettlement.mockResolvedValueOnce({
+      outcome: 'ok',
+      status: 200,
+      data: { status: 'completed', transferId, amount: '250000' },
+    });
+
+    await expect(h.service.processDueSettlements(20, t2)).resolves.toBe(1);
+    expect(h.orders.releaseSettlementClaim).toHaveBeenCalledWith(row.payment.orderId, {
+      claimId: 'claim-1',
+      settled: false,
+    });
+    expect(h.wallet.disburseSettlement).toHaveBeenCalledWith({
+      paymentId: row.payment.id,
+      workerUserId: row.payment.workerUserId,
+      grossAmount: '250000',
+      platformFee: '25000',
+      workerEarning: '225000',
+    });
+    expect(row.settlement).toMatchObject({
+      status: 'settled',
+      grossAmount: 250000n,
+      walletTransferId: transferId,
+    });
+  });
+
+  it('recovers processing -> freeze -> dismiss and processing -> freeze -> rework -> warranty.completed without permanent freeze (PR #116 P2 #05)', async () => {
+    // Case A: processing (not committed on Wallet) -> frozen by dispute -> dismissed -> recovers and settles
+    const dismissRow = makeOrderRow({
+      settlement: {
+        status: 'processing',
+        disputeFrozenAt: new Date('2026-12-01T00:01:00.000Z'),
+        disbursementDispatchedAt: new Date('2026-12-01T00:00:00.000Z'),
+        disbursementAttemptNo: 1,
+        orderClaimId: 'claim-dismiss-1',
+      },
+    });
+    dismissRow.settlement.disbursementOperationId = `settlement:${dismissRow.payment.id}`;
+
+    // Case B: processing (not committed on Wallet) -> frozen + rework (releaseAt = null) -> returns to pending until warranty+36h
+    const reworkRow = makeOrderRow({
+      settlement: {
+        status: 'processing',
+        disputeFrozenAt: new Date('2026-12-01T00:01:00.000Z'),
+        releaseAt: null,
+        disbursementDispatchedAt: new Date('2026-12-01T00:00:00.000Z'),
+        disbursementAttemptNo: 1,
+        orderClaimId: 'claim-rework-1',
+      },
+    });
+    reworkRow.settlement.disbursementOperationId = `settlement:${reworkRow.payment.id}`;
+
+    // Case C: processing (ALREADY committed on Wallet) -> frozen by dispute -> reconciler STILL resolves it to settled!
+    const committedFrozenRow = makeOrderRow({
+      settlement: {
+        status: 'processing',
+        disputeFrozenAt: new Date('2026-12-01T00:01:00.000Z'),
+        disbursementDispatchedAt: new Date('2026-12-01T00:00:00.000Z'),
+        disbursementAttemptNo: 1,
+        orderClaimId: 'claim-committed-1',
+      },
+    });
+    committedFrozenRow.settlement.disbursementOperationId = `settlement:${committedFrozenRow.payment.id}`;
+
+    const h = buildHarness([dismissRow, reworkRow, committedFrozenRow]);
+    const t1 = new Date('2026-12-01T00:05:00.000Z');
+    const committedTransferId = randomUUID();
+
+    h.wallet.getOperation.mockImplementation(async (opId: string) => {
+      if (opId === `settlement:${committedFrozenRow.payment.id}`) {
+        return {
+          outcome: 'ok',
+          status: 200,
+          data: {
+            operationId: opId,
+            kind: 'settlement',
+            status: 'completed',
+            transferId: committedTransferId,
+            amount: '350000',
+          },
+        };
+      }
+      return { outcome: 'missing' };
+    });
+
+    // Sweep 1 while disputes are still open:
+    // - committedFrozenRow -> immediately settles (truth from Wallet)
+    // - dismissRow & reworkRow -> confirmed missing on Wallet -> safely return to pending + release Order claims
+    await expect(h.service.processDueSettlements(20, t1)).resolves.toBe(1);
+    expect(committedFrozenRow.settlement.status).toBe('settled');
+    expect(dismissRow.settlement.status).toBe('pending');
+    expect(dismissRow.settlement.disputeFrozenAt).toEqual(new Date('2026-12-01T00:01:00.000Z'));
+    expect(dismissRow.settlement.orderClaimId).toBeNull();
+    expect(reworkRow.settlement.status).toBe('pending');
+    expect(reworkRow.settlement.releaseAt).toBeNull();
+    expect(reworkRow.settlement.orderClaimId).toBeNull();
+
+    // Now dismissRow's dispute is dismissed (unfrozen) -> Sweep 2 disburses dismissRow!
+    const t2 = new Date('2026-12-01T01:00:00.000Z');
+    dismissRow.settlement.disputeFrozenAt = null;
+    dismissRow.settlement.nextRetryAt = t2;
+    const dismissTransferId = randomUUID();
+    h.orders.claimSettlement.mockResolvedValueOnce({
+      outcome: 'claimed',
+      claimId: `settlement-claim:${dismissRow.payment.id}:2`,
+      paymentFlow: 'upfront_escrow',
+      settlementEligibleAt: dismissRow.settlement.releaseAt,
+    });
+    h.wallet.disburseSettlement.mockResolvedValueOnce({
+      outcome: 'ok',
+      status: 200,
+      data: { status: 'completed', transferId: dismissTransferId, amount: '350000' },
+    });
+
+    await expect(h.service.processDueSettlements(20, t2)).resolves.toBe(1);
+    expect(dismissRow.settlement.status).toBe('settled');
+    expect(reworkRow.settlement.status).toBe('pending');
+
+    // Now reworkRow finishes warranty -> new 36h deadline -> blocked before deadline, settles at deadline!
+    const warrantyCompletedAt = new Date('2026-12-02T00:00:00.000Z');
+    const warrantyReleaseAt = new Date(warrantyCompletedAt.getTime() + HOLD_36H_MS);
+    reworkRow.settlement.disputeFrozenAt = null;
+    reworkRow.settlement.releaseAt = warrantyReleaseAt;
+    reworkRow.settlement.nextRetryAt = warrantyCompletedAt;
+
+    await expect(
+      h.service.processDueSettlements(20, new Date(warrantyReleaseAt.getTime() - 1000)),
+    ).resolves.toBe(0);
+    expect(reworkRow.settlement.status).toBe('pending');
+
+    const reworkTransferId = randomUUID();
+    h.orders.claimSettlement.mockResolvedValueOnce({
+      outcome: 'claimed',
+      claimId: `settlement-claim:${reworkRow.payment.id}:2`,
+      paymentFlow: 'upfront_escrow',
+      settlementEligibleAt: warrantyReleaseAt,
+    });
+    h.wallet.disburseSettlement.mockResolvedValueOnce({
+      outcome: 'ok',
+      status: 200,
+      data: { status: 'completed', transferId: reworkTransferId, amount: '350000' },
+    });
+
+    await expect(h.service.processDueSettlements(20, warrantyReleaseAt)).resolves.toBe(1);
+    expect(reworkRow.settlement.status).toBe('settled');
   });
 
   it('never touches legacy settled/receivable orders or uncompleted orders with releaseAt = null (AC #6)', async () => {
@@ -372,7 +681,7 @@ describe('SettlementDisbursementService', () => {
     const h = buildHarness([legacySettledPoint, legacyCashReceivable, uncompletedUpfront]);
 
     await expect(h.service.processDueSettlements(20, new Date('2026-12-10T00:00:00Z'))).resolves.toBe(0);
-    expect(h.orders.getEligibility).not.toHaveBeenCalled();
+    expect(h.orders.claimSettlement).not.toHaveBeenCalled();
     expect(h.wallet.disburseSettlement).not.toHaveBeenCalled();
     expect(legacySettledPoint.settlement.status).toBe('settled');
     expect(legacyCashReceivable.settlement.status).toBe('receivable');

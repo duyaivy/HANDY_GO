@@ -1,9 +1,12 @@
 import {
+  Body,
   Controller,
   Get,
+  HttpCode,
   HttpStatus,
   Param,
   ParseUUIDPipe,
+  Post,
   Query,
   UseGuards,
 } from '@nestjs/common';
@@ -21,6 +24,13 @@ import { BiddingEligibilityResponseDto } from './dto/bidding-eligibility-respons
 import {
   InternalOrderExtraCostResponseDto,
   PaymentEligibilityResponseDto,
+  ReleaseExtraCostPaymentDto,
+  ReserveExtraCostPaymentDto,
+  ReserveExtraCostPaymentResponseDto,
+  SettlementClaimDto,
+  SettlementClaimResponseDto,
+  SettlementReleaseDto,
+  SettlementReleaseResponseDto,
 } from './dto/payment-eligibility-response.dto.js';
 import { ORDER_CONSTANTS } from '../common/constants/order.constants.js';
 
@@ -73,7 +83,7 @@ export class InternalOrderController {
     summary:
       'Internal check for payment settlement eligibility (Payment Service)',
     description:
-      'Verifies if an Order is completed and returns the exact agreed price as a Decimal string.',
+      'Verifies Order paymentFlow, upfront/legacy payment eligibility, and settlement eligibility.',
   })
   @ApiParam({ name: 'orderId', description: 'Order UUID' })
   @ApiResponse({
@@ -89,6 +99,51 @@ export class InternalOrderController {
       data,
       'Payment eligibility retrieved successfully',
     );
+  }
+
+  @Post('orders/:orderId/settlement-claim')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Atomically claim settlement payout authorization (Payment Service)',
+    description:
+      'Linearizes settlement disbursement against customer dispute() under the Order row lock.',
+  })
+  @ApiParam({ name: 'orderId', description: 'Order UUID' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Settlement claim processed',
+    type: SettlementClaimResponseDto,
+  })
+  async claimSettlement(
+    @Param('orderId', ParseUUIDPipe) orderId: string,
+    @Body() dto: SettlementClaimDto,
+  ) {
+    const data = await this.internalOrderService.claimSettlement(orderId, dto);
+    return buildSuccessResponse(data, 'Settlement claim processed');
+  }
+
+  @Post('orders/:orderId/settlement-release')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Release or finalize a settlement claim (Payment Service)',
+    description:
+      'Marks settlement settled after Wallet commit or releases the claim when Wallet confirmed non-commit.',
+  })
+  @ApiParam({ name: 'orderId', description: 'Order UUID' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Settlement claim updated',
+    type: SettlementReleaseResponseDto,
+  })
+  async releaseSettlementClaim(
+    @Param('orderId', ParseUUIDPipe) orderId: string,
+    @Body() dto: SettlementReleaseDto,
+  ) {
+    const data = await this.internalOrderService.releaseSettlementClaim(
+      orderId,
+      dto,
+    );
+    return buildSuccessResponse(data, 'Settlement claim updated');
   }
 
   @Get('orders/:orderId/extra-costs/:extraCostId')
@@ -116,5 +171,57 @@ export class InternalOrderController {
       data,
       'Order extra cost retrieved successfully',
     );
+  }
+
+  @Post('orders/:orderId/extra-costs/:extraCostId/reserve-payment')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Atomically reserve an approved extra cost for Point debit (Payment Service)',
+    description:
+      'Transitions extra cost paymentState to pending under the Order row lock, blocking cancelExtraCost() and finish()/confirmCompletion() while Wallet debit is in flight.',
+  })
+  @ApiParam({ name: 'orderId', description: 'Order UUID' })
+  @ApiParam({ name: 'extraCostId', description: 'Extra Cost UUID' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Extra cost payment reserved',
+    type: ReserveExtraCostPaymentResponseDto,
+  })
+  async reserveExtraCostPayment(
+    @Param('orderId', ParseUUIDPipe) orderId: string,
+    @Param('extraCostId', ParseUUIDPipe) extraCostId: string,
+    @Body() dto: ReserveExtraCostPaymentDto,
+  ) {
+    const data = await this.internalOrderService.reserveExtraCostPayment(
+      orderId,
+      extraCostId,
+      dto,
+    );
+    return buildSuccessResponse(data, 'Extra cost payment reserved');
+  }
+
+  @Post('orders/:orderId/extra-costs/:extraCostId/release-payment')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Release an extra cost payment reservation after confirmed debit failure (Payment Service)',
+  })
+  @ApiParam({ name: 'orderId', description: 'Order UUID' })
+  @ApiParam({ name: 'extraCostId', description: 'Extra Cost UUID' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Extra cost payment reservation released',
+    type: InternalOrderExtraCostResponseDto,
+  })
+  async releaseExtraCostPayment(
+    @Param('orderId', ParseUUIDPipe) orderId: string,
+    @Param('extraCostId', ParseUUIDPipe) extraCostId: string,
+    @Body() dto: ReleaseExtraCostPaymentDto,
+  ) {
+    const data = await this.internalOrderService.releaseExtraCostPayment(
+      orderId,
+      extraCostId,
+      dto,
+    );
+    return buildSuccessResponse(data, 'Extra cost payment reservation released');
   }
 }

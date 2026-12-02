@@ -322,8 +322,8 @@ describe('OrderEventsService', () => {
       h.tx,
     );
     expect(h.txMock.paymentSettlement.updateMany).toHaveBeenLastCalledWith({
-      where: { paymentId: payment.id, status: 'pending' },
-      data: { disputeFrozenAt: new Date(disputedAt) },
+      where: { paymentId: payment.id, status: { in: ['pending', 'processing'] } },
+      data: { disputeFrozenAt: new Date(disputedAt), nextRetryAt: expect.any(Date) },
     });
 
     await h.service.onDisputeResolved(
@@ -331,7 +331,7 @@ describe('OrderEventsService', () => {
       h.tx,
     );
     expect(h.txMock.paymentSettlement.updateMany).toHaveBeenLastCalledWith({
-      where: { paymentId: payment.id, status: 'pending' },
+      where: { paymentId: payment.id, status: { in: ['pending', 'processing'] } },
       data: { disputeFrozenAt: null, nextRetryAt: expect.any(Date) },
     });
 
@@ -340,8 +340,8 @@ describe('OrderEventsService', () => {
       h.tx,
     );
     expect(h.txMock.paymentSettlement.updateMany).toHaveBeenLastCalledWith({
-      where: { paymentId: payment.id, status: 'pending' },
-      data: { disputeFrozenAt: expect.any(Date), releaseAt: null },
+      where: { paymentId: payment.id, status: { in: ['pending', 'processing'] } },
+      data: { disputeFrozenAt: expect.any(Date), releaseAt: null, nextRetryAt: expect.any(Date) },
     });
 
     const warrantyCompletedAt = '2026-11-07T08:00:00.000Z';
@@ -354,10 +354,11 @@ describe('OrderEventsService', () => {
       data: { orderCompletedAt: new Date(warrantyCompletedAt) },
     });
     expect(h.txMock.paymentSettlement.updateMany).toHaveBeenLastCalledWith({
-      where: { paymentId: payment.id, status: 'pending' },
+      where: { paymentId: payment.id, status: { in: ['pending', 'processing'] } },
       data: {
         disputeFrozenAt: null,
         releaseAt: new Date(new Date(warrantyCompletedAt).getTime() + 36 * 60 * 60 * 1000),
+        nextRetryAt: expect.any(Date),
       },
     });
 
@@ -462,5 +463,151 @@ describe('OrderEventsService', () => {
     await consumer.extraCostCancelled({ eventId: 'ec-2' }, {});
     expect(h.inbox.consume).toHaveBeenCalledWith('order.extra_cost.approved', { eventId: 'ec-1' }, {});
     expect(h.inbox.consume).toHaveBeenCalledWith('order.extra_cost.cancelled', { eventId: 'ec-2' }, {});
+  });
+
+  it('persists a cancelled tombstone when order.extra_cost.cancelled arrives before approved and prevents resurrection on delayed approved / replays (PR #116 P2 #06)', async () => {
+    const extraCostId = randomUUID();
+    const payment = stored('succeeded', { method: 'point', paidAt: new Date('2026-12-01T01:00:00.000Z') });
+    const h = setup(payment);
+
+    // 1. Out-of-order cancelled arrives BEFORE approved (no extraCharge row exists yet)
+    await h.service.onExtraCostCancelled(
+      { orderId, extraCostId, amount: '120000.00' },
+      h.tx,
+    );
+    expect(h.txMock.paymentExtraCharge.upsert).toHaveBeenCalledWith({
+      where: { extraCostId },
+      create: {
+        paymentId: payment.id,
+        extraCostId,
+        orderId,
+        amount: 120000n,
+        status: 'cancelled',
+        failureReason: 'CANCELLED_BEFORE_APPROVAL',
+      },
+      update: {},
+    });
+
+    // 2. Delayed approved arrives AFTER tombstone -> MUST NOT resurrect to pending!
+    const withTombstone = setup(payment, {
+      extraCharge: {
+        id: randomUUID(),
+        paymentId: payment.id,
+        extraCostId,
+        orderId,
+        amount: 120000n,
+        status: 'cancelled',
+        failureReason: 'CANCELLED_BEFORE_APPROVAL',
+      },
+    });
+    await withTombstone.service.onExtraCostApproved(
+      { orderId, extraCostId, customerUserId, workerUserId, amount: '120000.00' },
+      withTombstone.tx,
+    );
+    expect(withTombstone.txMock.paymentExtraCharge.upsert).not.toHaveBeenCalled();
+    expect(withTombstone.txMock.paymentExtraCharge.update).not.toHaveBeenCalled();
+
+    // 3. Duplicate cancelled replay on tombstone -> idempotent no-op
+    await withTombstone.service.onExtraCostCancelled(
+      { orderId, extraCostId, amount: '120000.00' },
+      withTombstone.tx,
+    );
+    expect(withTombstone.txMock.paymentExtraCharge.update).not.toHaveBeenCalled();
+
+    // 4. Out-of-order cancelled without amount -> records unknown-amount tombstone, then delayed approved backfills amount while staying cancelled
+    const unknownAmtChargeId = randomUUID();
+    const withUnknownAmt = setup(payment, {
+      extraCharge: {
+        id: unknownAmtChargeId,
+        paymentId: payment.id,
+        extraCostId,
+        orderId,
+        amount: 1n,
+        status: 'cancelled',
+        failureReason: 'CANCELLED_BEFORE_APPROVAL_UNKNOWN_AMOUNT',
+      },
+    });
+    await withUnknownAmt.service.onExtraCostApproved(
+      { orderId, extraCostId, customerUserId, workerUserId, amount: '120000' },
+      withUnknownAmt.tx,
+    );
+    expect(withUnknownAmt.txMock.paymentExtraCharge.update).toHaveBeenCalledWith({
+      where: { id: unknownAmtChargeId },
+      data: { amount: 120000n, failureReason: 'CANCELLED_BEFORE_APPROVAL' },
+    });
+  });
+
+  it('triggers compensation refund and reverts unsettled totals if order.extra_cost.cancelled arrives for an already succeeded charge (PR #116 P1 #02)', async () => {
+    const extraCostId = randomUUID();
+    const chargeId = randomUUID();
+    const payment = stored('succeeded', {
+      method: 'point',
+      baseAmount: 350000n,
+      amount: 450000n,
+      platformFee: 45000n,
+      workerEarning: 405000n,
+      paidAt: new Date('2026-12-01T01:00:00.000Z'),
+    });
+    const h = setup(payment, {
+      settlement: { id: randomUUID(), paymentId: payment.id, status: 'pending', grossAmount: 450000n },
+      extraCharge: {
+        id: chargeId,
+        paymentId: payment.id,
+        extraCostId,
+        orderId,
+        amount: 100000n,
+        status: 'succeeded',
+      },
+    });
+
+    await h.service.onExtraCostCancelled({ orderId, extraCostId, amount: '100000' }, h.tx);
+
+    expect(h.txMock.paymentExtraCharge.update).toHaveBeenCalledWith({
+      where: { id: chargeId },
+      data: expect.objectContaining({ status: 'cancelled' }),
+    });
+    expect(h.txMock.payment.update).toHaveBeenCalledWith({
+      where: { id: payment.id },
+      data: {
+        amount: 350000n,
+        platformFee: 35000n,
+        workerEarning: 315000n,
+      },
+    });
+    expect(h.txMock.refund.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        paymentId: payment.id,
+        amountVnd: 100000n,
+        idempotencyKey: `extra-cost-comp:${extraCostId}`,
+        isExtraCostCompensation: true,
+        status: 'needs_review',
+      }),
+    });
+  });
+
+  it('persists paymentFlow on order.created and uses 0ms hold window on order.completed for legacy_postpaid orders (PR #116 P1 #01)', async () => {
+    const hCreate = setup(null);
+    await hCreate.service.onCreated({ ...created, paymentFlow: 'legacy_postpaid' }, hCreate.tx);
+    expect(hCreate.txMock.payment.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        orderId,
+        paymentFlow: 'legacy_postpaid',
+      }),
+    });
+
+    const completedAt = '2026-12-02T09:00:00.000Z';
+    const legacyPayment = stored('succeeded', {
+      method: 'point',
+      paymentFlow: 'legacy_postpaid',
+    });
+    const hComp = setup(legacyPayment);
+    await hComp.service.onCompleted({ ...created, completedAt }, hComp.tx);
+    expect(hComp.txMock.paymentSettlement.updateMany).toHaveBeenCalledWith({
+      where: { paymentId: legacyPayment.id, status: 'pending' },
+      data: {
+        releaseAt: new Date(completedAt),
+        disputeFrozenAt: null,
+      },
+    });
   });
 });

@@ -159,6 +159,7 @@ export function paymentExtraCostFailedEvent(
     id: string;
     extraCostId: string;
     amount: bigint;
+    attemptId?: string;
   },
   failureReason: string,
 ): OutboxEventInput {
@@ -171,6 +172,7 @@ export function paymentExtraCostFailedEvent(
       extraChargeId: extraCharge.id,
       extraCostId: extraCharge.extraCostId,
       extraAmount: extraCharge.amount.toString(),
+      ...(extraCharge.attemptId ? { attemptId: extraCharge.attemptId } : {}),
       failureReason,
     },
   };

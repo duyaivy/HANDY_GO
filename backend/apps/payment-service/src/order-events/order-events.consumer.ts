@@ -66,7 +66,8 @@ export class OrderEventsConsumer {
   }
 
   @EventPattern(ORDER_EXTRA_COST_CANCELLED)
-  extraCostCancelled(@Payload() payload: unknown, @Ctx() context: unknown) {
-    return this.inbox.consume(ORDER_EXTRA_COST_CANCELLED, payload, context as RmqContext);
+  async extraCostCancelled(@Payload() payload: unknown, @Ctx() context: unknown) {
+    await this.inbox.consume(ORDER_EXTRA_COST_CANCELLED, payload, context as RmqContext);
+    await this.orderEvents?.executeExtraCostCompensationAfterInbox(payload);
   }
 }

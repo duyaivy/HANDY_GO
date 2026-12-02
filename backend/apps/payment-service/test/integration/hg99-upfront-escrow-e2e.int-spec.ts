@@ -98,6 +98,9 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
           if (row.eventType === 'order.cancelled') {
             await orderEvents.executeCancelRefundAfterInbox(env);
           }
+          if (row.eventType === 'order.extra_cost.cancelled') {
+            await orderEvents.executeExtraCostCompensationAfterInbox(env);
+          }
           if (row.eventType === 'order.dispute.decision.recorded') {
             const resId = (row.payload as Record<string, string>).resolutionId;
             const ref = await paymentDb.client.refund.findUnique({
@@ -146,6 +149,8 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
           await orderPaymentConsumer.handlePaymentExtraCostSucceeded(env as never);
         } else if (row.eventType === 'payment.extra_cost.failed') {
           await orderPaymentConsumer.handlePaymentExtraCostFailed(env as never);
+        } else if (row.eventType === 'payment.settled') {
+          await orderPaymentConsumer.handlePaymentSettled(env as never);
         } else if (row.eventType === 'payment.dispute.refund.completed') {
           await orderPaymentConsumer.handleDisputeRefundCompleted(env as never);
         }
@@ -293,6 +298,7 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
       walletClient,
       paymentOutbox,
       paymentQuery,
+      refundsService,
     );
     disbursement = new SettlementDisbursementService(
       paymentDb,
@@ -338,9 +344,9 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
       `SELECT column_name FROM information_schema.columns
        WHERE table_schema = 'order_service'
          AND table_name IN ('orders', 'order_extra_costs')
-         AND column_name IN ('extra_costs_total', 'item_name', 'status', 'payment_state')`,
+         AND column_name IN ('extra_costs_total', 'payment_flow', 'settlement_claim_state', 'active_payment_attempt_id', 'item_name', 'status', 'payment_state')`,
     );
-    expect(orderCols.rowCount).toBeGreaterThanOrEqual(4);
+    expect(orderCols.rowCount).toBeGreaterThanOrEqual(7);
 
     const enumLabels = await paymentPg.query(
       `SELECT enumlabel FROM pg_enum e

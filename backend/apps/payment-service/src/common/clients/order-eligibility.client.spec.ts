@@ -229,4 +229,173 @@ describe('OrderEligibilityClient', () => {
       await expect(client().getExtraCost(orderId, extraCostId)).rejects.toMatchObject({ status: 503 });
     });
   });
+
+  describe('PR #116 contracts: legacy_postpaid eligibility, extra-cost reservation, and settlement-claim', () => {
+    const extraCostId = randomUUID();
+    const paymentId = randomUUID();
+
+    it('accepts completed/in_progress payable orders when paymentFlow=legacy_postpaid and rejects them for upfront_escrow', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue(
+          new Response(
+            JSON.stringify({
+              data: {
+                orderId,
+                customerUserId,
+                workerUserId,
+                status: 'completed',
+                paymentState: 'unpaid',
+                paymentFlow: 'legacy_postpaid',
+                agreedPrice: '200000.00',
+                currency: 'VND',
+                isEligibleForPayment: true,
+                isEligibleForSettlement: false,
+                hasOpenDispute: false,
+                completedAt: '2026-11-28T10:00:00.000Z',
+                settlementEligibleAt: '2026-11-28T10:00:00.000Z',
+              },
+            }),
+            { status: 200 },
+          ),
+        ),
+      );
+      await expect(client().getEligibility(orderId)).resolves.toMatchObject({
+        paymentFlow: 'legacy_postpaid',
+        status: 'completed',
+        isEligibleForPayment: true,
+      });
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue(
+          new Response(
+            JSON.stringify({
+              data: {
+                orderId,
+                customerUserId,
+                workerUserId,
+                status: 'completed',
+                paymentState: 'unpaid',
+                paymentFlow: 'upfront_escrow',
+                agreedPrice: '200000.00',
+                currency: 'VND',
+                isEligibleForPayment: true,
+                isEligibleForSettlement: false,
+                hasOpenDispute: false,
+              },
+            }),
+            { status: 200 },
+          ),
+        ),
+      );
+      await expect(client().getEligibility(orderId)).rejects.toMatchObject({ status: 503 });
+    });
+
+    it('maps reserveExtraCostPayment reserved, rejected (409), and unknown (5xx) outcomes cleanly', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue(
+          new Response(
+            JSON.stringify({
+              data: {
+                outcome: 'reserved',
+                orderId,
+                orderStatus: 'in_progress',
+                customerUserId,
+                workerUserId,
+                extraCostId,
+                amount: '100000.00',
+                status: 'approved',
+                paymentState: 'pending',
+                activePaymentAttemptId: 'att-1',
+                approvedAt: '2026-12-02T01:00:00.000Z',
+              },
+            }),
+            { status: 200 },
+          ),
+        ),
+      );
+      await expect(client().reserveExtraCostPayment(orderId, extraCostId, 'att-1')).resolves.toMatchObject({
+        outcome: 'reserved',
+        extraCost: { amount: 100000n, paymentState: 'pending', activePaymentAttemptId: 'att-1' },
+      });
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue(
+          new Response(JSON.stringify({ code: 'INVALID_STATE_TRANSITION', message: "Extra cost status is 'cancelled'" }), {
+            status: 409,
+          }),
+        ),
+      );
+      await expect(client().reserveExtraCostPayment(orderId, extraCostId, 'att-1')).resolves.toMatchObject({
+        outcome: 'rejected',
+        status: 409,
+      });
+
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 503 })));
+      await expect(client().reserveExtraCostPayment(orderId, extraCostId, 'att-1')).resolves.toMatchObject({
+        outcome: 'unknown',
+      });
+    });
+
+    it('maps claimSettlement claimed, denied (DISPUTE_ACTIVE), and unknown outcomes cleanly', async () => {
+      const claimId = `settlement-claim:${paymentId}:1`;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue(
+          new Response(
+            JSON.stringify({
+              data: {
+                outcome: 'claimed',
+                orderId,
+                status: 'completed',
+                paymentState: 'paid',
+                paymentFlow: 'upfront_escrow',
+                hasOpenDispute: false,
+                claimId,
+                settlementEligibleAt: '2026-12-02T00:00:00.000Z',
+              },
+            }),
+            { status: 200 },
+          ),
+        ),
+      );
+      await expect(client().claimSettlement(orderId, { paymentId, claimId })).resolves.toMatchObject({
+        outcome: 'claimed',
+        claimId,
+      });
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue(
+          new Response(
+            JSON.stringify({
+              data: {
+                outcome: 'denied',
+                orderId,
+                status: 'disputed',
+                paymentState: 'paid',
+                paymentFlow: 'upfront_escrow',
+                hasOpenDispute: true,
+                denyCode: 'DISPUTE_ACTIVE',
+              },
+            }),
+            { status: 200 },
+          ),
+        ),
+      );
+      await expect(client().claimSettlement(orderId, { paymentId, claimId })).resolves.toMatchObject({
+        outcome: 'denied',
+        denyCode: 'DISPUTE_ACTIVE',
+        hasOpenDispute: true,
+      });
+
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network')));
+      await expect(client().claimSettlement(orderId, { paymentId, claimId })).resolves.toMatchObject({
+        outcome: 'unknown',
+      });
+    });
+  });
 });

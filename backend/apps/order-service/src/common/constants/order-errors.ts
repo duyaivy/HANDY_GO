@@ -48,6 +48,8 @@ export const ORDER_ERROR_CODES = {
   PAYMENT_NOT_REFUNDABLE: 'PAYMENT_NOT_REFUNDABLE',
   RECONCILIATION_REPLAY_NOT_ALLOWED: 'RECONCILIATION_REPLAY_NOT_ALLOWED',
   RECONCILIATION_REPLAY_STILL_MISMATCHED: 'RECONCILIATION_REPLAY_STILL_MISMATCHED',
+  SETTLEMENT_IN_PROGRESS: 'SETTLEMENT_IN_PROGRESS',
+  EXTRA_COST_PAYMENT_IN_PROGRESS: 'EXTRA_COST_PAYMENT_IN_PROGRESS',
 
   // 422 Unprocessable Entity
   INCOMPLETE_PUBLISH_PAYLOAD: 'INCOMPLETE_PUBLISH_PAYLOAD',
@@ -138,6 +140,10 @@ export const ORDER_ERROR_MESSAGES: Record<OrderErrorCode, string> = {
     'Only recoverable pending_reconciliation events can be replayed',
   RECONCILIATION_REPLAY_STILL_MISMATCHED:
     'Replayed event still fails order reconciliation guards',
+  SETTLEMENT_IN_PROGRESS:
+    'Đơn hàng đang trong quá trình giải ngân cho thợ, vui lòng thử lại sau giây lát.',
+  EXTRA_COST_PAYMENT_IN_PROGRESS:
+    'Khoản chi phí phát sinh đang trong quá trình thanh toán, không thể hủy lúc này.',
 
   INCOMPLETE_PUBLISH_PAYLOAD:
     'Service request must include serviceId, addressText, coordinates, description, and future scheduledAt to be published',

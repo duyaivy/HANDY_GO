@@ -277,6 +277,7 @@ export class OrdersService {
           longitude: request.longitude ?? new Prisma.Decimal(0),
           status: 'created',
           paymentState: 'unpaid',
+          paymentFlow: 'upfront_escrow',
         },
       });
 
@@ -364,6 +365,9 @@ export class OrdersService {
             serviceId: createdOrder.serviceId,
             agreedPrice: createdOrder.agreedPrice.toString(),
             currency: 'VND',
+            paymentFlow:
+              (createdOrder as { paymentFlow?: 'legacy_postpaid' | 'upfront_escrow' })
+                .paymentFlow ?? 'upfront_escrow',
             scheduledAt: createdOrder.scheduledAt?.toISOString() ?? null,
             addressText: createdOrder.addressText,
             latitude: Number(createdOrder.latitude),
@@ -485,7 +489,9 @@ export class OrdersService {
         });
       }
 
-      if (order.paymentState !== 'paid') {
+      const isLegacyPostpaid =
+        (order as { paymentFlow?: string }).paymentFlow === 'legacy_postpaid';
+      if (!isLegacyPostpaid && order.paymentState !== 'paid') {
         throw new ConflictException({
           code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
           message:
@@ -714,7 +720,9 @@ export class OrdersService {
         });
       }
 
-      if (order.paymentState !== 'paid') {
+      const isLegacyPostpaid =
+        (order as { paymentFlow?: string }).paymentFlow === 'legacy_postpaid';
+      if (!isLegacyPostpaid && order.paymentState !== 'paid') {
         throw new ConflictException({
           code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
           message:
@@ -1403,6 +1411,7 @@ export class OrdersService {
             amount: updated.amount.toString(),
             currency: 'VND',
             reason: updated.reason,
+            extraCostVersion: updated.version,
             approvedAt: now.toISOString(),
           },
         },
@@ -1545,11 +1554,26 @@ export class OrdersService {
         });
       }
 
+      const activePaymentAttemptId =
+        (extraCost as { activePaymentAttemptId?: string | null })
+          .activePaymentAttemptId ?? null;
+
+      if (
+        extraCost.status === 'approved' &&
+        (extraCost.paymentState === 'pending' || activePaymentAttemptId !== null)
+      ) {
+        throw new ConflictException({
+          code: ORDER_ERROR_CODES.EXTRA_COST_PAYMENT_IN_PROGRESS,
+          message: ORDER_ERROR_MESSAGES.EXTRA_COST_PAYMENT_IN_PROGRESS,
+        });
+      }
+
       const canCancel =
         extraCost.status === 'pending_approval' ||
         (extraCost.status === 'approved' &&
           (extraCost.paymentState === 'unpaid' ||
-            extraCost.paymentState === 'failed'));
+            extraCost.paymentState === 'failed') &&
+          activePaymentAttemptId === null);
 
       if (!canCancel) {
         throw new ConflictException({
@@ -1565,7 +1589,11 @@ export class OrdersService {
           orderId,
           OR: [
             { status: 'pending_approval' },
-            { status: 'approved', paymentState: { in: ['unpaid', 'failed'] } },
+            {
+              status: 'approved',
+              paymentState: { in: ['unpaid', 'failed'] },
+              activePaymentAttemptId: null,
+            },
           ],
         },
         data: {
@@ -1604,6 +1632,7 @@ export class OrdersService {
             itemName: updated.itemName,
             amount: updated.amount.toString(),
             currency: 'VND',
+            extraCostVersion: updated.version,
             cancelledAt: now.toISOString(),
           },
         },
@@ -1644,6 +1673,16 @@ export class OrdersService {
           throw new ConflictException({
             code: ORDER_ERROR_CODES.ORDER_ALREADY_FULLY_REFUNDED,
             message: ORDER_ERROR_MESSAGES.ORDER_ALREADY_FULLY_REFUNDED,
+          });
+        }
+
+        if (
+          (order as { settlementClaimState?: string }).settlementClaimState ===
+          'claimed'
+        ) {
+          throw new ConflictException({
+            code: ORDER_ERROR_CODES.SETTLEMENT_IN_PROGRESS,
+            message: ORDER_ERROR_MESSAGES.SETTLEMENT_IN_PROGRESS,
           });
         }
 

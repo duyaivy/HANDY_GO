@@ -149,7 +149,11 @@ export class RefundsService {
       if (!['succeeded', 'partially_refunded'].includes(payment.status))
         conflict('Only settled payments can be refunded');
       const sum = await tx.refund.aggregate({
-        where: { paymentId, status: { in: [...reservedStatuses] } },
+        where: {
+          paymentId,
+          status: { in: [...reservedStatuses] },
+          isExtraCostCompensation: false,
+        },
         _sum: { amountVnd: true },
       });
       if ((sum._sum.amountVnd ?? 0n) + amount > payment.amount)
@@ -453,8 +457,27 @@ export class RefundsService {
             : null,
         },
       });
+      if (
+        (current as { isExtraCostCompensation?: boolean })
+          .isExtraCostCompensation === true
+      ) {
+        await this.audit.record(tx, {
+          actorUserId: current.approvedByUserId!,
+          action: 'refund.extra_cost_compensation_completed',
+          entityType: 'refund',
+          entityId: id,
+          after: serialize(completed),
+          reason:
+            'Automatic compensation refund for cancelled extra cost verified on Wallet ledger',
+        });
+        return { paymentStatus: locked.status, refund: completed };
+      }
       const sum = await tx.refund.aggregate({
-        where: { paymentId, status: 'completed' },
+        where: {
+          paymentId,
+          status: 'completed',
+          isExtraCostCompensation: false,
+        },
         _sum: { amountVnd: true },
       });
       const completedTotal = sum._sum.amountVnd ?? 0n;

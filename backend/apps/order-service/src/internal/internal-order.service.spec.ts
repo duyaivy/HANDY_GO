@@ -1,5 +1,9 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { NotFoundException, ForbiddenException } from '@nestjs/common';
+import {
+  ConflictException,
+  NotFoundException,
+  ForbiddenException,
+} from '@nestjs/common';
 import { InternalOrderService } from './internal-order.service.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import type { RequestEligibilityResult } from '../../../../bidding-service/src/bids/services/request-eligibility-verifier.service.js';
@@ -11,11 +15,14 @@ import {
 describe('InternalOrderService (BE-03)', () => {
   let service: InternalOrderService;
   let prismaMock: {
+    $transaction: ReturnType<typeof vi.fn>;
+    $queryRaw: ReturnType<typeof vi.fn>;
     serviceRequest: {
       findUnique: ReturnType<typeof vi.fn>;
     };
     order: {
       findUnique: ReturnType<typeof vi.fn>;
+      update: ReturnType<typeof vi.fn>;
     };
     orderDisputeResolution: {
       count: ReturnType<typeof vi.fn>;
@@ -23,6 +30,7 @@ describe('InternalOrderService (BE-03)', () => {
     orderExtraCost: {
       count: ReturnType<typeof vi.fn>;
       findFirst: ReturnType<typeof vi.fn>;
+      update: ReturnType<typeof vi.fn>;
     };
   };
 
@@ -33,11 +41,14 @@ describe('InternalOrderService (BE-03)', () => {
 
   beforeEach(() => {
     prismaMock = {
+      $transaction: vi.fn(async (cb: (tx: unknown) => unknown) => cb(prismaMock)),
+      $queryRaw: vi.fn().mockResolvedValue([]),
       serviceRequest: {
         findUnique: vi.fn(),
       },
       order: {
         findUnique: vi.fn(),
+        update: vi.fn(),
       },
       orderDisputeResolution: {
         count: vi.fn().mockResolvedValue(0),
@@ -45,6 +56,7 @@ describe('InternalOrderService (BE-03)', () => {
       orderExtraCost: {
         count: vi.fn().mockResolvedValue(0),
         findFirst: vi.fn(),
+        update: vi.fn(),
       },
     };
 
@@ -410,6 +422,7 @@ describe('InternalOrderService (BE-03)', () => {
         amount: '120000',
         status: 'approved',
         paymentState: 'unpaid',
+        activePaymentAttemptId: null,
         approvedAt: now,
       });
 
@@ -417,6 +430,296 @@ describe('InternalOrderService (BE-03)', () => {
       await expect(service.getExtraCost(mockOrderId, extraCostId)).rejects.toThrow(
         NotFoundException,
       );
+    });
+
+    it('preserves payment eligibility for legacy_postpaid orders in in_progress, awaiting_customer_confirmation, and completed states (PR #116 P1 #01)', async () => {
+      const now = new Date('2026-12-02T10:00:00.000Z');
+      vi.useFakeTimers();
+      vi.setSystemTime(now);
+
+      for (const status of ['in_progress', 'awaiting_customer_confirmation', 'completed']) {
+        for (const paymentState of ['unpaid', 'pending', 'failed']) {
+          prismaMock.order.findUnique.mockResolvedValueOnce({
+            ...baseOrder,
+            paymentFlow: 'legacy_postpaid',
+            status,
+            paymentState,
+            completedAt: status === 'completed' ? now : null,
+          });
+          const res = await service.getPaymentEligibility(mockOrderId);
+          expect(res.paymentFlow).toBe('legacy_postpaid');
+          expect(res.isEligibleForPayment).toBe(true);
+        }
+      }
+
+      // Legacy completed + paid settles immediately (0ms hold window) without waiting 36h
+      prismaMock.order.findUnique.mockResolvedValueOnce({
+        ...baseOrder,
+        paymentFlow: 'legacy_postpaid',
+        status: 'completed',
+        paymentState: 'paid',
+        completedAt: now,
+      });
+      const paidLegacy = await service.getPaymentEligibility(mockOrderId);
+      expect(paidLegacy.isEligibleForSettlement).toBe(true);
+      expect(paidLegacy.settlementEligibleAt).toEqual(now);
+
+      // Post-cutover upfront_escrow order in completed + unpaid MUST NOT be eligible for payment
+      prismaMock.order.findUnique.mockResolvedValueOnce({
+        ...baseOrder,
+        paymentFlow: 'upfront_escrow',
+        status: 'completed',
+        paymentState: 'unpaid',
+        completedAt: now,
+      });
+      const upfrontCompletedUnpaid = await service.getPaymentEligibility(mockOrderId);
+      expect(upfrontCompletedUnpaid.paymentFlow).toBe('upfront_escrow');
+      expect(upfrontCompletedUnpaid.isEligibleForPayment).toBe(false);
+    });
+  });
+
+  describe('reserveExtraCostPayment & releaseExtraCostPayment (PR #116 P1 #02)', () => {
+    const extraCostId = '88888888-8888-8888-8888-888888888888';
+    const attemptA = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+    const attemptB = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+
+    const baseExtraOrder = {
+      id: mockOrderId,
+      orderCode: 'ORD-20261202-EX01',
+      status: 'in_progress',
+      paymentState: 'paid',
+      customerUserId: mockCustomerId,
+      workerUserId: mockWorkerId,
+    };
+
+    it('atomically reserves approved unpaid extra cost, supports idempotent replay, rejects conflicts/cancelled, and releases only for owner attempt', async () => {
+      const now = new Date('2026-12-02T10:00:00.000Z');
+      prismaMock.order.findUnique.mockResolvedValue(baseExtraOrder);
+      prismaMock.orderExtraCost.findFirst.mockResolvedValueOnce({
+        id: extraCostId,
+        orderId: mockOrderId,
+        itemName: 'Ống đồng',
+        amount: { toString: () => '100000' },
+        status: 'approved',
+        paymentState: 'unpaid',
+        activePaymentAttemptId: null,
+        approvedAt: now,
+      });
+      prismaMock.orderExtraCost.update.mockResolvedValueOnce({
+        id: extraCostId,
+        orderId: mockOrderId,
+        itemName: 'Ống đồng',
+        amount: { toString: () => '100000' },
+        status: 'approved',
+        paymentState: 'pending',
+        activePaymentAttemptId: attemptA,
+        approvedAt: now,
+      });
+
+      const reserved = await service.reserveExtraCostPayment(
+        mockOrderId,
+        extraCostId,
+        { attemptId: attemptA },
+        now,
+      );
+      expect(reserved.outcome).toBe('reserved');
+      expect(reserved.paymentState).toBe('pending');
+      expect(reserved.activePaymentAttemptId).toBe(attemptA);
+      expect(prismaMock.$queryRaw).toHaveBeenCalled();
+
+      // Idempotent replay for same attemptA
+      prismaMock.orderExtraCost.findFirst.mockResolvedValueOnce({
+        id: extraCostId,
+        orderId: mockOrderId,
+        itemName: 'Ống đồng',
+        amount: { toString: () => '100000' },
+        status: 'approved',
+        paymentState: 'pending',
+        activePaymentAttemptId: attemptA,
+        approvedAt: now,
+      });
+      const replay = await service.reserveExtraCostPayment(
+        mockOrderId,
+        extraCostId,
+        { attemptId: attemptA },
+        now,
+      );
+      expect(replay.outcome).toBe('reserved');
+
+      // Different attemptB while attemptA holds reservation -> 409 Conflict
+      prismaMock.orderExtraCost.findFirst.mockResolvedValueOnce({
+        id: extraCostId,
+        orderId: mockOrderId,
+        itemName: 'Ống đồng',
+        amount: { toString: () => '100000' },
+        status: 'approved',
+        paymentState: 'pending',
+        activePaymentAttemptId: attemptA,
+        approvedAt: now,
+      });
+      await expect(
+        service.reserveExtraCostPayment(mockOrderId, extraCostId, { attemptId: attemptB }, now),
+      ).rejects.toThrow(ConflictException);
+
+      // Cancelled extra cost -> 409 Conflict
+      prismaMock.orderExtraCost.findFirst.mockResolvedValueOnce({
+        id: extraCostId,
+        orderId: mockOrderId,
+        itemName: 'Ống đồng',
+        amount: { toString: () => '100000' },
+        status: 'cancelled',
+        paymentState: 'unpaid',
+        activePaymentAttemptId: null,
+        approvedAt: now,
+      });
+      await expect(
+        service.reserveExtraCostPayment(mockOrderId, extraCostId, { attemptId: attemptA }, now),
+      ).rejects.toThrow(ConflictException);
+
+      // Release by non-owner attemptB -> no-op
+      prismaMock.orderExtraCost.findFirst.mockResolvedValueOnce({
+        id: extraCostId,
+        orderId: mockOrderId,
+        itemName: 'Ống đồng',
+        amount: { toString: () => '100000' },
+        status: 'approved',
+        paymentState: 'pending',
+        activePaymentAttemptId: attemptA,
+        approvedAt: now,
+      });
+      await service.releaseExtraCostPayment(mockOrderId, extraCostId, {
+        attemptId: attemptB,
+        outcome: 'failed',
+      });
+      expect(prismaMock.orderExtraCost.update).toHaveBeenCalledTimes(1);
+
+      // Release by owner attemptA -> sets failed and clears activePaymentAttemptId
+      prismaMock.orderExtraCost.findFirst.mockResolvedValueOnce({
+        id: extraCostId,
+        orderId: mockOrderId,
+        itemName: 'Ống đồng',
+        amount: { toString: () => '100000' },
+        status: 'approved',
+        paymentState: 'pending',
+        activePaymentAttemptId: attemptA,
+        approvedAt: now,
+      });
+      prismaMock.orderExtraCost.update.mockResolvedValueOnce({
+        id: extraCostId,
+        orderId: mockOrderId,
+        itemName: 'Ống đồng',
+        amount: { toString: () => '100000' },
+        status: 'approved',
+        paymentState: 'failed',
+        activePaymentAttemptId: null,
+        approvedAt: now,
+      });
+      const released = await service.releaseExtraCostPayment(mockOrderId, extraCostId, {
+        attemptId: attemptA,
+        outcome: 'failed',
+      });
+      expect(released.paymentState).toBe('failed');
+      expect(released.activePaymentAttemptId).toBeNull();
+    });
+  });
+
+  describe('claimSettlement & releaseSettlementClaim (PR #116 P1 #03)', () => {
+    const paymentId = '99999999-9999-9999-9999-999999999999';
+    const claimId = `settlement-claim:${paymentId}:1`;
+
+    it('grants claim atomically under row lock, replays idempotently, denies on active dispute, and releases/settles cleanly', async () => {
+      const now = new Date('2026-12-02T12:00:00.000Z');
+      const completedAt = new Date(now.getTime() - 40 * 3600 * 1000);
+
+      // Eligible order -> claimed
+      prismaMock.order.findUnique.mockResolvedValueOnce({
+        id: mockOrderId,
+        status: 'completed',
+        paymentState: 'paid',
+        paymentFlow: 'upfront_escrow',
+        settlementClaimState: 'none',
+        settlementClaimId: null,
+        completedAt,
+      });
+      const claimed = await service.claimSettlement(
+        mockOrderId,
+        { paymentId, claimId },
+        now,
+      );
+      expect(claimed.outcome).toBe('claimed');
+      expect(prismaMock.order.update).toHaveBeenCalledWith({
+        where: { id: mockOrderId },
+        data: expect.objectContaining({
+          settlementClaimState: 'claimed',
+          settlementClaimId: claimId,
+          settlementClaimedAt: now,
+        }),
+      });
+
+      // Idempotent retry with same claimId -> claimed without another update
+      prismaMock.order.findUnique.mockResolvedValueOnce({
+        id: mockOrderId,
+        status: 'completed',
+        paymentState: 'paid',
+        paymentFlow: 'upfront_escrow',
+        settlementClaimState: 'claimed',
+        settlementClaimId: claimId,
+        completedAt,
+      });
+      const retryClaim = await service.claimSettlement(
+        mockOrderId,
+        { paymentId, claimId },
+        now,
+      );
+      expect(retryClaim.outcome).toBe('claimed');
+
+      // Disputed order -> denied with DISPUTE_ACTIVE
+      prismaMock.order.findUnique.mockResolvedValueOnce({
+        id: mockOrderId,
+        status: 'disputed',
+        paymentState: 'paid',
+        paymentFlow: 'upfront_escrow',
+        settlementClaimState: 'none',
+        settlementClaimId: null,
+        completedAt,
+      });
+      const deniedDispute = await service.claimSettlement(
+        mockOrderId,
+        { paymentId, claimId },
+        now,
+      );
+      expect(deniedDispute).toMatchObject({
+        outcome: 'denied',
+        denyCode: 'DISPUTE_ACTIVE',
+        hasOpenDispute: true,
+      });
+
+      // Release with settled: false -> returns to 'none'
+      prismaMock.order.findUnique.mockResolvedValueOnce({
+        id: mockOrderId,
+        settlementClaimState: 'claimed',
+        settlementClaimId: claimId,
+      });
+      const rel = await service.releaseSettlementClaim(
+        mockOrderId,
+        { claimId, settled: false },
+        now,
+      );
+      expect(rel).toMatchObject({ outcome: 'released', settlementClaimState: 'none' });
+
+      // Finalize with settled: true -> marks 'settled'
+      prismaMock.order.findUnique.mockResolvedValueOnce({
+        id: mockOrderId,
+        settlementClaimState: 'claimed',
+        settlementClaimId: claimId,
+        settledAt: null,
+      });
+      const settled = await service.releaseSettlementClaim(
+        mockOrderId,
+        { claimId, settled: true, settledAt: now.toISOString() },
+        now,
+      );
+      expect(settled).toMatchObject({ outcome: 'settled', settlementClaimState: 'settled' });
     });
   });
 });

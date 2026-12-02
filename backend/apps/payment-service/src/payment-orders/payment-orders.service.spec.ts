@@ -394,4 +394,65 @@ describe('PaymentOrdersService reconciliation', () => {
     expect(state.payment.status).toBe('succeeded');
     expect(state.settlement).toMatchObject({ status: 'pending', settledAt: null });
   });
+
+  it('preserves cash payment and immediate (0ms hold) Point release for legacy_postpaid orders (PR #116 P1 #01)', async () => {
+    const completedAt = new Date('2026-11-28T10:00:00.000Z');
+    const legacyCash = build({
+      paymentFlow: 'legacy_postpaid',
+      method: null,
+      orderCompletedAt: completedAt,
+    });
+    legacyCash.orders.getEligibility.mockResolvedValue({
+      orderId: legacyCash.state.payment.orderId,
+      customerUserId: customerId,
+      workerUserId: workerId,
+      status: 'completed',
+      paymentState: 'unpaid',
+      paymentFlow: 'legacy_postpaid',
+      amount: 100000n,
+      currency: 'VND',
+      isEligibleForPayment: true,
+      isEligibleForSettlement: false,
+      hasOpenDispute: false,
+      completedAt,
+      settlementEligibleAt: completedAt,
+    });
+    await legacyCash.service.open(customerId, {
+      orderId: legacyCash.state.payment.orderId,
+      method: 'cash',
+    });
+    expect(legacyCash.state.payment.method).toBe('cash');
+
+    const legacyPoint = build({
+      paymentFlow: 'legacy_postpaid',
+      method: 'point',
+      orderCompletedAt: completedAt,
+    });
+    legacyPoint.orders.getEligibility.mockResolvedValue({
+      orderId: legacyPoint.state.payment.orderId,
+      customerUserId: customerId,
+      workerUserId: workerId,
+      status: 'completed',
+      paymentState: 'unpaid',
+      paymentFlow: 'legacy_postpaid',
+      amount: 100000n,
+      currency: 'VND',
+      isEligibleForPayment: true,
+      isEligibleForSettlement: false,
+      hasOpenDispute: false,
+      completedAt,
+      settlementEligibleAt: completedAt,
+    });
+    legacyPoint.wallet.debitPayment.mockResolvedValue({
+      outcome: 'ok',
+      status: 200,
+      data: { status: 'completed' },
+    });
+    await legacyPoint.service.payWithPoints(customerId, legacyPoint.state.payment.id);
+    expect(legacyPoint.state.payment.status).toBe('succeeded');
+    expect(legacyPoint.state.settlement).toMatchObject({
+      status: 'pending',
+      releaseAt: completedAt,
+    });
+  });
 });

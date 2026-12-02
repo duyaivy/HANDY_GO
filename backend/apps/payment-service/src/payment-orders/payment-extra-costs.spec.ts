@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import type {
+  ReserveExtraCostPaymentResult,
+  SettlementClaimResult,
+  SettlementReleaseResult,
+} from '../common/clients/order-eligibility.client.js';
 import { OrderEventsService } from '../order-events/order-events.service.js';
 import { PaymentOrdersController } from './payment-orders.controller.js';
 import { PaymentOrdersService } from './payment-orders.service.js';
@@ -147,6 +152,19 @@ function buildExtraCostHarness(initialPayment: Partial<Record<string, unknown>> 
         if (!found) throw new Error('attempt missing');
         return Object.assign(found, data);
       }),
+      updateMany: vi.fn(async ({ where, data }) => {
+        let count = 0;
+        for (const a of state.attempts) {
+          if (
+            (where.id === undefined || a.id === where.id) &&
+            (where.status === undefined || a.status === where.status)
+          ) {
+            Object.assign(a, data);
+            count += 1;
+          }
+        }
+        return { count };
+      }),
     },
     paymentSettlement: {
       findUnique: vi.fn(async ({ where }) => {
@@ -168,6 +186,8 @@ function buildExtraCostHarness(initialPayment: Partial<Record<string, unknown>> 
     refund: {
       count: vi.fn(async () => 0),
       aggregate: vi.fn(async () => ({ _sum: { amountVnd: 0n } })),
+      findUnique: vi.fn(async () => null),
+      create: vi.fn(async ({ data }) => ({ id: randomUUID(), ...data })),
     },
   };
 
@@ -182,9 +202,12 @@ function buildExtraCostHarness(initialPayment: Partial<Record<string, unknown>> 
       },
       paymentAttempt: {
         findMany: vi.fn(async () => state.attempts.filter((a) => a.status === 'processing')),
-        updateMany: vi.fn(async () => ({ count: 1 })),
+        updateMany: tx.paymentAttempt.updateMany,
       },
       paymentSettlement: {
+        findUnique: vi.fn(async ({ where }) =>
+          where.id === state.settlement.id ? { ...state.settlement, payment: state.payment } : null,
+        ),
         findMany: vi.fn(async () => [{ ...state.settlement, payment: state.payment }]),
         updateMany: tx.paymentSettlement.updateMany,
       },
@@ -194,6 +217,45 @@ function buildExtraCostHarness(initialPayment: Partial<Record<string, unknown>> 
   const orders = {
     getEligibility: vi.fn(),
     getExtraCost: vi.fn(),
+    reserveExtraCostPayment: vi.fn(
+      async (
+        targetOrderId: string,
+        targetExtraCostId: string,
+        attemptId: string,
+      ): Promise<ReserveExtraCostPaymentResult> => {
+        const charge = state.extraCharges.find((c) => c.extraCostId === targetExtraCostId);
+        return {
+          outcome: 'reserved',
+          extraCost: {
+            orderId: targetOrderId,
+            orderStatus: 'in_progress',
+            customerUserId: customerId,
+            workerUserId: workerId,
+            extraCostId: targetExtraCostId,
+            amount: charge?.amount ?? 150000n,
+            status: 'approved',
+            paymentState: 'pending',
+            activePaymentAttemptId: attemptId,
+            approvedAt: new Date('2026-11-29T10:00:00.000Z'),
+          },
+        };
+      },
+    ),
+    releaseExtraCostPayment: vi.fn(async () => 'ok' as const),
+    claimSettlement: vi.fn(
+      async (_orderId: string, body: { claimId: string }): Promise<SettlementClaimResult> => ({
+        outcome: 'claimed',
+        claimId: body.claimId,
+        paymentFlow: 'upfront_escrow',
+        settlementEligibleAt: state.settlement.releaseAt ?? null,
+      }),
+    ),
+    releaseSettlementClaim: vi.fn(
+      async (_orderId: string, body: { settled: boolean }): Promise<SettlementReleaseResult> => ({
+        outcome: body.settled ? 'settled' : 'released',
+        settlementClaimState: body.settled ? 'settled' : 'none',
+      }),
+    ),
   };
   const wallet = {
     debitPayment: vi.fn(),
@@ -205,6 +267,9 @@ function buildExtraCostHarness(initialPayment: Partial<Record<string, unknown>> 
     enqueue: vi.fn(async (_tx, event) => {
       state.outboxEvents.push(event);
     }),
+  };
+  const refunds = {
+    execute: vi.fn().mockResolvedValue(undefined),
   };
   const query = {
     findById: vi.fn(async () => ({
@@ -228,9 +293,10 @@ function buildExtraCostHarness(initialPayment: Partial<Record<string, unknown>> 
     wallet as never,
     outbox as never,
     query as never,
+    refunds as never,
   );
 
-  return { service, state, tx, database, orders, wallet, outbox, query };
+  return { service, state, tx, database, orders, wallet, outbox, query, refunds };
 }
 
 describe('PaymentOrdersController.payExtraCostWithPoints', () => {
@@ -593,5 +659,93 @@ describe('PaymentOrdersService.payExtraCostWithPoints', () => {
         }),
       }),
     );
+  });
+
+  it('aborts without debiting Wallet when Order rejects reservation due to concurrent cancelExtraCost (PR #116 P1 #02)', async () => {
+    const extraCostId = randomUUID();
+    const h = buildExtraCostHarness();
+    h.orders.getExtraCost.mockResolvedValueOnce(approvedExtraCost(extraCostId, { amount: 120000n }));
+    h.orders.reserveExtraCostPayment.mockResolvedValueOnce({
+      outcome: 'rejected',
+      status: 409,
+      message: "Extra cost status is 'cancelled' and cannot be reserved for payment",
+    });
+    h.wallet.getOperation.mockResolvedValueOnce({ outcome: 'missing' });
+
+    await expect(
+      h.service.payExtraCostWithPoints(customerId, h.state.payment.id, extraCostId),
+    ).rejects.toMatchObject({ status: 409 });
+
+    expect(h.wallet.debitPayment).not.toHaveBeenCalled();
+    expect(h.state.payment.amount).toBe(350000n);
+    expect(h.state.extraCharges[0].status).toBe('cancelled');
+  });
+
+  it('creates and executes an automatic compensation refund if Wallet already debited when Order rejects reservation (PR #116 P1 #02)', async () => {
+    const extraCostId = randomUUID();
+    const h = buildExtraCostHarness();
+    h.orders.getExtraCost.mockResolvedValueOnce(approvedExtraCost(extraCostId, { amount: 120000n }));
+    h.orders.reserveExtraCostPayment.mockResolvedValueOnce({
+      outcome: 'rejected',
+      status: 409,
+      message: "Extra cost status is 'cancelled' and cannot be reserved for payment",
+    });
+    h.wallet.getOperation.mockResolvedValueOnce({
+      outcome: 'ok',
+      status: 200,
+      data: { status: 'completed', transferId: randomUUID() },
+    });
+
+    await expect(
+      h.service.payExtraCostWithPoints(customerId, h.state.payment.id, extraCostId),
+    ).rejects.toMatchObject({ status: 409 });
+
+    expect(h.wallet.debitPayment).not.toHaveBeenCalled();
+    expect(h.state.payment.amount).toBe(350000n);
+    expect(h.state.extraCharges[0].status).toBe('cancelled');
+    expect(h.tx.refund.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        paymentId: h.state.payment.id,
+        amountVnd: 120000n,
+        idempotencyKey: `extra-cost-comp:${extraCostId}`,
+        isExtraCostCompensation: true,
+        status: 'needs_review',
+      }),
+    });
+    expect(h.refunds.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('defers without calling Wallet on unknown Order reservation timeout and retries idempotently via resumeStaleAttempts (PR #116 P1 #02)', async () => {
+    const extraCostId = randomUUID();
+    const h = buildExtraCostHarness();
+    h.orders.getExtraCost.mockResolvedValueOnce(approvedExtraCost(extraCostId, { amount: 100000n }));
+    h.orders.reserveExtraCostPayment.mockResolvedValueOnce({
+      outcome: 'unknown',
+      message: 'Order service is unreachable',
+    });
+
+    await h.service.payExtraCostWithPoints(customerId, h.state.payment.id, extraCostId);
+    expect(h.wallet.debitPayment).not.toHaveBeenCalled();
+    const extraAttempts = h.state.attempts.filter((a) => a.extraChargeId !== null);
+    expect(extraAttempts).toHaveLength(1);
+    const firstAttemptId = extraAttempts[0].id;
+    expect(extraAttempts[0].status).toBe('processing');
+    expect(h.state.extraCharges[0].status).toBe('processing');
+
+    // Reconciler resumes with the exact same attemptId -> reservation succeeds -> Wallet debits
+    h.wallet.debitPayment.mockResolvedValueOnce({
+      outcome: 'ok',
+      status: 200,
+      data: { status: 'completed' },
+    });
+    await expect(h.service.resumeStaleAttempts(1000)).resolves.toBe(1);
+
+    expect(h.orders.reserveExtraCostPayment).toHaveBeenLastCalledWith(
+      orderId,
+      extraCostId,
+      firstAttemptId,
+    );
+    expect(h.state.extraCharges[0].status).toBe('succeeded');
+    expect(h.state.payment.amount).toBe(450000n);
   });
 });

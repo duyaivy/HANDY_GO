@@ -53,7 +53,10 @@ const paymentSelect = {
       createdAt: true,
     },
   },
-  refunds: { where: { status: 'completed' }, select: { amountVnd: true } },
+  refunds: {
+    where: { status: 'completed', isExtraCostCompensation: false },
+    select: { amountVnd: true },
+  },
 } satisfies Prisma.PaymentSelect;
 
 type PaymentRecord = Prisma.PaymentGetPayload<{ select: typeof paymentSelect }>;
@@ -168,7 +171,11 @@ export class PaymentQueryService {
     });
     if (!payment) return { paymentId: null, status: 'missing', refundableAmountVnd: '0' };
     const reserved = await this.database.client.refund.aggregate({
-      where: { paymentId: payment.id, status: { in: ['pending', 'processing', 'needs_review', 'completed'] } },
+      where: {
+        paymentId: payment.id,
+        status: { in: ['pending', 'processing', 'needs_review', 'completed'] },
+        isExtraCostCompensation: false,
+      },
       _sum: { amountVnd: true },
     });
     const remaining = payment.amount - (reserved._sum.amountVnd ?? 0n);

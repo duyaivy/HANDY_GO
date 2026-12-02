@@ -53,7 +53,11 @@ export class DisputeRefundService implements OnModuleInit {
     if (adminUserId === payment.customerUserId) { await needsReview('APPROVER_IS_CUSTOMER'); return; }
     if (!['succeeded', 'partially_refunded'].includes(payment.status)) { await needsReview('PAYMENT_NOT_REFUNDABLE'); return; }
     const reserved = await tx.refund.aggregate({
-      where: { paymentId, status: { in: ['pending', 'processing', 'needs_review', 'completed'] } },
+      where: {
+        paymentId,
+        status: { in: ['pending', 'processing', 'needs_review', 'completed'] },
+        isExtraCostCompensation: false,
+      },
       _sum: { amountVnd: true },
     });
     if (amount > payment.amount - (reserved._sum.amountVnd ?? 0n)) { await needsReview('REFUND_AMOUNT_EXCEEDS_REFUNDABLE'); return; }

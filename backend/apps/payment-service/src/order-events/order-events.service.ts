@@ -10,7 +10,11 @@ import {
   requireUuid,
   unwrapInboundEvent,
 } from '../common/inbound/inbound-event.js';
-import { parseOrderAmount } from '../common/money/payment-money.js';
+import {
+  calculateAllocation,
+  formatCommissionRate,
+  parseOrderAmount,
+} from '../common/money/payment-money.js';
 import {
   paymentCancelledEvent,
   paymentPendingEvent,
@@ -30,6 +34,9 @@ export const ORDER_EXTRA_COST_APPROVED = EVENT_PATTERNS.ORDER_EXTRA_COST_APPROVE
 export const ORDER_EXTRA_COST_CANCELLED = EVENT_PATTERNS.ORDER_EXTRA_COST_CANCELLED;
 export const SYSTEM_ACTOR_ID = '00000000-0000-0000-0000-000000000000';
 
+const CANCELLED_TOMBSTONE_REASON = 'CANCELLED_BEFORE_APPROVAL';
+const CANCELLED_TOMBSTONE_UNKNOWN_AMOUNT_REASON = 'CANCELLED_BEFORE_APPROVAL_UNKNOWN_AMOUNT';
+
 export interface OrderEventData {
   orderId: string;
   customerUserId: string;
@@ -42,6 +49,10 @@ function parseDate(value: unknown): Date | null {
   if (typeof value !== 'string') return null;
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function resolveHoldMsForPayment(payment: { paymentFlow?: unknown }): number {
+  return payment.paymentFlow === 'legacy_postpaid' ? 0 : resolveSettlementHoldMs();
 }
 
 export function parseOrderEvent(
@@ -102,6 +113,8 @@ export class OrderEventsService implements OnModuleInit {
   // order.created pre-creates the payment with baseAmount + commission snapshot and emits payment.pending immediately.
   async onCreated(data: Record<string, unknown>, tx: PaymentTx): Promise<void> {
     const order = parseOrderEvent(data, 'createdAt');
+    const paymentFlow =
+      data.paymentFlow === 'legacy_postpaid' ? 'legacy_postpaid' : 'upfront_escrow';
     const existing = await tx.payment.findUnique({ where: { orderId: order.orderId } });
     if (existing) {
       const existingBase = existing.baseAmount ?? existing.amount;
@@ -120,6 +133,7 @@ export class OrderEventsService implements OnModuleInit {
         orderId: order.orderId,
         customerUserId: order.customerUserId,
         workerUserId: order.workerUserId,
+        paymentFlow,
         baseAmount: order.amount,
         amount: order.amount,
         commissionRuleId: snapshot.commissionRuleId,
@@ -169,10 +183,11 @@ export class OrderEventsService implements OnModuleInit {
         data: { orderCompletedAt: order.occurredAt },
       });
       if (typeof tx.paymentSettlement?.updateMany === 'function') {
+        const holdMs = resolveHoldMsForPayment(payment);
         await tx.paymentSettlement.updateMany({
           where: { paymentId: payment.id, status: 'pending' },
           data: {
-            releaseAt: new Date(order.occurredAt.getTime() + resolveSettlementHoldMs()),
+            releaseAt: new Date(order.occurredAt.getTime() + holdMs),
             disputeFrozenAt: null,
           },
         });
@@ -200,11 +215,13 @@ export class OrderEventsService implements OnModuleInit {
       data: { orderCompletedAt: order.occurredAt },
     });
     if (typeof tx.paymentSettlement?.updateMany === 'function') {
+      const holdMs = resolveHoldMsForPayment(payment);
       await tx.paymentSettlement.updateMany({
-        where: { paymentId: payment.id, status: 'pending' },
+        where: { paymentId: payment.id, status: { in: ['pending', 'processing'] } },
         data: {
           disputeFrozenAt: null,
-          releaseAt: new Date(order.occurredAt.getTime() + resolveSettlementHoldMs()),
+          releaseAt: new Date(order.occurredAt.getTime() + holdMs),
+          nextRetryAt: new Date(),
         },
       });
     }
@@ -223,8 +240,11 @@ export class OrderEventsService implements OnModuleInit {
 
     if (typeof tx.paymentSettlement?.updateMany === 'function') {
       await tx.paymentSettlement.updateMany({
-        where: { paymentId: payment.id, status: 'pending' },
-        data: { disputeFrozenAt: order.occurredAt ?? new Date() },
+        where: { paymentId: payment.id, status: { in: ['pending', 'processing'] } },
+        data: {
+          disputeFrozenAt: order.occurredAt ?? new Date(),
+          nextRetryAt: new Date(),
+        },
       });
     }
   }
@@ -244,13 +264,13 @@ export class OrderEventsService implements OnModuleInit {
 
     if (data.action === 'dismiss') {
       await tx.paymentSettlement.updateMany({
-        where: { paymentId: payment.id, status: 'pending' },
+        where: { paymentId: payment.id, status: { in: ['pending', 'processing'] } },
         data: { disputeFrozenAt: null, nextRetryAt: new Date() },
       });
     } else if (data.action === 'rework') {
       await tx.paymentSettlement.updateMany({
-        where: { paymentId: payment.id, status: 'pending' },
-        data: { disputeFrozenAt: new Date(), releaseAt: null },
+        where: { paymentId: payment.id, status: { in: ['pending', 'processing'] } },
+        data: { disputeFrozenAt: new Date(), releaseAt: null, nextRetryAt: new Date() },
       });
     }
   }
@@ -290,11 +310,27 @@ export class OrderEventsService implements OnModuleInit {
       where: { extraCostId },
     });
     if (existingCharge) {
-      if (
-        existingCharge.paymentId !== payment.id ||
-        existingCharge.orderId !== orderId ||
-        existingCharge.amount !== extraAmount
-      ) {
+      if (existingCharge.paymentId !== payment.id || existingCharge.orderId !== orderId) {
+        throw new PermanentInboundError('order.extra_cost.approved contradicts the existing extra charge');
+      }
+      // Out-of-order protection (HG-99 PR #116 P2): never resurrect a cancelled tombstone back to pending!
+      if (existingCharge.status === 'cancelled') {
+        if (existingCharge.failureReason === CANCELLED_TOMBSTONE_UNKNOWN_AMOUNT_REASON) {
+          await tx.paymentExtraCharge.update({
+            where: { id: existingCharge.id },
+            data: {
+              amount: extraAmount,
+              failureReason: CANCELLED_TOMBSTONE_REASON,
+            },
+          });
+          return;
+        }
+        if (existingCharge.amount !== extraAmount) {
+          throw new PermanentInboundError('order.extra_cost.approved contradicts the cancelled extra charge tombstone');
+        }
+        return;
+      }
+      if (existingCharge.amount !== extraAmount) {
         throw new PermanentInboundError('order.extra_cost.approved contradicts the existing extra charge');
       }
       return;
@@ -323,6 +359,18 @@ export class OrderEventsService implements OnModuleInit {
     const orderId = requireUuid(data, 'orderId');
     const extraCostId = requireUuid(data, 'extraCostId');
 
+    let parsedAmount: bigint | null = null;
+    if (data.amount !== undefined && data.amount !== null) {
+      if (typeof data.amount !== 'string' && typeof data.amount !== 'number') {
+        throw new PermanentInboundError('extra cost amount must be a string or number');
+      }
+      try {
+        parsedAmount = parseOrderAmount(String(data.amount));
+      } catch {
+        throw new PermanentInboundError('extra cost amount must be an exact positive whole VND amount');
+      }
+    }
+
     if (typeof tx.$queryRaw === 'function') {
       await tx.$queryRaw`SELECT id FROM payment_service.payments WHERE order_id = ${orderId}::uuid FOR UPDATE`;
     }
@@ -332,10 +380,36 @@ export class OrderEventsService implements OnModuleInit {
     const extraCharge = await tx.paymentExtraCharge.findUnique({
       where: { extraCostId },
     });
-    if (!extraCharge) return;
+    if (!extraCharge) {
+      // Persist an immutable cancelled tombstone so a delayed order.extra_cost.approved
+      // arriving later cannot resurrect a cancelled extra cost into pending!
+      await tx.paymentExtraCharge.upsert({
+        where: { extraCostId },
+        create: {
+          paymentId: payment.id,
+          extraCostId,
+          orderId,
+          amount: parsedAmount ?? 1n,
+          status: 'cancelled',
+          failureReason:
+            parsedAmount !== null
+              ? CANCELLED_TOMBSTONE_REASON
+              : CANCELLED_TOMBSTONE_UNKNOWN_AMOUNT_REASON,
+        },
+        update: {},
+      });
+      return;
+    }
 
     if (extraCharge.paymentId !== payment.id || extraCharge.orderId !== orderId) {
       throw new PermanentInboundError('order.extra_cost.cancelled contradicts the existing extra charge');
+    }
+    if (
+      parsedAmount !== null &&
+      extraCharge.failureReason !== CANCELLED_TOMBSTONE_UNKNOWN_AMOUNT_REASON &&
+      extraCharge.amount !== parsedAmount
+    ) {
+      throw new PermanentInboundError('order.extra_cost.cancelled contradicts the existing extra charge amount');
     }
     if (extraCharge.status === 'processing') {
       throw new RetryableInboundError('Extra charge is currently processing; cancellation deferred');
@@ -347,10 +421,113 @@ export class OrderEventsService implements OnModuleInit {
       });
       return;
     }
+    if (extraCharge.status === 'cancelled') {
+      if (
+        parsedAmount !== null &&
+        extraCharge.failureReason === CANCELLED_TOMBSTONE_UNKNOWN_AMOUNT_REASON
+      ) {
+        await tx.paymentExtraCharge.update({
+          where: { id: extraCharge.id },
+          data: { amount: parsedAmount, failureReason: CANCELLED_TOMBSTONE_REASON },
+        });
+      }
+      return;
+    }
 
-    if (extraCharge.status !== 'cancelled') {
+    // Defensive compensation path: if an extra charge somehow already reached 'succeeded'
+    // while Order cancelled it, mark cancelled, revert Payment & unsettled Settlement totals,
+    // and enqueue an automatic compensation refund to return the debited Points to the customer.
+    if (extraCharge.status === 'succeeded') {
+      const now = new Date();
+      await tx.paymentExtraCharge.update({
+        where: { id: extraCharge.id },
+        data: {
+          status: 'cancelled',
+          failureReason: 'COMPENSATED_AFTER_LATE_ORDER_CANCEL',
+        },
+      });
+
+      const settlement =
+        typeof tx.paymentSettlement?.findUnique === 'function'
+          ? await tx.paymentSettlement.findUnique({ where: { paymentId: payment.id } })
+          : null;
+      const baseAmount = payment.baseAmount ?? payment.amount;
+      const revertedTotal = payment.amount - extraCharge.amount;
+      if (
+        settlement?.status !== 'settled' &&
+        revertedTotal >= baseAmount &&
+        revertedTotal > 0n
+      ) {
+        const { platformFee, workerEarning } = calculateAllocation(
+          revertedTotal,
+          formatCommissionRate(payment.commissionRatePercent),
+        );
+        await tx.payment.update({
+          where: { id: payment.id },
+          data: {
+            amount: revertedTotal,
+            platformFee,
+            workerEarning,
+          },
+        });
+        if (settlement?.status === 'pending' && typeof tx.paymentSettlement?.updateMany === 'function') {
+          await tx.paymentSettlement.updateMany({
+            where: { paymentId: payment.id, status: 'pending' },
+            data: {
+              grossAmount: revertedTotal,
+              platformFee,
+              workerEarning,
+            },
+          });
+        }
+      }
+
+      if (typeof tx.refund?.findUnique === 'function' && typeof tx.refund?.create === 'function') {
+        const idempotencyKey = `extra-cost-comp:${extraCostId}`;
+        const existingRefund = await tx.refund.findUnique({ where: { idempotencyKey } });
+        if (!existingRefund) {
+          await tx.refund.create({
+            data: {
+              paymentId: payment.id,
+              requestedByUserId: null,
+              amountVnd: extraCharge.amount,
+              reason: `Automatic compensation refund for cancelled extra cost ${extraCostId}`,
+              idempotencyKey,
+              isExtraCostCompensation: true,
+              approvedByUserId: SYSTEM_ACTOR_ID,
+              approvedAt: now,
+              decisionNote: 'Automatic compensation refund for cancelled extra cost debited concurrently',
+              status: 'needs_review',
+              failureReason: 'Awaiting funded Wallet refund confirmation',
+            },
+          });
+        }
+      }
+    }
+  }
+
+  async executeExtraCostCompensationAfterInbox(raw: unknown): Promise<void> {
+    if (!this.database || !this.refunds) return;
+    let event;
+    try {
+      event = unwrapInboundEvent(raw);
+    } catch {
+      return;
+    }
+    const extraCostId = event.data.extraCostId;
+    if (typeof extraCostId !== 'string') return;
+    try {
+      const refund = await this.database.client.refund.findUnique({
+        where: { idempotencyKey: `extra-cost-comp:${extraCostId}` },
+      });
+      if (refund && ['needs_review', 'processing'].includes(refund.status)) {
+        await this.refunds.execute(refund.id);
+      }
+    } catch (error) {
       this.logger.warn(
-        `order.extra_cost.cancelled ignored: extra charge ${extraCharge.id} is already ${extraCharge.status}`,
+        `Extra cost compensation refund execution deferred to reconciliation: ${
+          error instanceof Error ? error.name : 'unknown'
+        }`,
       );
     }
   }
@@ -387,7 +564,11 @@ export class OrderEventsService implements OnModuleInit {
         if (existingRefund) return;
 
         const reserved = await tx.refund.aggregate({
-          where: { paymentId: payment.id, status: { in: ['pending', 'processing', 'needs_review', 'completed'] } },
+          where: {
+            paymentId: payment.id,
+            status: { in: ['pending', 'processing', 'needs_review', 'completed'] },
+            isExtraCostCompensation: false,
+          },
           _sum: { amountVnd: true },
         });
         const refundable = payment.amount - (reserved._sum.amountVnd ?? 0n);

@@ -30,7 +30,10 @@ describe('PaymentQueryService', () => {
           extraCharges: expect.objectContaining({
             orderBy: { createdAt: 'asc' },
           }),
-          refunds: { where: { status: 'completed' }, select: { amountVnd: true } },
+          refunds: {
+            where: { status: 'completed', isExtraCostCompensation: false },
+            select: { amountVnd: true },
+          },
         }),
       }),
     );

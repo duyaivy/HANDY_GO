@@ -278,17 +278,26 @@ export class PaymentEventsConsumer {
           return { duplicate: false as const, missing: true as const };
         }
 
+        if (extraCost.status !== 'approved') {
+          return {
+            duplicate: false as const,
+            ignoredStatus: extraCost.status,
+          };
+        }
+
         await tx.orderExtraCost.update({
           where: { id: extraCost.id },
           data: {
             paymentState: 'paid',
             paidAt: extraCost.paidAt ?? paidAt,
+            activePaymentAttemptId: null,
+            paymentReservedAt: null,
             version: { increment: 1 },
           },
         });
 
         const agg = await tx.orderExtraCost.aggregate({
-          where: { orderId, paymentState: 'paid' },
+          where: { orderId, status: 'approved', paymentState: 'paid' },
           _sum: { amount: true },
         });
 
@@ -307,6 +316,10 @@ export class PaymentEventsConsumer {
       } else if (result.missing) {
         this.logger.warn(
           `Extra cost ${extraCostId} for order ${orderId} not found on ${eventType}`,
+        );
+      } else if (result.ignoredStatus) {
+        this.logger.warn(
+          `Ignored ${eventType} for extra cost ${extraCostId} on order ${orderId} because status is '${result.ignoredStatus}' (must remain excluded from extraCostsTotal)`,
         );
       } else {
         this.logger.log(
@@ -333,6 +346,10 @@ export class PaymentEventsConsumer {
     const body = data?.payload ?? data?.data ?? data ?? {};
     const orderId = body?.orderId ?? data?.orderId;
     const extraCostId = body?.extraCostId ?? (data as any)?.extraCostId;
+    const attemptId =
+      typeof body?.attemptId === 'string' && body.attemptId.trim()
+        ? body.attemptId.trim()
+        : undefined;
 
     if (!eventId || !orderId || !extraCostId) {
       this.logger.warn(
@@ -364,7 +381,18 @@ export class PaymentEventsConsumer {
         const extraCost = await tx.orderExtraCost.findFirst({
           where: { id: extraCostId, orderId },
         });
-        if (!extraCost || extraCost.paymentState === 'paid') {
+        if (
+          !extraCost ||
+          extraCost.status !== 'approved' ||
+          extraCost.paymentState === 'paid'
+        ) {
+          return { duplicate: false as const, skipped: true as const };
+        }
+
+        const activeAttemptId =
+          (extraCost as { activePaymentAttemptId?: string | null })
+            .activePaymentAttemptId ?? null;
+        if (attemptId && activeAttemptId && activeAttemptId !== attemptId) {
           return { duplicate: false as const, skipped: true as const };
         }
 
@@ -372,6 +400,8 @@ export class PaymentEventsConsumer {
           where: { id: extraCost.id },
           data: {
             paymentState: 'failed',
+            activePaymentAttemptId: null,
+            paymentReservedAt: null,
             version: { increment: 1 },
           },
         });
@@ -381,6 +411,90 @@ export class PaymentEventsConsumer {
 
       if (result.duplicate) {
         this.logger.debug(`Duplicate ${eventType} event ${eventId} skipped`);
+      }
+      this.ackMessage(context);
+    } catch (error) {
+      this.logger.error(
+        `Failed to process ${eventType} for order ${orderId}: ${(error as Error).message}`,
+      );
+      this.nackMessage(context, true);
+      throw error;
+    }
+  }
+
+  @EventPattern(ORDER_CONSTANTS.EVENT_PAYMENT_SETTLED)
+  async handlePaymentSettled(
+    @Payload() data: PaymentEventPayload,
+    @Ctx() context?: any,
+  ): Promise<void> {
+    const eventType = ORDER_CONSTANTS.EVENT_PAYMENT_SETTLED;
+    const eventId = data?.eventId ?? (data as any)?.id;
+    const body = data?.payload ?? data?.data ?? data ?? {};
+    const orderId = body?.orderId ?? data?.orderId;
+
+    if (!eventId || !orderId) {
+      this.logger.warn(
+        `Received ${eventType} without valid eventId (${eventId}) or orderId (${orderId}), rejecting without requeue`,
+      );
+      this.nackMessage(context, false);
+      return;
+    }
+
+    const settledAt =
+      typeof body?.settledAt === 'string' && !Number.isNaN(Date.parse(body.settledAt))
+        ? new Date(body.settledAt)
+        : new Date();
+
+    try {
+      const result = await this.prisma.$transaction(async (tx) => {
+        const isNew = await this.consumedEventRepo.recordEventIfNew(
+          eventId,
+          eventType,
+          tx,
+        );
+        if (!isNew) {
+          return { duplicate: true as const };
+        }
+
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`
+            SELECT id FROM order_service.orders
+            WHERE id = ${orderId}::uuid
+            FOR UPDATE
+          `;
+        }
+
+        const currentOrder =
+          typeof tx.order.findUnique === 'function'
+            ? await tx.order.findUnique({
+                where: { id: orderId },
+                select: { id: true, settlementClaimState: true, settledAt: true },
+              })
+            : undefined;
+
+        if (!currentOrder) {
+          return { duplicate: false as const, missing: true as const };
+        }
+
+        if (currentOrder.settlementClaimState === 'settled') {
+          return { duplicate: false as const, alreadySettled: true as const };
+        }
+
+        await tx.order.update({
+          where: { id: orderId },
+          data: {
+            settlementClaimState: 'settled',
+            settledAt: currentOrder.settledAt ?? settledAt,
+          },
+        });
+
+        return { duplicate: false as const };
+      });
+
+      if (result.duplicate) {
+        this.logger.debug(`Duplicate ${eventType} event ${eventId} skipped`);
+      } else if (result.missing) {
+        this.logger.warn(`Order ${orderId} not found on ${eventType}`);
       }
       this.ackMessage(context);
     } catch (error) {
