@@ -39,19 +39,24 @@ const mockResolutionById = new Map<
     isFetching: boolean;
   }
 >();
-const mockUseDisputeResolutionQuery = vi.fn((resolutionId?: string) => {
-  const override = resolutionId
-    ? mockResolutionById.get(resolutionId)
-    : undefined;
-  return {
-    ...(override ?? mockResolutionQuery),
-    refetch: mockResolutionQuery.refetch,
-  };
-});
+const mockUseDisputeResolutionQuery = vi.fn(
+  (resolutionId?: string, options?: { pollWhilePending?: boolean }) => {
+    void options;
+    const override = resolutionId
+      ? mockResolutionById.get(resolutionId)
+      : undefined;
+    return {
+      ...(override ?? mockResolutionQuery),
+      refetch: mockResolutionQuery.refetch,
+    };
+  },
+);
 
 vi.mock("../hooks/use-disputes", () => ({
-  useDisputeResolutionQuery: (resolutionId?: string) =>
-    mockUseDisputeResolutionQuery(resolutionId),
+  useDisputeResolutionQuery: (
+    resolutionId?: string,
+    options?: { pollWhilePending?: boolean },
+  ) => mockUseDisputeResolutionQuery(resolutionId, options),
 }));
 
 vi.mock("@/feature/users/hooks/use-users", () => ({
@@ -616,6 +621,7 @@ describe("DisputeDetailModal", () => {
     await waitFor(() => {
       expect(mockUseDisputeResolutionQuery).toHaveBeenLastCalledWith(
         "res-local-1",
+        { pollWhilePending: false },
       );
     });
 
@@ -648,6 +654,7 @@ describe("DisputeDetailModal", () => {
     await waitFor(() => {
       expect(mockUseDisputeResolutionQuery).toHaveBeenLastCalledWith(
         "res-admin-b-2",
+        { pollWhilePending: true },
       );
     });
     expect(
@@ -731,7 +738,10 @@ describe("DisputeDetailModal", () => {
 
     // While parent dispute.resolution still temporarily holds res-old, fallback keeps res-new active.
     await waitFor(() => {
-      expect(mockUseDisputeResolutionQuery).toHaveBeenLastCalledWith("res-new");
+      expect(mockUseDisputeResolutionQuery).toHaveBeenLastCalledWith(
+        "res-new",
+        { pollWhilePending: true },
+      );
     });
     expect(
       screen.queryByRole("button", { name: "Xác nhận giải quyết" }),
@@ -763,7 +773,9 @@ describe("DisputeDetailModal", () => {
       />,
     );
 
-    expect(mockUseDisputeResolutionQuery).toHaveBeenLastCalledWith("res-new");
+    expect(mockUseDisputeResolutionQuery).toHaveBeenLastCalledWith("res-new", {
+      pollWhilePending: true,
+    });
     expect(
       screen.queryByRole("button", { name: "Xác nhận giải quyết" }),
     ).not.toBeInTheDocument();
@@ -854,6 +866,134 @@ describe("DisputeDetailModal", () => {
     );
     expect(onRetry).toHaveBeenCalledTimes(2);
     expect(mockResolutionQuery.refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("auto-refetches via onRetry when refund_pending settles to terminal state", async () => {
+    const onRetry = vi.fn();
+    mockResolutionById.set("res-poll-1", {
+      data: {
+        resolutionId: "res-poll-1",
+        orderId: baseDispute.orderId,
+        state: "refund_pending",
+      },
+      isSuccess: true,
+      isError: false,
+      isFetching: false,
+    });
+
+    const disputeWithPending = {
+      ...baseDispute,
+      resolution: {
+        resolutionId: "res-poll-1",
+        orderId: baseDispute.orderId,
+        action: "refund",
+        state: "refund_pending" as const,
+      },
+    };
+
+    const { rerender } = render(
+      <DisputeDetailModal
+        dispute={disputeWithPending}
+        detail={baseDetail}
+        isLoading={false}
+        error={null}
+        isSubmitting={false}
+        isCurrentDisputeReady={true}
+        onRetry={onRetry}
+        onClose={vi.fn()}
+        onViewUser={vi.fn()}
+        onResolveDispute={vi.fn()}
+      />,
+    );
+
+    expect(mockUseDisputeResolutionQuery).toHaveBeenLastCalledWith(
+      "res-poll-1",
+      { pollWhilePending: true },
+    );
+
+    mockResolutionById.set("res-poll-1", {
+      data: {
+        resolutionId: "res-poll-1",
+        orderId: baseDispute.orderId,
+        state: "completed",
+      },
+      isSuccess: true,
+      isError: false,
+      isFetching: false,
+    });
+
+    rerender(
+      <DisputeDetailModal
+        dispute={disputeWithPending}
+        detail={baseDetail}
+        isLoading={false}
+        error={null}
+        isSubmitting={false}
+        isCurrentDisputeReady={true}
+        onRetry={onRetry}
+        onClose={vi.fn()}
+        onViewUser={vi.fn()}
+        onResolveDispute={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(onRetry).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("validates 19-digit refund amounts exceeding MAX_SAFE_INTEGER precisely", () => {
+    const largePriceDispute = {
+      ...baseDispute,
+      agreedPrice: "9007199254740993",
+    };
+    const largePriceDetail = {
+      ...baseDetail,
+      agreedPrice: "9007199254740993",
+    };
+
+    render(
+      <DisputeDetailModal
+        dispute={largePriceDispute}
+        detail={largePriceDetail}
+        isLoading={false}
+        error={null}
+        isSubmitting={false}
+        isCurrentDisputeReady={true}
+        onRetry={vi.fn()}
+        onClose={vi.fn()}
+        onViewUser={vi.fn()}
+        onResolveDispute={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByLabelText(/Hoàn tiền cho khách hàng/i));
+    fireEvent.change(screen.getByLabelText(/Lý do đưa ra quyết định/i), {
+      target: { value: "Hoàn tiền đơn hàng giá trị lớn chính xác" },
+    });
+
+    const amountInput = screen.getByRole("textbox", { name: /Số tiền hoàn/i });
+    fireEvent.change(amountInput, {
+      target: { value: "9007199254740994" },
+    });
+
+    expect(
+      screen.getByText("Số tiền hoàn không được vượt quá giá trị đơn hàng."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Xác nhận giải quyết" }),
+    ).toBeDisabled();
+
+    fireEvent.change(amountInput, {
+      target: { value: "9007199254740993" },
+    });
+    expect(
+      screen.queryByText("Số tiền hoàn không được vượt quá giá trị đơn hàng."),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(/9\.007\.199\.254\.740\.993/)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Xác nhận giải quyết" }),
+    ).toBeEnabled();
   });
 });
 

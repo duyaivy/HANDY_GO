@@ -3,8 +3,8 @@ import { MapPin } from "lucide-react";
 
 import {
   DISPUTE_PAYMENT_LABELS,
-  formatCurrency,
   formatDisputeDateTime,
+  formatVndAmount,
   getDisputeCategoryLabel,
   getOrderStatusColor,
   getOrderStatusLabel,
@@ -29,7 +29,7 @@ export default function DisputeOverviewTab({
   const paymentState = detail?.paymentState;
   const previousStatus =
     detail?.disputePreviousStatus ?? dispute.disputePreviousStatus;
-  const agreedPrice = Number(detail?.agreedPrice ?? dispute.agreedPrice);
+  const agreedPrice = detail?.agreedPrice ?? dispute.agreedPrice;
 
   const field = (label: string, value: ReactNode, full = false) => (
     <div
@@ -83,7 +83,7 @@ export default function DisputeOverviewTab({
         <p className="text-[12px] text-slate-500">Giá trị đơn hàng</p>
 
         <p className="mt-1 break-words text-[clamp(1.5rem,6vw,1.875rem)] font-semibold leading-tight tracking-tight tabular-nums text-slate-900">
-          {formatCurrency(Number.isFinite(agreedPrice) ? agreedPrice : 0)}
+          {formatVndAmount(agreedPrice)}
         </p>
       </div>
 

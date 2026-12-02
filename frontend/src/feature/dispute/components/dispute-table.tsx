@@ -6,8 +6,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import {
   DISPUTE_RESOLUTION_STATE_COLORS,
   DISPUTE_RESOLUTION_STATE_LABELS,
-  formatCurrency,
   formatDisputeDateTime,
+  formatVndAmount,
   getDisputeCategoryColor,
   getDisputeCategoryLabel,
   getOrderStatusColor,
@@ -263,7 +263,7 @@ export default function DisputesTable({
 
                 <div className="mt-3 flex items-center justify-between gap-3">
                   <p className="text-[18px] font-semibold leading-none text-[#0F172A]">
-                    {formatCurrency(Number(dispute.agreedPrice))}
+                    {formatVndAmount(dispute.agreedPrice)}
                   </p>
 
                   {dispute.evidences.length > 0 && (
@@ -507,7 +507,7 @@ export default function DisputesTable({
 
                   <td className="whitespace-nowrap px-3 py-4 text-left xl:px-4">
                     <span className="text-[13px] font-medium tabular-nums text-[#0F172A] lg:text-[14px]">
-                      {formatCurrency(Number(dispute.agreedPrice))}
+                      {formatVndAmount(dispute.agreedPrice)}
                     </span>
                   </td>
 

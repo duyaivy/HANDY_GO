@@ -10,13 +10,14 @@ import {
   DISPUTE_ACTION_LABELS,
   DISPUTE_RESOLUTION_STATE_COLORS,
   DISPUTE_RESOLUTION_STATE_LABELS,
-  formatCurrency,
   formatDisputeDateTime,
+  formatVndAmount,
   getDisputeCategoryColor,
   getDisputeCategoryLabel,
   getOrderStatusColor,
   getOrderStatusLabel,
   isCompletedOrderDispute,
+  isPositiveDecimalAmount,
 } from "../dispute-utils";
 import type {
   DisputeAction,
@@ -80,7 +81,7 @@ interface Props {
   completedAt?: string | null;
   previousStatus?: OrderStatus | string | null;
   isWarrantyCycle?: boolean;
-  agreedPrice: number;
+  agreedPrice?: string | number;
   resolutionNote?: string | null;
   resolution?: DisputeResolutionSummary | null;
   isResolutionRefreshing?: boolean;
@@ -134,7 +135,8 @@ export default function DisputeActionTab({
       "bg-slate-100 text-slate-700")
     : "bg-slate-100 text-slate-700";
 
-  const parsedRefund = Number(refundAmountVnd.replace(/[^\d]/g, ""));
+  const cleanedRefund = refundAmountVnd.replace(/[^\d]/g, "");
+  const hasPositiveRefund = isPositiveDecimalAmount(cleanedRefund);
 
 
   return (
@@ -221,7 +223,7 @@ export default function DisputeActionTab({
                     Số tiền hoàn
                   </dt>
                   <dd className="font-semibold tabular-nums text-slate-900">
-                    {formatCurrency(Number(resolution.refundAmountVnd))}
+                    {formatVndAmount(resolution.refundAmountVnd)}
                   </dd>
                 </div>
               )}
@@ -417,17 +419,15 @@ export default function DisputeActionTab({
                           className="w-full min-w-0 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[14px] tabular-nums text-slate-900 placeholder:text-slate-400 outline-none focus:border-[#FF5E14] focus:ring-2 focus:ring-orange-100"
                         />
 
-                        {refundAmountVnd &&
-                          Number.isFinite(parsedRefund) &&
-                          parsedRefund > 0 && (
-                            <p className="text-[11.5px] text-slate-500">
-                              Số tiền dự kiến hoàn:{" "}
-                              <span className="font-semibold text-slate-900">
-                                {formatCurrency(parsedRefund)}
-                              </span>
+                        {hasPositiveRefund && (
+                          <p className="text-[11.5px] text-slate-500">
+                            Số tiền dự kiến hoàn:{" "}
+                            <span className="font-semibold text-slate-900">
+                              {formatVndAmount(cleanedRefund)}
+                            </span>
 
-                            </p>
-                          )}
+                          </p>
+                        )}
                         <p className="text-[11.5px] leading-5 text-slate-500">
                           Hệ thống sẽ kiểm tra số tiền còn đủ điều kiện hoàn
                           khi gửi quyết định.

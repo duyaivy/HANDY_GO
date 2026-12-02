@@ -1,4 +1,5 @@
 
+import { useEffect, useRef } from "react";
 import {
   keepPreviousData,
   useMutation,
@@ -85,8 +86,23 @@ export const useDisputeOrderDetailQuery = (orderId?: string) =>
     enabled: Boolean(orderId),
   });
 
-export const useDisputeResolutionQuery = (resolutionId?: string) =>
-  useQuery({
+export const DEFAULT_REFUND_PENDING_POLL_INTERVAL_MS = 5000;
+
+export interface UseDisputeResolutionQueryOptions {
+  pollWhilePending?: boolean;
+  pollIntervalMs?: number;
+}
+
+export const useDisputeResolutionQuery = (
+  resolutionId?: string,
+  options?: UseDisputeResolutionQueryOptions,
+) => {
+  const queryClient = useQueryClient();
+  const pollWhilePending = options?.pollWhilePending ?? false;
+  const pollIntervalMs =
+    options?.pollIntervalMs ?? DEFAULT_REFUND_PENDING_POLL_INTERVAL_MS;
+
+  const query = useQuery({
     queryKey: [...DISPUTE_QUERY_KEY, "resolution", resolutionId],
     queryFn: async () => {
       if (!resolutionId) throw new Error("Thiếu mã quyết định xử lý");
@@ -94,7 +110,44 @@ export const useDisputeResolutionQuery = (resolutionId?: string) =>
         .data;
     },
     enabled: Boolean(resolutionId),
+    refetchInterval: (currentQuery) => {
+      if (!pollWhilePending) return false;
+      const state = currentQuery.state.data?.state;
+      return !state || state === "refund_pending" ? pollIntervalMs : false;
+    },
+    refetchIntervalInBackground: false,
   });
+
+  const previousRef = useRef<{ resolutionId?: string; state?: string }>({});
+  const dataResolutionId = query.data?.resolutionId;
+  const dataState = query.data?.state;
+
+  // Khi refund_pending chuyển sang trạng thái kết thúc, đồng bộ lại dispute và đơn hàng.
+  useEffect(() => {
+    const previous = previousRef.current;
+    if (
+      resolutionId &&
+      dataResolutionId === resolutionId &&
+      previous.resolutionId === resolutionId &&
+      previous.state === "refund_pending" &&
+      dataState &&
+      dataState !== "refund_pending"
+    ) {
+      void queryClient.invalidateQueries({
+        queryKey: DISPUTE_QUERY_KEY,
+        predicate: (targetQuery) => targetQuery.queryKey[1] !== "resolution",
+      });
+      void queryClient.invalidateQueries({ queryKey: ["orders"] });
+    }
+
+    previousRef.current = {
+      resolutionId: dataResolutionId ?? resolutionId,
+      state: dataState,
+    };
+  }, [resolutionId, dataResolutionId, dataState, queryClient]);
+
+  return query;
+};
 
 export const useResolveDisputeMutation = () => {
   const queryClient = useQueryClient();

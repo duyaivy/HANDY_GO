@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  compareDecimalAmounts,
   createIdempotencyKey,
+  formatVndAmount,
   getDisputeCategoryLabel,
   getOrderStatusLabel,
   getVisiblePages,
   isCompletedOrderDispute,
+  isPositiveDecimalAmount,
   isReconciliationReplayable,
 } from "../dispute-utils";
 
@@ -74,5 +77,28 @@ describe("dispute-utils", () => {
     expect(first).toBeTruthy();
     expect(second).toBeTruthy();
     expect(first).not.toBe(second);
+  });
+
+  it("compares and formats 19-digit VND amounts without Number precision loss", () => {
+    // 2^53 = 9007199254740992; JS Number collapses 9007199254740992 and 9007199254740993.
+    expect(
+      compareDecimalAmounts("9007199254740993", "9007199254740992"),
+    ).toBe(1);
+    expect(
+      compareDecimalAmounts("9007199254740993", "9007199254740993.00"),
+    ).toBe(0);
+    expect(
+      compareDecimalAmounts("9007199254740993", "9007199254740994"),
+    ).toBe(-1);
+    expect(isPositiveDecimalAmount("9007199254740993")).toBe(true);
+    expect(isPositiveDecimalAmount("0.00")).toBe(false);
+
+    expect(formatVndAmount("9007199254740993")).toBe(
+      "9.007.199.254.740.993\u00a0₫",
+    );
+    expect(formatVndAmount("1234567890123456789")).toBe(
+      "1.234.567.890.123.456.789\u00a0₫",
+    );
+    expect(formatVndAmount("350000.00")).toBe("350.000\u00a0₫");
   });
 });

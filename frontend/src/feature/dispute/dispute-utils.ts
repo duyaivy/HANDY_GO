@@ -224,3 +224,91 @@ export function createIdempotencyKey(): string {
   }
   return `dispute-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
+
+interface ParsedDecimalAmount {
+  negative: boolean;
+  intPart: string;
+  fracPart: string;
+}
+
+function parseDecimalAmount(
+  value: string | number | null | undefined,
+): ParsedDecimalAmount | null {
+  if (value === null || value === undefined) return null;
+
+  const raw =
+    typeof value === "number"
+      ? Number.isFinite(value)
+        ? String(value)
+        : ""
+      : value;
+  const trimmed = raw.trim();
+  const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(trimmed);
+  if (!match) return null;
+
+  const negative = match[1] === "-";
+  const intPart = match[2].replace(/^0+(?=\d)/, "") || "0";
+  const fracPart = (match[3] ?? "").replace(/0+$/, "");
+
+  return {
+    negative: negative && (intPart !== "0" || fracPart !== ""),
+    intPart,
+    fracPart,
+  };
+}
+
+export function isPositiveDecimalAmount(
+  value: string | number | null | undefined,
+): boolean {
+  const parsed = parseDecimalAmount(value);
+  if (!parsed || parsed.negative) return false;
+  return parsed.intPart !== "0" || parsed.fracPart !== "";
+}
+
+export function compareDecimalAmounts(
+  left: string | number | null | undefined,
+  right: string | number | null | undefined,
+): -1 | 0 | 1 | null {
+  const parsedLeft = parseDecimalAmount(left);
+  const parsedRight = parseDecimalAmount(right);
+  if (!parsedLeft || !parsedRight) return null;
+
+  if (parsedLeft.negative !== parsedRight.negative) {
+    return parsedLeft.negative ? -1 : 1;
+  }
+
+  const sign = parsedLeft.negative ? -1 : 1;
+
+  if (parsedLeft.intPart.length !== parsedRight.intPart.length) {
+    return (
+      parsedLeft.intPart.length < parsedRight.intPart.length ? -1 : 1
+    ) * sign as -1 | 1;
+  }
+
+  if (parsedLeft.intPart !== parsedRight.intPart) {
+    return (parsedLeft.intPart < parsedRight.intPart ? -1 : 1) * sign as
+      | -1
+      | 1;
+  }
+
+  const maxFracLength = Math.max(
+    parsedLeft.fracPart.length,
+    parsedRight.fracPart.length,
+  );
+  const leftFrac = parsedLeft.fracPart.padEnd(maxFracLength, "0");
+  const rightFrac = parsedRight.fracPart.padEnd(maxFracLength, "0");
+
+  if (leftFrac === rightFrac) return 0;
+  return (leftFrac < rightFrac ? -1 : 1) * sign as -1 | 1;
+}
+
+export function formatVndAmount(
+  value: string | number | null | undefined,
+): string {
+  const parsed = parseDecimalAmount(value);
+  if (!parsed) return "0\u00a0₫";
+
+  const groupedInt = parsed.intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  const sign = parsed.negative ? "-" : "";
+  return `${sign}${groupedInt}\u00a0₫`;
+}
