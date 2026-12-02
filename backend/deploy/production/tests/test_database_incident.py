@@ -445,7 +445,9 @@ class OnboardingMigrationProofTests(unittest.TestCase):
                 "apps/order-service/prisma/migrations/20261122001000_add_order_dispute_category/migration.sql",
                 "apps/order-service/prisma/migrations/20261122002000_add_inbound_event_reconciliations/migration.sql",
                 "apps/order-service/prisma/migrations/20261129000000_add_service_request_minimum_bid_price/migration.sql",
+                "apps/order-service/prisma/migrations/20261129210000_hg99_order_extra_costs/migration.sql",
                 "apps/payment-service/prisma/migrations/20261121002000_dispute_refund_link/migration.sql",
+                "apps/payment-service/prisma/migrations/20261129100000_hg99_escrow_settlement_and_extra_charges/migration.sql",
                 "apps/user-trust-service/prisma/migrations/20261125000001_add_worker_order_contributions/migration.sql",
             }
             for source in PROD.parents[1].glob(
