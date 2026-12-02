@@ -132,7 +132,10 @@ cat /opt/handygo/host.json
 ```bash
 sudo install -d -m 700 /etc/wireguard
 sudo sh -c 'umask 077; wg genkey > /etc/wireguard/privatekey; wg pubkey < /etc/wireguard/privatekey > /etc/wireguard/publickey'
+```
+
 Lấy khóa công khai:
+
 ```bash
 sudo cat /etc/wireguard/publickey
 ```
@@ -256,19 +259,14 @@ wg show
 
 ## 7. Đăng ký thông tin xác thực CI/CD
 
-Trước khi bắt đầu triển khai, đăng ký các thông tin sau trong **GitHub Repository Secrets**:
-1. `VPS4_HOST`: `<VPS4_PUBLIC_IP>`
-2. `VPS4_SSH_KEY`: Khóa SSH riêng có khóa công khai tương ứng đã được đặt trong `/home/azureuser/.ssh/authorized_keys`.
-
-## 8. Đăng ký thông tin xác thực CI/CD
-
 Thêm vào GitHub Environment `production`:
+
 - `VPS4_HOST`: public IP VPS4.
 - `VPS4_SSH_KEY`: private key ứng với public key đã thêm vào `/home/azureuser/.ssh/authorized_keys`.
 
 Workflow hiện dùng `azureuser` cho các VPS. Kiểm tra các secret `VPS1_HOST`/`VPS1_SSH_KEY` đến `VPS3_HOST`/`VPS3_SSH_KEY` vẫn còn hợp lệ. Không tạo secret `DEPLOY_USER`; user được workflow đặt cố định là `azureuser`.
 
-## 9. Kiểm tra cuối trước deploy
+## 8. Kiểm tra cuối trước deploy
 
 Trên VPS4:
 ```bash
@@ -285,4 +283,4 @@ sudo ufw status verbose
 
 Trên mỗi VPS1–3, xác nhận `sudo wg show` có peer `10.77.0.4/32` và handshake mới. Thử ping VPS4 từ từng VPS. Cổng Message Service phải chỉ bind trên IP WireGuard `10.77.0.4`, không mở trực tiếp ra Internet.
 
-Máy chủ đã được chuẩn bị và sẵn sàng cho quy trình deploy production hiện hành.
+Sau khi các kiểm tra thành công, tiếp tục theo [runbook triển khai backend](../../backend/deploy/production/README.md).

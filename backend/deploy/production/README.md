@@ -178,13 +178,13 @@ Provider firewall: các host chỉ mở SSH từ nguồn quản trị/CI tin c�
   - Các container trên cùng VPS1 giao tiếp nội bộ qua Docker bridge network bằng Docker DNS, không cần đi qua interface WireGuard của host.
 Các port ứng dụng còn lại trên VPS2/3/4 cũng chỉ bind WireGuard IP. Kiểm tra IPv6 và Docker forwarding/DOCKER-USER; **không chỉ dựa vào UFW** để chặn Docker published ports. GitHub-hosted runner có IP thay đổi; ưu tiên egress cố định/bastion. Nếu mở SSH rộng thì bắt buộc key-only và theo dõi brute force.
 
-Không chạy PostgreSQL, Redis hoặc RabbitMQ container trên các VPS. Cloud dùng TLS, IP allowlist cả ba VPS, credentials tối thiểu, backup/PITR và quota phù hợp. Database adapter hiện chưa có biến cấu hình pool max riêng; không tự thêm `DB_POOL_SIZE` rồi coi như đã có tác dụng.
+Không chạy PostgreSQL, Redis hoặc RabbitMQ container trên các VPS. Cloud dùng TLS, IP allowlist cả bốn VPS, credentials tối thiểu, backup/PITR và quota phù hợp. Dùng `DB_POOL_MAX` hoặc `DB_POOL_MAX_<SERVICE>` để giới hạn pool của mỗi process.
 
 ## 6. Một ENV chung và GitHub secret
 
 Copy `env/production.env.example` ra vị trí an toàn ngoài Git. Điền đầy đủ giá trị thật, rồi lưu nguyên nội dung vào secret GitHub `BACKEND_PRODUCTION_ENV` ở bước 9.
 
-Template production giữ bố cục như `backend/.env.example`: **PHẦN 1** là cấu hình dùng chung (system, proxy, database, RabbitMQ, Redis, SMTP, JWT và Cloudinary); **PHẦN 2** chia đủ 11 service theo thứ tự cổng 3000–3010, ghi rõ VPS. URL upstream nằm trong mục API Gateway; URL database Auth/User Trust và OTP nằm tại mục service tương ứng. Mỗi service có đủ PORT_* và RABBITMQ_QUEUE_* để đối chiếu với ENV hiện có; Catalog có thêm DATABASE_URL_CATALOG. Notification có DATABASE_URL_NOTIFICATION tùy chọn; khi trống sẽ dùng DATABASE_URL với schema=notification_service. Migration Notification chạy trên VPS1 trước khi service khởi động. Các service health-only có sẵn mục để bổ sung ENV sau này. Biến dùng chung chỉ khai báo một lần.
+Template production liệt kê cấu hình dùng chung, URL upstream, database của từng service và giới hạn kết nối PostgreSQL. Mỗi biến dùng chung chỉ khai báo một lần.
 
 Các biến được liệt kê đầy đủ không đồng nghĩa source đã sử dụng tất cả:
 
@@ -192,10 +192,10 @@ Các biến được liệt kê đầy đủ không đồng nghĩa source đã s
 | --- | --- |
 | PORT_* | Thông tin tham chiếu; cổng thực tế là PORT do Compose đặt. Đổi cổng cần cập nhật Compose, services.json và upstream URL. |
 | RABBITMQ_QUEUE_* | Thông tin tham chiếu; queue hiện được truyền trong code, source chưa đọc các biến này. Muốn cấu hình queue qua ENV cần bổ sung code đọc biến. |
-| DATABASE_URL_CATALOG | Tùy chọn; runtime và SQL probe ưu tiên DATABASE_URL_CATALOG, fallback DATABASE_URL. Migration ưu tiên DIRECT_URL_CATALOG rồi DATABASE_URL_CATALOG rồi DATABASE_URL. |
-| DATABASE_URL_AUTH / DATABASE_URL_USER_TRUST | Tùy chọn cho runtime/probe; fallback DATABASE_URL. Migration ưu tiên DIRECT_URL_AUTH / DIRECT_URL_USER_TRUST, fallback runtime URL tương ứng. |
+| `DATABASE_URL_<SERVICE>` | Bắt buộc cho cả 11 service sở hữu database, gồm Notification và Message. Dùng role runtime riêng với quyền tối thiểu và schema của service. |
+| `DIRECT_URL_<SERVICE>` và `DB_DDL_VERIFIED_<SERVICE>` | Khi chạy migration, dùng role DDL riêng trên cùng database và đặt `DB_DDL_VERIFIED_<SERVICE>=true` sau khi xác minh. |
 
-DATABASE_URL_AUTH, DATABASE_URL_USER_TRUST và DATABASE_URL_CATALOG có thể bỏ qua hoặc để rỗng trong bản production. DATABASE_URL chung vẫn bắt buộc và phải dùng URL database thật; các biến optional khác cũng được bỏ qua, để rỗng hoặc chỉ whitespace; biến bắt buộc vẫn phải có giá trị hợp lệ. Xem [chính sách ENV](OPTIONAL-ENVIRONMENT.md). Khi dùng chung, DATABASE_URL nên không có tham số schema để Auth và User Trust tự chọn schema mặc định auth_service và user_trust_service.
+Xóa `DATABASE_URL` và `DIRECT_URL` toàn cục khỏi secret dùng cho release mới. Các bản rollback dùng nguyên snapshot ENV, Compose và image digest đã lưu. ENV refresh chỉ dùng được sau khi deploy thành công một release có Compose tách ENV theo service.
 
 Khi thêm ENV cho service, thêm vào đúng mục ở cả hai template, triển khai code đọc/validate biến đó, rồi cập nhật secret BACKEND_PRODUCTION_ENV trước khi deploy. Nếu thêm service hoặc đổi vị trí/cổng, cập nhật thêm services.json, Compose và URL upstream trong mục Gateway cho đồng bộ. Sửa file example không tự thay đổi cấu hình đang chạy trên VPS.
 
@@ -213,9 +213,11 @@ Khi thêm ENV cho service, thêm vào đúng mục ở cả hai template, triể
 
 Cập nhật **NOTIFICATION_SERVICE_URL=http://10.77.0.1:3008** trong GitHub Environment secret `BACKEND_PRODUCTION_ENV` trước lần deploy tiếp theo. Coordinator sẽ dùng ENV mới đồng nhất trên cả 4 host và container API Gateway sẽ tự động ghi đè bằng `http://notification-service:3008` thông qua Compose.
 
-Ba bản sao ENV dùng cùng SHA-256 trong manifest. Mỗi release giữ một **snapshot của cùng ENV chung**, `releases/<id>/shared.env`, mode 600; không có auth.env/order.env/migration.env. Snapshot cũ là cần thiết để rollback đúng cấu hình. Đây là versioning của một cấu hình ứng dụng, không phải tách ENV theo service.
+Bốn bản sao `releases/<id>/shared.env` dùng cùng SHA-256 trong manifest và mode 600. Host executor tạo các file ENV mode 600 cho container runtime và migration từ snapshot. Mỗi runtime chỉ nhận URL database của chính nó. Migration chỉ nhận URL của role DDL được chọn.
 
-Runtime mỗi dịch vụ ưu tiên `DATABASE_URL_<SERVICE>` rồi `DATABASE_URL`; schema riêng không đồng nghĩa pool riêng. Prisma v7 dùng `pg` nên phải đặt `DB_POOL_MAX` hoặc override theo service, không dùng URL `connection_limit`. Bundle production kiểm tra tổng budget theo endpoint/group và replica cao điểm. Migration ưu tiên `DIRECT_URL_<SERVICE>` → `DATABASE_URL_<SERVICE>` → `DATABASE_URL`, dùng schema canonical và vẫn yêu cầu `DB_DDL_VERIFIED_<SERVICE>=true` khi thực sự chạy migration. Endpoint được chọn phải hỗ trợ session/DDL; Supabase Session Pooler được chấp nhận, Transaction Pooler không dùng cho Prisma Migrate. Xem [báo cáo và cấu hình incident](DATABASE-INCIDENT-20261104.md).
+Trước lần deploy đầu tiên với cấu hình mới, ánh xạ từng service tới database mà release stable đang dùng. Dùng `DATABASE_URL_<SERVICE>` cũ nếu có, nếu không lấy database từ `DATABASE_URL` cũ. Message luôn dùng `DATABASE_URL_MESSAGE`. Tạo role và cấp quyền trên schema, bảng và sequence đang có. Giữ credentials của các release cũ trong rollback window. Việc chuyển dữ liệu sang database khác cần kế hoạch cutover và đối soát dữ liệu riêng.
+
+URL runtime và migration có thể dùng hostname, port hoặc tên database trong URL khác nhau. Trước khi chạy migration hoặc chuyển sang URL runtime đã thay đổi, executor dùng hai kết nối và advisory lock trong transaction chỉ đọc để xác minh chúng trỏ tới cùng database PostgreSQL. Migration Supabase dùng direct endpoint hoặc Session Pooler. Cấu hình `DB_POOL_*` và xác minh pool group, quota, replica cao điểm và reserve trước khi deploy.
 
 JWT dùng cặp RSA production thật. Trên máy quản trị an toàn:
 
@@ -405,7 +407,7 @@ Trước khi bấm Run workflow, hoàn tất checklist:
 4. Thêm secrets/variable ở mục 9; xác minh database migrations là expand/contract và backup/PITR có thể phục hồi.
 5. Actions → Backend production → Run workflow → branch release → **run_migrations=true**; rollback_release để trống.
 6. Workflow build/push; tạo `prod-YYYYMMDD-<run_id>-a<attempt>`; stage cùng bundle/ENV trên ba host; snapshot stable trước khi đổi ứng dụng; pull trước rollout.
-7. Khi migration chạy, nhóm container trên host sở hữu DB được dừng để CLI có RAM. VPS3 migrate Catalog rồi Wallet; VPS2 migrate Order, Bidding, Matching, Tracking; VPS1 migrate User Trust, Auth, Notification. Có maintenance window. Không tự rollback database.
+7. Khi migration chạy, nhóm container trên host sở hữu DB được dừng để CLI có RAM. Thứ tự rollout là VPS4 (Message), VPS3 (Catalog, Wallet, Payment), VPS2 (Order, Bidding, Matching, Tracking), VPS1 (User Trust, Auth, Notification). Xác minh backup/PITR và tính tương thích trước khi mở maintenance window. Rollback ứng dụng dùng schema đang có sau migration.
 8. Workflow kiểm tra status/digest/health, SQL, User Trust consumer, Auth→User Trust RPC, Gateway→các host, public HTTPS và Catalog DB API; lặp lại sau 20 giây trước commit stable.
 9. Xem job Summary và download artifact backend-release-<run>-<attempt>: manifest.json, execution.json, summary.md, deploy.log; không chứa file ENV.
 10. Tự kiểm thử business acceptance register/OTP/login/profile/refresh/logout và Catalog CRUD bằng tài khoản chuyên dụng trước khi đưa người dùng thật vào. Script không giả lập các nghiệp vụ chưa có.
@@ -450,7 +452,7 @@ Lỗi apply/verify/smoke/commit: coordinator ngừng rollout, yêu cầu tất c
 
 Rollback không phải transaction atomic; có thời gian mixed versions và downtime. Chỉ cho phép migrations tương thích ngược. Auto rollback không undo schema/data; message từ version mới vẫn có thể nằm trong broker. Manual rollback chặn khi migration hashes khác nhau; cần review và runbook riêng thay vì tự đoán tương thích.
 
-Manual: Actions → Backend production → branch release → rollback_release=<ID stable cũ>; run_migrations=false. Không build lại image, không chạy lại migration, không dùng ENV secret mới để ghi đè ENV cũ. Bundle cũ phải còn trên cả ba host, digests phải còn local/GHCR. Khi rollback manual thất bại, coordinator cố quay lại trạng thái trước thao tác rollback.
+Manual: Actions → Backend production → branch release → `rollback_release=<ID stable cũ>`, `run_migrations=false`. Bundle cũ phải còn trên cả bốn host, image digest phải còn local/GHCR và credentials cũ phải còn hiệu lực. Khi rollback manual thất bại, coordinator cố quay lại trạng thái trước thao tác rollback.
 
 ## 14. Reconcile khi runner/VPS mất kết nối
 

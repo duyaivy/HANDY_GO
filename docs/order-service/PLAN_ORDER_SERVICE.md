@@ -3,9 +3,9 @@
 > **Dự án:** HANDY GO (PBL6) — Sprint 4  
 > **Jira Ticket:** `[HG-32] Order SERVICE` (Epic: `Order`)  
 > **Người thực hiện:** Huỳnh Đức Thịnh | **Người báo cáo:** Quốc Duy  
-> **Tài liệu nguồn:** [`HG-32-Order_Service.pdf`](file:///d:/SCHOOL/PBL6/docs/order-service/HG-32-Order_Service.pdf)  
-> **Database Schema:** PostgreSQL Schema `order_service` (DBML: [`order-service-v2.dbml`](file:///d:/SCHOOL/PBL6/docs/dbml/order-service-v2.dbml))  
-> **Kiến trúc:** Feature-Based Vertical Slice Architecture theo chuẩn [`backend/AGENTS.md`](file:///d:/SCHOOL/PBL6/backend/AGENTS.md)  
+> **Tài liệu nguồn:** [`HG-32-Order_Service.pdf`](HG-32-Order_Service.pdf)<br>
+> **Database Schema:** PostgreSQL Schema `order_service` (DBML: [`order-service-v2.dbml`](../dbml/order-service-v2.dbml))<br>
+> **Kiến trúc:** Feature-Based Vertical Slice Architecture theo chuẩn [`backend/AGENTS.md`](../../backend/AGENTS.md)<br>
 > **Tình trạng:** **FILE DUY NHẤT HỢP NHẤT TOÀN BỘ ĐẶC TẢ KỸ THUẬT & CHECKLIST THỰC THI 7 BƯỚC**
 
 ---
@@ -43,7 +43,7 @@
 - Việc đảm bảo tiền/point đã được giữ thuộc trách nhiệm của luồng Checkout/Payment bên ngoài Order Service.
 
 ### 1.3. Chuẩn Hóa Event Contract
-- Sự kiện thanh toán thành công chuẩn của hệ thống là `payment.succeeded` (thay vì `payment.completed`), được khai báo trong [`@libs/common/src/events/event-patterns.ts`](file:///d:/SCHOOL/PBL6/backend/libs/common/src/events/event-patterns.ts) (đồng thời giữ alias `PAYMENT_COMPLETED` để đảm bảo tương thích ngược).
+- Sự kiện thanh toán thành công chuẩn của hệ thống là `payment.succeeded` (thay vì `payment.completed`), được khai báo trong [`@libs/common/src/events/event-patterns.ts`](../../backend/libs/common/src/events/event-patterns.ts) (đồng thời giữ alias `PAYMENT_COMPLETED` để đảm bảo tương thích ngược).
 - Order Service tiêu thụ idempotent qua bảng `consumed_events` và chỉ cập nhật projection `payment_state` (`paid` / `failed`). Order Service **tuyệt đối không gọi Wallet Service** và **không tính toán `platform_fee`**.
 
 ### 1.4. Quản Lý Thời Hạn (Deadlines) & Background Scheduler
@@ -510,7 +510,7 @@ model ConsumedEvent {
 - [x] **1.1. Cấu hình Prisma & Scripts:**
   - Tạo file `apps/order-service/prisma/schema.prisma` với 8 models: `service_requests`, `request_media`, `booking_proposals`, `orders`, `order_evidences`, `order_status_history`, `outbox_events`, `consumed_events`.
   - Tạo file `apps/order-service/prisma.config.ts`.
-  - Cập nhật [`backend/package.json`](file:///d:/SCHOOL/PBL6/backend/package.json) bổ sung scripts:
+  - Cập nhật [`backend/package.json`](../../backend/package.json) bổ sung scripts:
     - `"prisma:generate:order": "prisma generate --schema=apps/order-service/prisma/schema.prisma"`
     - `"prisma:migrate:order": "prisma migrate deploy --schema=apps/order-service/prisma/schema.prisma"`
     - Gộp vào scripts tổng `"prisma:generate"` và `"prisma:migrate"`.
@@ -694,7 +694,7 @@ pnpm test apps/order-service/src/orders
   - Sử dụng bảng `consumed_events` chống trùng lặp.
   - Cập nhật projection `orders.payment_state` (`paid` / `failed`).
 - [x] **6.4. Cấu Hình Proxy Tại API Gateway:**
-  - Cập nhật [`apps/api-gateway/src/proxy/proxy.constants.ts`](file:///d:/SCHOOL/PBL6/backend/apps/api-gateway/src/proxy/proxy.constants.ts):
+  - Cập nhật [`apps/api-gateway/src/proxy/proxy.constants.ts`](../../backend/apps/api-gateway/src/proxy/proxy.constants.ts):
     ```typescript
     {
       upstreamName: 'order-service',
@@ -732,7 +732,7 @@ pnpm test apps/order-service/src/internal
     ```bash
     pnpm run lint
     ```
-- [x] **7.2. Cập Nhật Tài Liệu Dùng Chung [`backend/AGENTS.md`](file:///d:/SCHOOL/PBL6/backend/AGENTS.md):**
+- [x] **7.2. Cập Nhật Tài Liệu Dùng Chung [`backend/AGENTS.md`](../../backend/AGENTS.md):**
   - Đăng ký `OrderPrismaService`, `OrderOutboxRepository` và các DTO dùng chung.
 
 ---

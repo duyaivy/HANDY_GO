@@ -5,6 +5,8 @@ import re
 import shlex
 from urllib.parse import urlsplit, parse_qs, unquote
 
+from host import database_destination
+
 # Compatibility export for existing callers/tests, derived from the authoritative registry.
 # Runtime budget checks use the supplied (possibly historical) registry instead.
 SERVICES = tuple(entry['migration'] for entry in json.loads(
@@ -54,6 +56,13 @@ def migration_schema(service):
     return 'message' if service == 'message' else service.replace('-', '_') + '_service'
 
 
+def database_role(url):
+    username = unquote(url.username)
+    if url.hostname.rstrip('.').endswith('.pooler.supabase.com'):
+        return username.rsplit('.', 1)[0]
+    return username
+
+
 def migration_endpoint(values, service, migrating=False):
     suffix = service.upper().replace('-', '_')
     override = values.get('DATABASE_URL_' + suffix, '').strip()
@@ -67,7 +76,8 @@ def migration_endpoint(values, service, migrating=False):
     if migrating:
         # Supavisor transaction mode cannot preserve Prisma Migrate advisory locks.
         # Do not guess pool modes for other providers or rewrite credentials/ports.
-        if url.hostname.lower().endswith('.pooler.supabase.com') and (url.port if url.port is not None else 5432) == 6543:
+        hostname = url.hostname.rstrip('.')
+        if url.port == 6543 and hostname.endswith(('.pooler.supabase.com', '.supabase.co')):
             raise ValueError(f'{service}: migrations require a direct or session endpoint; transaction pooler unsupported')
         if values.get('DB_DDL_VERIFIED_' + suffix) != 'true':
             raise ValueError(f'DB_DDL_VERIFIED_{suffix}: confirm effective endpoint targets same database and permits DDL')
@@ -83,7 +93,7 @@ def database_targets(values, registry):
             continue
         key = 'DATABASE_URL_' + service.upper().replace('-', '_')
         url = endpoint(values.get(key, ''), key)
-        identity = (url.hostname.rstrip('.'), url.port or 5432, unquote(url.path))
+        identity = database_destination(url)
         targets[service] = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
     return targets
 
@@ -113,10 +123,8 @@ def validate_database_plan(values, registry, run_migrations=False, migration_sco
         migrating = run_migrations and (scope is None or service in scope)
         ddl = migration_endpoint(values, service, migrating=migrating)
         if migrating and (not values.get('DIRECT_URL_' + suffix, '').strip()
-                          or unquote(url.username) == unquote(ddl.username)):
+                          or database_role(url) == database_role(ddl)):
             raise ValueError(f'DIRECT_URL_{suffix}: a dedicated migration role is required')
-        if unquote(url.path) != unquote(ddl.path):
-            raise ValueError(f'{service}: migration and runtime must target the same database name')
     integer(values, 'DB_POOL_TIMEOUT_MS', '5000', maximum=60000)
     integer(values, 'DB_POOL_IDLE_MS', '10000', maximum=300000)
     result = {}
