@@ -30,8 +30,8 @@ Complete these manual verifications before launching the rollout:
   - `VPS4_HOST` = `<VPS4_PUBLIC_IP>`
   - `VPS4_SSH_KEY` = Private SSH key for user `deploy` on VPS4.
 - [ ] **Database Credentials Available**:
-  - `DATABASE_URL_MESSAGE` (Direct or transactional pooler with search_path=message).
-  - `DIRECT_URL_MESSAGE` (Direct session port 5432 for DDL Prisma migrations).
+  - `DATABASE_URL_MESSAGE` (restricted runtime role with `USAGE` on `message` and the required data access on existing and newly migrated tables).
+  - `DIRECT_URL_MESSAGE` (separate DDL role on a direct or session endpoint for Prisma migrations).
   - `DB_DDL_VERIFIED_MESSAGE=true`.
   - `DB_POOL_LIMIT_PRIMARY=16`.
 
@@ -59,8 +59,8 @@ MESSAGE_JWT_ISSUER=handygo-auth
 MESSAGE_JWT_AUDIENCE=handygo-apps
 
 # --- Message Service Database & DDL ---
-DATABASE_URL_MESSAGE=postgresql://postgres.tenant:password@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres?schema=message
-DIRECT_URL_MESSAGE=postgresql://postgres.tenant:password@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres?schema=message
+DATABASE_URL_MESSAGE=postgresql://message_app.tenant:runtime-password@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres?schema=message
+DIRECT_URL_MESSAGE=postgresql://message_ddl.tenant:migration-password@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres?schema=message
 DB_DDL_VERIFIED_MESSAGE=true
 
 # --- RabbitMQ Settings ---

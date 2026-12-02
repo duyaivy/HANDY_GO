@@ -1,6 +1,17 @@
 // Runs in the deployed runtime image with candidate ENV, before any live restart.
-// Only authentication/connectivity checks: no email, application writes or queue changes.
+// Read-only dependency and role checks: no email, application writes or queue changes.
 import { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
+
+export async function hasRestrictedDatabaseRole(client, schema) {
+  const { rows } = await client.query(
+    `SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls
+                 OR has_database_privilege(current_user, current_database(), 'CREATE')
+                 OR COALESCE(has_schema_privilege(current_user, to_regnamespace($1)::oid, 'CREATE'), false)) AS restricted
+       FROM pg_catalog.pg_roles WHERE rolname = current_user`,
+    [schema],
+  );
+  return rows[0]?.restricted === true;
+}
 
 export async function checkEnv(
   role,
@@ -101,7 +112,7 @@ export async function checkEnv(
     if (!hostServices) throw new Error('Unknown host role');
     probe = 'database configuration';
     const { default: pg } = await load('pg');
-    const databaseUrls = [];
+    const databaseUrls = new Map();
     for (const [name, expectedSchema] of hostServices) {
       const envKey = `DATABASE_URL_${name}`;
       const raw = env[envKey]?.trim();
@@ -118,9 +129,10 @@ export async function checkEnv(
       if (configuredSchema && configuredSchema !== expectedSchema) {
         throw new Error(`Invalid schema for ${envKey}`);
       }
-      databaseUrls.push(raw);
+      if (!databaseUrls.has(raw)) databaseUrls.set(raw, []);
+      databaseUrls.get(raw).push([name, expectedSchema]);
     }
-    for (const connectionString of new Set(databaseUrls)) {
+    for (const [connectionString, services] of databaseUrls) {
       probe = 'PostgreSQL authentication';
       const client = new pg.Client({
         connectionString,
@@ -131,6 +143,13 @@ export async function checkEnv(
       try {
         await client.connect();
         await client.query('SELECT 1');
+        for (const [name, schema] of services) {
+          probe = `PostgreSQL runtime role check (DATABASE_URL_${name})`;
+          if (!await hasRestrictedDatabaseRole(client, schema)) {
+            probe = `DATABASE_URL_${name} requires a restricted runtime role; use DIRECT_URL_${name} for migration privileges`;
+            throw new Error('Runtime database role is overprivileged');
+          }
+        }
       } finally {
         await client.end();
       }

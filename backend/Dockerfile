@@ -84,6 +84,6 @@ COPY --from=production-dependencies --chown=node:node /app/node_modules ./node_m
 COPY --from=build --chown=node:node /artifacts ./dist
 COPY --chown=node:node package.json ./
 COPY --chown=node:node libs/common/src/templates/template.html ./libs/common/src/templates/template.html
-COPY --chown=node:node deploy/production/verify.mjs ./ops/verify.mjs
+COPY --chown=node:node deploy/production/verify.mjs deploy/production/env-preflight.mjs ./ops/
 USER node
 CMD ["node", "dist/apps/api-gateway/main.js"]

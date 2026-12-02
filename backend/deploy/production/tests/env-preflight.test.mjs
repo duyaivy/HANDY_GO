@@ -22,8 +22,18 @@ const env = {
   NODE_ENV: 'production', USER_TRUST_SERVICE_URL: 'http://10.77.0.1:3002',
   SMTP_USER: 'fixture@example.com', SMTP_PASS: 'private-value',
 };
+const messageEnv = {
+  ...env,
+  DATABASE_URL_MESSAGE: 'postgresql://message:private-value@message-db/message',
+  MESSAGE_CURSOR_SECRET: 'c'.repeat(48),
+  INTERNAL_SERVICE_SECRET: 'i'.repeat(48),
+  BIDDING_SERVICE_URL: 'http://10.77.0.2:3005',
+  ORDER_SERVICE_URL: 'http://10.77.0.2:3004',
+  AUTH_SERVICE_URL: 'http://10.77.0.1:3001',
+  MEDIA_SERVICE_URL: 'http://10.77.0.1:3000',
+};
 
-function fixture(failing) {
+function fixture(failing, overprivilegedSchema) {
   const calls = [];
   const check = name => {
     calls.push(name);
@@ -34,7 +44,12 @@ function fixture(failing) {
       constructor(options) { calls.push(['database', options.connectionString]); }
       on() {}
       async connect() { check('postgres-connect'); }
-      async query(sql) { assert.equal(sql, 'SELECT 1'); check('postgres-query'); }
+      async query(sql, [schema] = []) {
+        if (sql === 'SELECT 1') return check('postgres-query');
+        assert.match(sql, /COALESCE\(has_schema_privilege\(current_user, to_regnamespace\(\$1\)::oid, 'CREATE'\), false\)/);
+        calls.push(['postgres-role-check', schema]);
+        return { rows: [{ restricted: schema !== overprivilegedSchema }] };
+      }
       async end() { calls.push('postgres-close'); }
     } },
     ioredis: class {
@@ -69,16 +84,6 @@ test('valid candidate authenticates dependencies without business writes or emai
 
 test('VPS4 validates its explicit Message database and shared dependencies', async () => {
   const { calls, load } = fixture();
-  const messageEnv = {
-    ...env,
-    DATABASE_URL_MESSAGE: 'postgresql://message:private-value@message-db/message',
-    MESSAGE_CURSOR_SECRET: 'c'.repeat(48),
-    INTERNAL_SERVICE_SECRET: 'i'.repeat(48),
-    BIDDING_SERVICE_URL: 'http://10.77.0.2:3005',
-    ORDER_SERVICE_URL: 'http://10.77.0.2:3004',
-    AUTH_SERVICE_URL: 'http://10.77.0.1:3001',
-    MEDIA_SERVICE_URL: 'http://10.77.0.1:3002',
-  };
   await checkEnv('vps4', messageEnv, load, () => {});
   assert.deepEqual(calls.filter(call => Array.isArray(call) && call[0] === 'database'), [
     ['database', messageEnv.DATABASE_URL_MESSAGE],
@@ -88,33 +93,24 @@ test('VPS4 validates its explicit Message database and shared dependencies', asy
   assert.ok(!calls.includes('smtp-verify'));
 });
 
+test('VPS4 rejects a DDL-capable Message runtime role during preflight', async () => {
+  const { calls, load } = fixture(undefined, 'message');
+  await assert.rejects(checkEnv('vps4', messageEnv, load, () => {}), {
+    message: 'Candidate ENV rejected: DATABASE_URL_MESSAGE requires a restricted runtime role; use DIRECT_URL_MESSAGE for migration privileges',
+  });
+  assert.ok(calls.includes('postgres-close'));
+  assert.ok(!calls.includes('redis-connect'));
+});
+
 test('VPS4 does not fall back to the shared database URL', async () => {
   const { calls, load } = fixture();
-  const { DATABASE_URL_MESSAGE, ...withoutMessageDatabase } = {
-    ...env,
-    MESSAGE_CURSOR_SECRET: 'c'.repeat(48),
-    INTERNAL_SERVICE_SECRET: 'i'.repeat(48),
-    BIDDING_SERVICE_URL: 'http://10.77.0.2:3005',
-    ORDER_SERVICE_URL: 'http://10.77.0.2:3004',
-    AUTH_SERVICE_URL: 'http://10.77.0.1:3001',
-    MEDIA_SERVICE_URL: 'http://10.77.0.1:3002',
-  };
+  const { DATABASE_URL_MESSAGE, ...withoutMessageDatabase } = messageEnv;
   await assert.rejects(checkEnv('vps4', withoutMessageDatabase, load, () => {}), /Message Service configuration/);
   assert.equal(calls.length, 0);
 });
 
 test('VPS4 rejects missing Message Service configuration without revealing values', async () => {
   const { load } = fixture();
-  const messageEnv = {
-    ...env,
-    DATABASE_URL_MESSAGE: 'postgresql://message:private-value@message-db/message',
-    MESSAGE_CURSOR_SECRET: 'c'.repeat(48),
-    INTERNAL_SERVICE_SECRET: 'i'.repeat(48),
-    BIDDING_SERVICE_URL: 'http://10.77.0.2:3005',
-    ORDER_SERVICE_URL: 'http://10.77.0.2:3004',
-    AUTH_SERVICE_URL: 'http://10.77.0.1:3001',
-    MEDIA_SERVICE_URL: 'http://10.77.0.1:3002',
-  };
   for (const key of ['MESSAGE_CURSOR_SECRET', 'INTERNAL_SERVICE_SECRET', 'JWT_PUBLIC_KEY',
     'RABBITMQ_URL', 'BIDDING_SERVICE_URL', 'ORDER_SERVICE_URL', 'AUTH_SERVICE_URL', 'MEDIA_SERVICE_URL']) {
     const invalid = { ...messageEnv };
@@ -135,16 +131,6 @@ for (const [failure, expected] of [
 ]) {
   test(`VPS4 ${failure} failure rejects before release with sanitized diagnostics`, async () => {
     const { calls, load } = fixture(failure);
-    const messageEnv = {
-      ...env,
-      DATABASE_URL_MESSAGE: 'postgresql://message:private-value@message-db/message',
-      MESSAGE_CURSOR_SECRET: 'c'.repeat(48),
-      INTERNAL_SERVICE_SECRET: 'i'.repeat(48),
-      BIDDING_SERVICE_URL: 'http://10.77.0.2:3005',
-      ORDER_SERVICE_URL: 'http://10.77.0.2:3004',
-      AUTH_SERVICE_URL: 'http://10.77.0.1:3001',
-      MEDIA_SERVICE_URL: 'http://10.77.0.1:3000',
-    };
     await assert.rejects(checkEnv('vps4', messageEnv, load, () => {}), error => {
       assert.match(error.message, new RegExp(expected));
       assert.ok(!error.message.includes('private-value'));
@@ -211,6 +197,12 @@ test('host database overrides are checked once and SMTP runs only on VPS1', asyn
     ['database', 'postgresql://order:private-value@order-db/app'],
     ['database', 'postgresql://matching:private-value@matching-db/app'],
     ['database', 'postgresql://tracking:private-value@tracking-db/app'],
+  ]);
+  assert.deepEqual(calls2.calls.filter(call => Array.isArray(call) && call[0] === 'postgres-role-check'), [
+    ['postgres-role-check', 'order_service'],
+    ['postgres-role-check', 'bidding_service'],
+    ['postgres-role-check', 'matching_service'],
+    ['postgres-role-check', 'tracking_service'],
   ]);
   assert.ok(!calls2.calls.includes('smtp-verify'));
 });

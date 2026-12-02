@@ -1,5 +1,6 @@
 // Deployment probes; never print connection strings, tokens, or dependency errors.
 import { randomUUID } from 'node:crypto';
+import { hasRestrictedDatabaseRole } from './env-preflight.mjs';
 
 const service = process.argv[2];
 let probe = 'local health';
@@ -28,21 +29,21 @@ try {
     'message-service': [process.env.DATABASE_URL_MESSAGE?.trim(), 'SELECT 1 FROM message.conversations LIMIT 1'],
   }[service];
   if (database) {
+    probe = 'database configuration';
     if (!database[0]) throw new Error(`Missing dedicated database URL for ${service}`);
-    probe = 'database SQL';
+    probe = 'PostgreSQL connection';
     const { default: pg } = await import('pg');
     const client = new pg.Client({ connectionString: database[0], connectionTimeoutMillis: 5000, query_timeout: 5000 });
-    await client.connect();
+    client.on('error', () => {});
     try {
+      await client.connect();
+      probe = 'PostgreSQL runtime role check';
       const schema = service === 'message-service' ? 'message' : service.replaceAll('-', '_');
-      const { rows } = await client.query(
-        `SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls
-                     OR has_database_privilege(current_user, current_database(), 'CREATE')
-                     OR has_schema_privilege(current_user, $1, 'CREATE')) AS restricted
-           FROM pg_catalog.pg_roles WHERE rolname = current_user`,
-        [schema],
-      );
-      if (rows[0]?.restricted !== true) throw new Error('Runtime database role is overprivileged');
+      if (!await hasRestrictedDatabaseRole(client, schema)) {
+        probe = 'PostgreSQL runtime role has DDL or elevated privileges';
+        throw new Error('Runtime database role is overprivileged');
+      }
+      probe = 'PostgreSQL application table read';
       await client.query(database[1]);
     } finally { await client.end(); }
   }
