@@ -112,15 +112,21 @@ describe("Order dispute integration", () => {
         detail={{
           id: order.id,
           orderCode: order.orderCode,
+          serviceRequestId: "55555555-5555-4555-8555-555555555555",
+          bookingProposalId: "66666666-6666-4666-8666-666666666666",
           customerUserId: order.customer,
           workerUserId: order.worker,
           serviceId: "44444444-4444-4444-8444-444444444444",
+          selectionSource: "bid",
           agreedPrice: "300000",
           agreedScope: order.service,
           addressText: order.address,
+          latitude: 16.0544,
+          longitude: 108.2022,
           status: "disputed",
           paymentState: "paid",
           createdAt: order.createdAt,
+          updatedAt: order.createdAt,
         }}
         history={[]}
         evidences={[]}
