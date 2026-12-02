@@ -130,16 +130,12 @@ class EnvRefreshTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "database-per-service Compose release"):
             self.coordinator().bundle()
 
-    def test_refresh_keeps_database_destinations_but_allows_role_rotation(self):
-        from database_plan import database_targets
-        registry = json.loads(self.files["services.json"])["services"]
-        self.old["database_targets"] = database_targets(host.validate_env(self.env), registry)
+    def test_refresh_recomputes_database_metadata_when_rotating_a_role(self):
+        original, _ = self.coordinator().bundle()
         rotated = self.env.read_text().replace("ORDER_APP_USER:PASSWORD", "ORDER_APP_2:secret")
         self.env.write_text(rotated)
-        self.coordinator().bundle()
-        self.env.write_text(rotated.replace("/handygo_order?", "/new_order_database?"))
-        with self.assertRaisesRegex(ValueError, "cannot change database destinations"):
-            self.coordinator().bundle()
+        refreshed, _ = self.coordinator().bundle()
+        self.assertEqual(original["database_targets"], refreshed["database_targets"])
 
     def test_budget_aware_refresh_cannot_increase_connections_past_limit(self):
         self.old["database_budget"] = {
@@ -214,7 +210,7 @@ class EnvRefreshTests(unittest.TestCase):
         obj.role, obj.release_id, obj.names = "vps2", RELEASE, ["order-service"]
         obj.metadata = {"private_ip": "10.77.0.2"}
         obj.manifest = {**self.old, "env_refresh": True, "run_migrations": False}
-        obj.owner, obj.validate_bundle, obj.compose = Mock(), Mock(), Mock()
+        obj.owner, obj.validate_bundle, obj.compose = Mock(return_value={}), Mock(), Mock()
         obj.check_memory, obj.check_env_dependencies = Mock(return_value={}), Mock()
         with patch.object(
             host, "run", side_effect=["2.30.0", "inet 10.77.0.2/24", "x86_64", "cached"]
@@ -234,7 +230,7 @@ class EnvRefreshTests(unittest.TestCase):
         obj.role, obj.release_id, obj.names = "vps2", RELEASE, ["order-service"]
         obj.metadata = {"private_ip": "10.77.0.2"}
         obj.manifest = {**self.old, "env_refresh": True, "run_migrations": False}
-        obj.owner, obj.validate_bundle, obj.compose = Mock(), Mock(), Mock()
+        obj.owner, obj.validate_bundle, obj.compose = Mock(return_value={}), Mock(), Mock()
         obj.check_memory = Mock(return_value={})
         obj.check_env_dependencies = Mock(
             side_effect=RuntimeError("candidate rejected")
@@ -274,6 +270,7 @@ class EnvRefreshTests(unittest.TestCase):
         obj.owner = Mock(
             return_value={"touched": True, "previous": {"release_id": OLD}}
         )
+        obj.validate_bundle, obj.database_urls, obj.check_database_pairs = Mock(), Mock(), Mock()
         old = Mock(
             names=["auth-service"],
             release_id=OLD,

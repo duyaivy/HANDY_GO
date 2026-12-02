@@ -16,6 +16,8 @@ import host
 OLD = 'prod-20261030-41006406106-a1'
 TARGET = 'prod-20261103-41666137769-a1'
 OTHER = 'prod-20261103-41674776379-a1'
+WALLET_URL = 'postgresql://legacy_app:old@WALLET_DB_HOST/handygo_wallet'
+WALLET_ALIAS = 'postgresql://new_app:new@other-db.example:5433/wallet_alias'
 
 
 class HostRecoveryTests(unittest.TestCase):
@@ -31,9 +33,18 @@ class HostRecoveryTests(unittest.TestCase):
             bundle = self.root / 'releases' / release
             bundle.mkdir(parents=True)
             env = (PROD / 'env/production.env.example').read_text().replace('REPLACE_', 'fixture-long-enough-private-credential-')
+            compose = (PROD / 'compose.production.yml').read_text()
+            if release == OLD:
+                compose = 'services:\n  wallet-service:\n    env_file: ${APP_ENV_FILE:?Shared ENV required}\n'
+                env = '\n'.join(line for line in env.splitlines() if not line.startswith('DATABASE_URL_'))
+                env += f'\nDATABASE_URL={WALLET_URL}\n'
+                env += 'DIRECT_URL=postgresql://legacy_ddl:old@WALLET_DB_HOST/handygo_wallet\n'
+            else:
+                env = '\n'.join(f'DATABASE_URL_WALLET={WALLET_URL}' if line.startswith('DATABASE_URL_WALLET=') else line
+                                for line in env.splitlines()) + '\n'
             (bundle / 'shared.env').write_text(env)
             (bundle / 'shared.env').chmod(0o600)
-            (bundle / 'compose.production.yml').write_text('services: {}\n')
+            (bundle / 'compose.production.yml').write_text(compose)
             manifest = {
                 'schema_version': 1, 'release_id': release,
                 'hosts': {'vps3': ['wallet-service']}, 'migration_hash': 'same',
@@ -42,7 +53,7 @@ class HostRecoveryTests(unittest.TestCase):
                 'migration_image': 'ghcr.io/example/migrate@sha256:' + 'b' * 64,
                 'nginx_image': 'nginx@sha256:' + 'c' * 64,
                 'config_sha256': hashlib.sha256(env.encode()).hexdigest(),
-                'files': {'compose.production.yml': hashlib.sha256(b'services: {}\n').hexdigest()},
+                'files': {'compose.production.yml': hashlib.sha256(compose.encode()).hexdigest()},
             }
             host.write(bundle / 'manifest.json', manifest)
         host.write(self.root / 'stable.json', {'release_id': OLD})
@@ -72,6 +83,86 @@ class HostRecoveryTests(unittest.TestCase):
         self.assertEqual(receipt.stat().st_mode & 0o777, 0o600)
         self.assertEqual(host.read(receipt)['unlock'], 'VERIFIED_FINISH')
         self.assertIsNone(host.read(self.root / 'pending.json'))
+
+    def test_legacy_bundle_cannot_be_staged_as_a_new_release(self):
+        old = host.Host('vps3', OLD)
+        self.assertIn('DIRECT_URL', old.validate_bundle())
+        with self.assertRaisesRegex(ValueError, 'service-isolated'):
+            old.validate_bundle(new=True)
+
+    def test_legacy_env_tampering_still_blocks_inspection_and_finish(self):
+        path = self.root / 'releases' / OLD / 'shared.env'
+        path.write_text(path.read_text() + '# tampered\n')
+        with self.assertRaisesRegex(ValueError, 'ENV fingerprint mismatch'):
+            host.inspect_state('vps3')
+        with self.assertRaisesRegex(ValueError, 'ENV fingerprint mismatch'):
+            self.executor.finish(TARGET)
+        self.assertTrue((self.root / 'pending.json').exists())
+
+    def test_modern_deploy_and_explicit_legacy_rollback_finalize_with_original_env(self):
+        old = host.Host('vps3', OLD)
+        old_env = (old.bundle / 'shared.env').read_bytes()
+        self.set_wallet_alias()
+        with patch.object(host.Host, 'compose') as compose, patch.object(host.Host, 'verify'), \
+                patch.object(host.Host, 'check_env_dependencies') as preflight, patch.object(host.Host, 'check_memory'), \
+                patch.object(host.Host, 'check_database_pairs') as check_pairs, \
+                patch.object(host.shutil, 'disk_usage', return_value=Mock(free=3 * 1024 ** 3)), \
+                patch.object(host, 'run', side_effect=['2.30.0', 'inet 10.77.0.3/24', 'x86_64'] * 2):
+            for executor, transaction in ((self.executor, TARGET), (old, OTHER)):
+                if executor is old:
+                    old.begin(transaction)
+                self.assertTrue(executor.prepare(transaction)['prepared'])
+                self.assertTrue(executor.apply(transaction)['verified'])
+                self.assertTrue(executor.commit(transaction)['committed'])
+                executor.authorize_finish(transaction)
+                self.assertTrue(executor.finish(transaction)['unlocked'])
+            preflight.assert_called_once()
+            self.assertEqual([call.args[0] for call in check_pairs.call_args_list], [
+                [('wallet release transition', WALLET_URL, WALLET_ALIAS)],
+                [('wallet release transition', WALLET_ALIAS, WALLET_URL)],
+            ])
+            self.assertFalse(any(call.args[0] == 'stop' for call in compose.call_args_list))
+        self.assertEqual(host.inspect_state('vps3')['stable'], {'release_id': OLD})
+        self.assertEqual((old.bundle / 'shared.env').read_bytes(), old_env)
+        self.assertFalse((old.bundle / 'service-envs').exists())
+
+    def set_wallet_alias(self):
+        shared = self.executor.bundle / 'shared.env'
+        shared.write_text(shared.read_text().replace(WALLET_URL, WALLET_ALIAS))
+        self.executor.manifest['config_sha256'] = hashlib.sha256(shared.read_bytes()).hexdigest()
+        host.write(self.executor.bundle / 'manifest.json', self.executor.manifest)
+
+    def test_unproven_database_identity_blocks_prepare_and_recovery_before_restart(self):
+        self.set_wallet_alias()
+        with patch.object(host, 'run', side_effect=['2.30.0', 'inet 10.77.0.3/24', 'x86_64']), \
+                patch.object(host.Host, 'check_memory'), patch.object(host.Host, 'compose') as compose, \
+                patch.object(host.shutil, 'disk_usage', return_value=Mock(free=3 * 1024 ** 3)), \
+                patch.object(host.Host, 'check_database_pairs', side_effect=RuntimeError('identity cannot be proven')) as check:
+            with self.assertRaisesRegex(RuntimeError, 'identity cannot be proven'):
+                self.executor.prepare(TARGET)
+            self.pending(touched=True, phase='APPLYING')
+            with self.assertRaisesRegex(RuntimeError, 'identity cannot be proven'):
+                self.executor.restore(TARGET)
+        self.assertEqual(check.call_count, 2)
+        self.assertEqual([call.args[0] for call in compose.call_args_list], ['config', 'pull'])
+        self.assertEqual(host.read(self.root / 'stable.json'), {'release_id': OLD})
+        self.assertTrue((self.root / 'pending.json').exists())
+
+    def test_prepare_proves_runtime_and_migration_urls_before_pulling_migration_image(self):
+        path = self.executor.bundle / 'shared.env'
+        path.write_text(path.read_text() + f'DIRECT_URL_WALLET={WALLET_ALIAS}\n')
+        self.executor.manifest.update(run_migrations=True, config_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+        with patch.dict(host.MIGRATIONS, vps3=('wallet',)), \
+                patch.object(host, 'run', side_effect=['2.30.0', 'inet 10.77.0.3/24', 'x86_64']) as run, \
+                patch.object(self.executor, 'check_memory'), patch.object(self.executor, 'compose') as compose, \
+                patch.object(host.shutil, 'disk_usage', return_value=Mock(free=3 * 1024 ** 3)), \
+                patch.object(self.executor, 'check_database_pairs', side_effect=RuntimeError('identity cannot be proven')) as check:
+            with self.assertRaisesRegex(RuntimeError, 'identity cannot be proven'):
+                self.executor.prepare(TARGET)
+        check.assert_called_once_with([('wallet migration', WALLET_URL, WALLET_ALIAS)])
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual([call.args[0] for call in compose.call_args_list], ['config', 'pull'])
+        self.assertEqual(host.read(self.root / 'pending.json')['phase'], 'SNAPSHOT')
 
     def test_snapshot_with_touched_flag_is_never_unlocked(self):
         self.pending(touched=True)

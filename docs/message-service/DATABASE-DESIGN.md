@@ -1,6 +1,6 @@
 # Database design
 
-Phase 1 implements schema and invariants; it does not provide a running Message Service. Source: [Prisma schema](../../backend/foundations/message-service/prisma/schema.prisma), [initial migration](../../backend/foundations/message-service/prisma/migrations/20261106000000_initial_message/migration.sql), [disposable verification](../../backend/scripts/test-message-database.mjs).
+Phase 1 implements schema and invariants; it does not provide a running Message Service. Source: [Prisma schema](../../backend/apps/message-service/prisma/schema.prisma), [initial migration](../../backend/apps/message-service/prisma/migrations/20261106000000_initial_message/migration.sql), [disposable verification](../../backend/scripts/test-message-database.mjs).
 
 ## Ownership and isolation
 

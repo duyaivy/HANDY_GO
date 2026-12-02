@@ -3,10 +3,14 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PROD = ROOT / 'deploy/production'
+sys.path.insert(0, str(PROD))
+from host import Host
+
 registry = json.loads((PROD / 'services.json').read_text())['services']
 example = dict(line.split('=', 1) for line in (PROD / 'env/production.env.example').read_text(encoding='utf-8').splitlines()
                if line and not line.startswith('#'))
@@ -14,19 +18,23 @@ env = {**os.environ, 'APP_IMAGE': 'ghcr.io/example/backend@sha256:' + 'a' * 64,
        'NGINX_IMAGE': 'nginx@sha256:' + 'b' * 64,
        'PRIVATE_IP': '10.77.0.1', 'COMPOSE_PROFILES': ''}
 command = ['docker', 'compose', '--env-file', '/dev/null', '-f', str(PROD / 'compose.production.yml')]
-def isolated_env(directory, values):
-    env['SERVICE_ENV_DIR'] = str(directory)
-    for name, service in registry.items():
-        suffix = service['migration']
-        runtime_key = 'DATABASE_URL_' + suffix.upper().replace('-', '_') if suffix else None
-        (directory / (name + '.env')).write_text(''.join(
-            f'{key}={value}\n' for key, value in values.items()
-            if not key.startswith(('DATABASE_URL_', 'DIRECT_URL_', 'DB_DDL_VERIFIED_')) or key == runtime_key))
+
+
+def isolated_env(directory, role, values):
+    host = Host.__new__(Host)
+    host.bundle = Path(directory) / role
+    host.bundle.mkdir()
+    host.names = [name for name, item in registry.items() if item['host'] == role and item['deploy']]
+    host.manifest = {'services': registry}
+    (host.bundle / 'compose.production.yml').write_bytes((PROD / 'compose.production.yml').read_bytes())
+    (host.bundle / 'shared.env').write_text(''.join(f'{key}={value}\n' for key, value in values.items()))
+    host._prepare_isolated_env_files()
+    env['SERVICE_ENV_DIR'] = str(host.bundle / 'service-envs')
 
 
 with tempfile.TemporaryDirectory(prefix='handygo-compose-') as temporary:
-    isolated_env(Path(temporary), example)
     for role in ('vps1', 'vps2', 'vps3', 'vps4'):
+        isolated_env(temporary, role, example)
         env['PRIVATE_IP'] = {'vps1': '10.77.0.1', 'vps2': '10.77.0.2', 'vps3': '10.77.0.3', 'vps4': '10.77.0.4'}[role]
         output = subprocess.check_output([*command, '--profile', role, 'config', '--format', 'json'], env=env, text=True)
         services = json.loads(output)['services']
@@ -38,6 +46,9 @@ with tempfile.TemporaryDirectory(prefix='handygo-compose-') as temporary:
             assert services[name]['environment']['NODE_ENV'] == 'production'
             assert services[name]['environment']['SMTP_FROM'] == example['SMTP_FROM']
             assert services[name]['environment']['PORT'] == str(registry[name]['port'])
+            owner = registry[name]['migration']
+            runtime_keys = {'DATABASE_URL_' + owner.upper().replace('-', '_')} if owner else set()
+            assert {key for key in services[name]['environment'] if key.startswith(('DATABASE_URL', 'DIRECT_URL'))} == runtime_keys
         if role == 'vps1':
             gateway_env = services['api-gateway']['environment']
             assert gateway_env['AUTH_SERVICE_URL'] == 'http://auth-service:3001'
@@ -71,8 +82,8 @@ required_keys = ('NODE_ENV', 'DATABASE_URL_AUTH', 'DATABASE_URL_USER_TRUST',
                  'SMTP_USER', 'SMTP_PASS', 'CLOUDINARY_CLOUD_NAME',
                  'CLOUDINARY_API_KEY', 'CLOUDINARY_API_SECRET')
 with tempfile.TemporaryDirectory(prefix='handygo-compose-') as temporary:
-    isolated_env(Path(temporary), {key: example[key] for key in required_keys})
     for role in ('vps1', 'vps2', 'vps3', 'vps4'):
+        isolated_env(temporary, role, {key: example[key] for key in required_keys})
         env['PRIVATE_IP'] = {'vps1': '10.77.0.1', 'vps2': '10.77.0.2', 'vps3': '10.77.0.3', 'vps4': '10.77.0.4'}[role]
         output = subprocess.check_output([*command, '--profile', role, 'config', '--format', 'json'], env=env, text=True)
         services = json.loads(output)['services']
@@ -108,6 +119,7 @@ with tempfile.TemporaryDirectory(prefix='handygo-compose-') as temporary:
                 assert service['environment'][key] == expected_url
         print(f'{role}: Compose resolves with every optional ENV absent')
     # Infrastructure interpolation remains mandatory.
+    env['SERVICE_ENV_DIR'] = str(Path(temporary) / 'vps1/service-envs')
     for required in ('APP_IMAGE', 'SERVICE_ENV_DIR', 'PRIVATE_IP', 'NGINX_IMAGE'):
         missing = {key: value for key, value in env.items() if key != required}
         result = subprocess.run([*command, '--profile', 'vps1', 'config', '--quiet'],
