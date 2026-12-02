@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
   ArrowDownWideNarrow,
@@ -22,6 +23,7 @@ import {
   getVisiblePages,
 } from "../dispute-utils";
 import {
+  useDisputeByOrderQuery,
   useDisputeListQuery,
   useDisputeOrderDetailQuery,
   useDisputeReconciliationListQuery,
@@ -45,7 +47,19 @@ const PAGE_SIZE = 10;
 type ActiveSection = "queue" | "reconciliations";
 
 export default function DisputeManagement() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const targetOrderId = searchParams.get("orderId")?.trim() ?? "";
+  const targetOrderCode = searchParams.get("orderCode")?.trim() ?? "";
+  const hasTarget = searchParams.has("orderId") || searchParams.has("orderCode");
+  const hasValidTarget = Boolean(targetOrderId && targetOrderCode);
+  const targetDisputeQuery = useDisputeByOrderQuery(
+    hasValidTarget ? targetOrderId : undefined,
+    hasValidTarget ? targetOrderCode : undefined,
+  );
+
   const [section, setSection] = useState<ActiveSection>("queue");
+  const activeSection = hasTarget ? "queue" : section;
 
   // FILTER STATE
   const [searchInput, setSearchInput] = useState("");
@@ -106,7 +120,11 @@ export default function DisputeManagement() {
   // bổ sung họ tên qua user-trust-service giống OrderManagement.
   const userIdsToResolve = [
     ...new Set(
-      rawDisputes
+      [
+        ...rawDisputes,
+        ...(targetDisputeQuery.data ? [targetDisputeQuery.data] : []),
+        ...(selectedSnapshot ? [selectedSnapshot] : []),
+      ]
         .flatMap((item) => [
           item.customer?.fullName ? "" : item.customerUserId,
           item.worker?.fullName ? "" : item.workerUserId,
@@ -119,7 +137,7 @@ export default function DisputeManagement() {
     userIdsToResolve.map((id, index) => [id, userQueries[index]] as const),
   );
 
-  const disputes: AdminDisputeItem[] = rawDisputes.map((item) => {
+  const enrichDispute = (item: AdminDisputeItem): AdminDisputeItem => {
     const customerQuery = userMap.get(item.customerUserId);
     const workerQuery = userMap.get(item.workerUserId);
     return {
@@ -145,7 +163,8 @@ export default function DisputeManagement() {
         !item.worker?.fullName && workerQuery?.isPending,
       ),
     };
-  });
+  };
+  const disputes = rawDisputes.map(enrichDispute);
 
   const total = isDateRangeValid
     ? (disputesQuery.data?.pagination.total ?? 0)
@@ -174,30 +193,51 @@ export default function DisputeManagement() {
     pendingReconciliationQuery.data?.pagination.total ?? 0;
 
   // DETAIL & MUTATION
-  const selectedDispute =
-    disputes.find((item) => item.orderId === selectedOrderId) ??
-    (selectedSnapshot
-      ? {
-        ...selectedSnapshot,
-        customer: {
-          ...selectedSnapshot.customer,
-          fullName:
-            selectedSnapshot.customer?.fullName ||
-            userMap.get(selectedSnapshot.customerUserId)?.data?.fullName ||
-            undefined,
-        },
-        worker: {
-          ...selectedSnapshot.worker,
-          fullName:
-            selectedSnapshot.worker?.fullName ||
-            userMap.get(selectedSnapshot.workerUserId)?.data?.fullName ||
-            undefined,
-        },
-      }
-      : null);
+  // URL lookup không phụ thuộc trang hoặc bộ lọc của bảng.
+  const targetDispute =
+    hasValidTarget &&
+      targetDisputeQuery.isSuccess &&
+      targetDisputeQuery.isFetchedAfterMount &&
+      targetDisputeQuery.data?.orderId === targetOrderId
+      ? enrichDispute(targetDisputeQuery.data)
+      : null;
 
-  const detailQuery = useDisputeOrderDetailQuery(selectedOrderId ?? undefined);
+  const selectedDisputeQuery = useDisputeByOrderQuery(
+    !hasTarget ? selectedOrderId ?? undefined : undefined,
+    !hasTarget ? selectedSnapshot?.orderCode : undefined,
+  );
+
+  const selectedListDispute =
+    (selectedDisputeQuery.data?.orderId === selectedOrderId && selectedDisputeQuery.data
+      ? enrichDispute(selectedDisputeQuery.data)
+      : null) ??
+    disputes.find((item) => item.orderId === selectedOrderId) ??
+    (selectedSnapshot ? enrichDispute(selectedSnapshot) : null);
+
+  const selectedDispute = hasTarget ? targetDispute : selectedListDispute;
+  const activeOrderId = selectedDispute?.orderId;
+  const detailQuery = useDisputeOrderDetailQuery(activeOrderId);
   const resolveMutation = useResolveDisputeMutation();
+
+  // Xác minh bản ghi hiện hành, không dùng snapshot để cho phép gửi quyết định.
+  const currentDisputeQuery = hasTarget ? targetDisputeQuery : selectedDisputeQuery;
+  const currentDispute = currentDisputeQuery.data;
+  const isCurrentDisputeReady = Boolean(
+    activeOrderId &&
+    currentDisputeQuery.isSuccess &&
+    currentDisputeQuery.isFetchedAfterMount &&
+    !currentDisputeQuery.isFetching &&
+    currentDispute?.orderId === activeOrderId &&
+    currentDispute.status === "disputed" &&
+    currentDispute.resolution !== undefined &&
+    detailQuery.isSuccess &&
+    !detailQuery.isFetching &&
+    detailQuery.data?.id === activeOrderId &&
+    detailQuery.data.status === "disputed" &&
+    currentDispute.disputedAt &&
+    detailQuery.data.disputedAt &&
+    Date.parse(currentDispute.disputedAt) === Date.parse(detailQuery.data.disputedAt)
+  );
 
   const resetFilters = () => {
     setSearchInput("");
@@ -210,11 +250,27 @@ export default function DisputeManagement() {
     setPage(1);
   };
 
+  const clearTarget = () => {
+    if (!hasTarget) return;
+    const params = new URLSearchParams(searchParams.toString());
+    params.delete("orderId");
+    params.delete("orderCode");
+    const queryString = params.toString();
+    router.replace(`/manager/complainits${queryString ? `?${queryString}` : ""}`);
+  };
+
+  const handleCloseDetail = () => {
+    setSelectedOrderId(null);
+    setSelectedSnapshot(null);
+    clearTarget();
+  };
+
   const handleViewDetail = (orderId: string) => {
     const found = disputes.find((item) => item.orderId === orderId);
     if (found) {
       setSelectedSnapshot(found);
       setSelectedOrderId(orderId);
+      clearTarget();
     }
   };
 
@@ -222,8 +278,26 @@ export default function DisputeManagement() {
     orderId: string,
     payload: ResolveDisputePayload,
   ) => {
-    const response = await resolveMutation.mutateAsync({ orderId, payload });
-    return response.payload.data;
+    // Guard chung cho cả mở từ bảng và mở từ Order.
+    if (
+      !isCurrentDisputeReady ||
+      activeOrderId !== orderId ||
+      currentDispute?.resolution?.state === "refund_pending"
+    ) {
+      throw new Error("Thông tin khiếu nại chưa sẵn sàng hoặc đã thay đổi. Vui lòng kiểm tra lại.");
+    }
+    try {
+      const response = await resolveMutation.mutateAsync({ orderId, payload });
+      return response.payload.data;
+    } catch (error) {
+      // Timeout/lỗi mạng không chứng minh rằng Backend chưa ghi nhận quyết định.
+      // Luôn xác minh lại hai nguồn trước khi cho phép thao tác tiếp.
+      await Promise.allSettled([
+        currentDisputeQuery.refetch(),
+        detailQuery.refetch(),
+      ]);
+      throw error;
+    }
   };
 
   const inputClassName =
@@ -243,6 +317,28 @@ export default function DisputeManagement() {
     sortBy === "agreedPrice"
       ? sortOrder === "desc" ? "Cao đến thấp" : "Thấp đến cao"
       : sortOrder === "desc" ? "Mới nhất trước" : "Cũ nhất trước";
+
+  // Chờ dữ liệu mở modal từ URL trước khi hiển thị danh sách.
+  // Không chặn giao diện khi chỉ đang refetch dữ liệu đã có.
+  const isOpeningTarget =
+    hasValidTarget &&
+    ((!targetDispute &&
+      !targetDisputeQuery.isError &&
+      (targetDisputeQuery.isPending || targetDisputeQuery.isFetching)) ||
+      (Boolean(targetDispute) &&
+        !detailQuery.data &&
+        !detailQuery.isError &&
+        detailQuery.isPending));
+
+  if (isOpeningTarget) {
+    return (
+      <div role="status" className="flex min-h-[50vh] flex-col items-center justify-center gap-3 text-slate-500">
+        <span aria-hidden="true" className="h-8 w-8 animate-spin rounded-full border-2 border-slate-200 border-t-[#FF5E14]" />
+        <p className="text-sm">Đang tải chi tiết khiếu nại...</p>
+        <p className="text-xs">{targetOrderCode}</p>
+      </div>
+    );
+  }
 
   return (
     <div className="w-full min-w-0 font-['Inter',sans-serif] leading-[1.6] text-[#0F172A] antialiased">
@@ -266,19 +362,19 @@ export default function DisputeManagement() {
         >
           <button
             type="button"
-            onClick={() => setSection("queue")}
-            aria-current={section === "queue" ? "page" : undefined}
-            className={`inline-flex h-9 items-center gap-2 rounded-full border px-4 text-sm transition-colors ${section === "queue"
-                ? "border-[#FF5E14] bg-[#FF5E14] font-semibold text-white"
-                : "border-slate-300 bg-white font-medium text-slate-600 hover:border-orange-300 hover:bg-orange-50 hover:text-[#C2410C]"
+            onClick={() => { setSection("queue"); handleCloseDetail(); }}
+            aria-current={activeSection === "queue" ? "page" : undefined}
+            className={`inline-flex h-9 items-center gap-2 rounded-full border px-4 text-sm transition-colors ${activeSection === "queue"
+              ? "border-[#FF5E14] bg-[#FF5E14] font-semibold text-white"
+              : "border-slate-300 bg-white font-medium text-slate-600 hover:border-orange-300 hover:bg-orange-50 hover:text-[#C2410C]"
               }`}
           >
             <span>Danh sách tranh chấp</span>
             {!disputesQuery.isPending && (
               <span
-                className={`rounded-full px-1.5 py-0.2 text-[11px] tabular-nums ${section === "queue"
-                    ? "bg-white/20 text-white"
-                    : "bg-slate-100 text-slate-700"
+                className={`rounded-full px-1.5 py-0.2 text-[11px] tabular-nums ${activeSection === "queue"
+                  ? "bg-white/20 text-white"
+                  : "bg-slate-100 text-slate-700"
                   }`}
               >
                 {total}
@@ -288,19 +384,19 @@ export default function DisputeManagement() {
 
           <button
             type="button"
-            onClick={() => setSection("reconciliations")}
-            aria-current={section === "reconciliations" ? "page" : undefined}
-            className={`inline-flex h-9 items-center gap-2 rounded-full border px-4 text-sm transition-colors ${section === "reconciliations"
-                ? "border-[#FF5E14] bg-[#FF5E14] font-semibold text-white"
-                : "border-slate-300 bg-white font-medium text-slate-600 hover:border-orange-300 hover:bg-orange-50 hover:text-[#C2410C]"
+            onClick={() => { setSection("reconciliations"); handleCloseDetail(); }}
+            aria-current={activeSection === "reconciliations" ? "page" : undefined}
+            className={`inline-flex h-9 items-center gap-2 rounded-full border px-4 text-sm transition-colors ${activeSection === "reconciliations"
+              ? "border-[#FF5E14] bg-[#FF5E14] font-semibold text-white"
+              : "border-slate-300 bg-white font-medium text-slate-600 hover:border-orange-300 hover:bg-orange-50 hover:text-[#C2410C]"
               }`}
           >
             <span>Đối soát hoàn tiền</span>
             {pendingReconciliationCount > 0 && (
               <span
-                className={`rounded-full px-1.5 text-[11px] font-semibold tabular-nums ${section === "reconciliations"
-                    ? "bg-white text-[#FF5E14]"
-                    : "bg-amber-50 text-amber-700"
+                className={`rounded-full px-1.5 text-[11px] font-semibold tabular-nums ${activeSection === "reconciliations"
+                  ? "bg-white text-[#FF5E14]"
+                  : "bg-amber-50 text-amber-700"
                   }`}
               >
                 {pendingReconciliationCount}
@@ -309,8 +405,41 @@ export default function DisputeManagement() {
           </button>
         </nav>
 
+        {hasTarget && !targetDispute && (
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            {!hasValidTarget ? (
+              <p role="alert" className="text-[13px] text-rose-600">
+                Thiếu mã hoặc ID đơn hàng cần mở.
+              </p>
+            ) : targetDisputeQuery.isError ? (
+              <div role="alert" className="space-y-2">
+                <p className="text-[13px] text-rose-600">
+                  Không thể tải khiếu nại: {targetDisputeQuery.error.message}
+                </p>
+                <button type="button"
+                  onClick={() => void targetDisputeQuery.refetch()}
+                  className="text-[13px] font-medium text-[#FF5E14]">
+                  Thử lại
+                </button>
+              </div>
+            ) : targetDisputeQuery.isFetching || !targetDisputeQuery.isFetchedAfterMount ? (
+              <p role="status" className="text-[13px] text-slate-500">
+                Đang tải khiếu nại của {targetOrderCode}...
+              </p>
+            ) : (
+              <p role="status" className="text-[13px] text-slate-500">
+                Không tìm thấy đơn hàng trong danh sách khiếu nại đang xử lý.
+              </p>
+            )}
+            <button type="button" onClick={handleCloseDetail}
+              className="mt-2 text-[13px] font-medium text-[#FF5E14]">
+              Quay về danh sách khiếu nại
+            </button>
+          </div>
+        )}
+
         {/* CẢNH BÁO ĐỐI SOÁT CHỜ XỬ LÝ */}
-        {section === "queue" &&
+        {activeSection === "queue" &&
           !pendingReconciliationQuery.isPending &&
           pendingReconciliationCount > 0 && (
             <div className="flex flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs sm:flex-row sm:items-center sm:justify-between sm:px-5">
@@ -339,7 +468,7 @@ export default function DisputeManagement() {
 
               <button
                 type="button"
-                onClick={() => setSection("reconciliations")}
+                onClick={() => { setSection("reconciliations"); handleCloseDetail(); }}
                 className="inline-flex shrink-0 items-center justify-center gap-2 self-start rounded-lg bg-[#FF5E14] px-4 py-2.5 text-[13px] font-semibold text-white transition-colors hover:bg-[#E65310] sm:self-auto"
               >
                 Kiểm tra đối soát
@@ -347,7 +476,7 @@ export default function DisputeManagement() {
             </div>
           )}
 
-        {section === "reconciliations" ? (
+        {activeSection === "reconciliations" ? (
           <DisputeReconciliationPanel />
         ) : (
           <div className="relative overflow-visible rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -585,8 +714,8 @@ export default function DisputeManagement() {
                           safeCurrentPage === pageNumber ? "page" : undefined
                         }
                         className={`h-10 min-w-10 rounded-xl px-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${safeCurrentPage === pageNumber
-                            ? "bg-[#FF5E14] text-white shadow-sm"
-                            : "bg-white text-slate-900 hover:bg-slate-100"
+                          ? "bg-[#FF5E14] text-white shadow-sm"
+                          : "bg-white text-slate-900 hover:bg-slate-100"
                           }`}
                       >
                         {pageNumber}
@@ -639,16 +768,20 @@ export default function DisputeManagement() {
         hasNestedModalOpen={Boolean(selectedCustomerId || selectedWorkerId)}
         dispute={selectedDispute}
         detail={detailQuery.data ?? null}
-        isLoading={Boolean(selectedOrderId) && detailQuery.isPending}
-        error={detailQuery.error?.message ?? null}
+        isLoading={Boolean(activeOrderId) && (
+          detailQuery.isPending || detailQuery.isFetching ||
+          currentDisputeQuery.isPending || currentDisputeQuery.isFetching
+        )}
+        error={detailQuery.error?.message ?? currentDisputeQuery.error?.message ?? null}
+        isCurrentDisputeReady={isCurrentDisputeReady}
         onRetry={() => {
-          void detailQuery.refetch();
+          if (activeOrderId) {
+            void detailQuery.refetch();
+            void currentDisputeQuery.refetch();
+          }
         }}
         isSubmitting={resolveMutation.isPending}
-        onClose={() => {
-          setSelectedOrderId(null);
-          setSelectedSnapshot(null);
-        }}
+        onClose={handleCloseDetail}
         onResolveDispute={handleResolveDispute}
         onViewUser={(id, role) => {
           if (role === "customer") {

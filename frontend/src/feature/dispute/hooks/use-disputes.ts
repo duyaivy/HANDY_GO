@@ -1,3 +1,4 @@
+
 import {
   keepPreviousData,
   useMutation,
@@ -20,6 +21,58 @@ export const useDisputeListQuery = (queryConfig: DisputeQuery, enabled = true) =
       (await disputesApiRequest.list(queryConfig)).payload.data,
     placeholderData: keepPreviousData,
     enabled,
+  });
+
+// Tìm chính xác khiếu nại khi điều hướng từ Quản lý đơn hàng.
+export const useDisputeByOrderQuery = (
+  orderId?: string,
+  orderCode?: string,
+) =>
+  useQuery({
+    queryKey: [
+      ...DISPUTE_QUERY_KEY,
+      "by-order",
+      orderId,
+      orderCode,
+    ],
+    queryFn: async ({ signal }) => {
+      if (!orderId || !orderCode) {
+        throw new Error("Thiếu thông tin đơn hàng.");
+      }
+
+      let page = 1;
+
+      while (true) {
+        signal.throwIfAborted();
+
+        const response = await disputesApiRequest.list({
+          page,
+          limit: 100,
+          search: orderCode,
+        });
+
+        signal.throwIfAborted();
+
+        const data = response.payload.data;
+
+        const matched = data.items.find(
+          (item) => item.orderId === orderId,
+        );
+
+        if (matched) {
+          return matched;
+        }
+
+        if (page >= data.pagination.totalPages) {
+          return null;
+        }
+
+        page += 1;
+      }
+    },
+    enabled: Boolean(orderId && orderCode),
+    staleTime: 0,
+    refetchOnMount: "always",
   });
 
 export const useDisputeOrderDetailQuery = (orderId?: string) =>

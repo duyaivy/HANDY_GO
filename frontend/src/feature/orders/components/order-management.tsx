@@ -20,10 +20,7 @@ import {
   useOrderDetailQuery,
   useOrderListQuery,
 } from "../hooks/use-orders";
-import {
-  useDisputeListQuery,
-  useResolveDisputeMutation,
-} from "@/feature/dispute/hooks/use-disputes";
+import { useDisputeListQuery } from "@/feature/dispute/hooks/use-disputes";
 
 import type {
   Order,
@@ -31,7 +28,6 @@ import type {
   OrderResponse,
   OrderStatus,
   PaymentState,
-  ResolveDisputePayload,
 } from "../types";
 
 import { PAYMENT_LABELS, STATUS_LABELS } from "@/lib/order-utils";
@@ -244,14 +240,14 @@ export default function OrderManagement() {
     orders.find((item) => item.id === selectedOrderId) ??
     (selectedSnapshot
       ? {
-          ...selectedSnapshot,
-          customerName:
-            userMap.get(selectedSnapshot.customer)?.data?.fullName ??
-            selectedSnapshot.customerName,
-          workerName:
-            userMap.get(selectedSnapshot.worker)?.data?.fullName ??
-            selectedSnapshot.workerName,
-        }
+        ...selectedSnapshot,
+        customerName:
+          userMap.get(selectedSnapshot.customer)?.data?.fullName ??
+          selectedSnapshot.customerName,
+        workerName:
+          userMap.get(selectedSnapshot.worker)?.data?.fullName ??
+          selectedSnapshot.workerName,
+      }
       : null);
 
   const detailQuery = useOrderDetailQuery(selectedOrderId ?? undefined);
@@ -260,7 +256,6 @@ export default function OrderManagement() {
 
   // MUTATIONS
   const cancelMutation = useCancelOrderMutation();
-  const resolveMutation = useResolveDisputeMutation();
 
   // HANDLERS
   const resetFilters = () => {
@@ -289,13 +284,13 @@ export default function OrderManagement() {
     await cancelMutation.mutateAsync({ id, reason });
   };
 
-  const handleResolveDispute = async (
-    orderId: string,
-    payload: ResolveDisputePayload,
-  ) => {
-    const response = await resolveMutation.mutateAsync({ orderId, payload });
-    await disputedOrdersQuery.refetch();
-    return response.payload.data;
+  const handleViewDispute = (orderId: string, orderCode: string) => {
+    const params = new URLSearchParams({ orderId, orderCode });
+
+    setSelectedOrderId(null);
+    setSelectedSnapshot(null);
+
+    router.push(`/manager/complainits?${params.toString()}`);
   };
 
   // STYLES
@@ -401,11 +396,10 @@ export default function OrderManagement() {
                   placeholder="Mã khách hàng"
                   aria-label="Lọc theo mã khách hàng"
                   aria-invalid={!isValidCustomerId}
-                  className={`${inputClassName} ${
-                    !isValidCustomerId
+                  className={`${inputClassName} ${!isValidCustomerId
                       ? "border-red-400 focus:border-red-500 focus:ring-red-500"
                       : ""
-                  }`}
+                    }`}
                 />
               </div>
 
@@ -421,20 +415,18 @@ export default function OrderManagement() {
                   placeholder="Mã thợ"
                   aria-label="Lọc theo mã thợ"
                   aria-invalid={!isValidWorkerId}
-                  className={`${inputClassName} ${
-                    !isValidWorkerId
+                  className={`${inputClassName} ${!isValidWorkerId
                       ? "border-red-400 focus:border-red-500 focus:ring-red-500"
                       : ""
-                  }`}
+                    }`}
                 />
               </div>
 
               {/* TRẠNG THÁI ĐƠN HÀNG: CHỌN NHIỀU */}
               <div
                 ref={statusDropdownRef}
-                className={`relative min-w-0 ${
-                  statusDropdownOpen ? "z-50" : ""
-                }`}
+                className={`relative min-w-0 ${statusDropdownOpen ? "z-50" : ""
+                  }`}
               >
                 <button
                   type="button"
@@ -442,11 +434,10 @@ export default function OrderManagement() {
                   aria-haspopup="true"
                   aria-expanded={statusDropdownOpen}
                   onClick={() => setStatusDropdownOpen((open) => !open)}
-                  className={`${selectClassName} flex items-center justify-between gap-2 text-left ${
-                    statusDropdownOpen
+                  className={`${selectClassName} flex items-center justify-between gap-2 text-left ${statusDropdownOpen
                       ? "border-[#FF5E14] ring-1 ring-[#FF5E14]"
                       : ""
-                  }`}
+                    }`}
                 >
                   <span className="min-w-0 flex-1 truncate">
                     {selectedStatuses.length === 0
@@ -456,9 +447,8 @@ export default function OrderManagement() {
                         : `Đã chọn ${selectedStatuses.length} trạng thái`}
                   </span>
                   <ChevronDown
-                    className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${
-                      statusDropdownOpen ? "rotate-180" : ""
-                    }`}
+                    className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${statusDropdownOpen ? "rotate-180" : ""
+                      }`}
                   />
                 </button>
 
@@ -489,11 +479,10 @@ export default function OrderManagement() {
                         return (
                           <label
                             key={value}
-                            className={`flex min-h-10 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors hover:bg-orange-50 ${
-                              checked
+                            className={`flex min-h-10 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors hover:bg-orange-50 ${checked
                                 ? "bg-orange-50/60 text-slate-900"
                                 : "text-slate-700"
-                            }`}
+                              }`}
                           >
                             <input
                               type="checkbox"
@@ -636,11 +625,10 @@ export default function OrderManagement() {
                       aria-current={
                         safeCurrentPage === pageNumber ? "page" : undefined
                       }
-                      className={`h-10 min-w-10 rounded-xl px-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-                        safeCurrentPage === pageNumber
+                      className={`h-10 min-w-10 rounded-xl px-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${safeCurrentPage === pageNumber
                           ? "bg-[#FF5E14] text-white shadow-sm"
                           : "bg-white text-slate-900 hover:bg-slate-100"
-                      }`}
+                        }`}
                     >
                       {pageNumber}
                     </button>
@@ -700,13 +688,13 @@ export default function OrderManagement() {
         onRetry={() => {
           void detailQuery.refetch();
         }}
-        isSubmitting={cancelMutation.isPending || resolveMutation.isPending}
+        isSubmitting={cancelMutation.isPending}
         onClose={() => {
           setSelectedOrderId(null);
           setSelectedSnapshot(null);
         }}
         onCancelOrder={handleCancelOrder}
-        onResolveDispute={handleResolveDispute}
+        onViewDispute={handleViewDispute}
         onViewUser={(id, role) => {
           if (role === "customer") {
             setSelectedCustomerId(id);

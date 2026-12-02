@@ -17,32 +17,20 @@ import {
   STATUS_COLORS,
   STATUS_LABELS,
 } from "@/lib/order-utils";
-import DisputeActionTab from "@/feature/dispute/components/dispute-action-tab";
 import {
-  createIdempotencyKey,
-  isCompletedOrderDispute,
   MAX_RESOLUTION_NOTE_LENGTH,
   MIN_RESOLUTION_NOTE_LENGTH,
-  REFUND_AMOUNT_VND_PATTERN,
 } from "@/feature/dispute/dispute-utils";
-import {
-  useDisputeListQuery,
-  useDisputeResolutionQuery,
-} from "@/feature/dispute/hooks/use-disputes";
-import type { DisputeResolutionSummary } from "@/feature/dispute/types";
 
 import OrderOverviewTab from "./order-overview-tab";
 import OrderHistoryTab from "./order-history-tab";
 import OrderEvidenceTab from "./order-evidence-tab";
 
 import type {
-  AdminDisputeDecisionResponse,
-  DisputeAction,
   Order,
   OrderDetail,
   OrderEvidence,
   OrderStatusHistoryItem,
-  ResolveDisputePayload,
 } from "../types";
 
 type Tab = "overview" | "history" | "evidence" | "dispute";
@@ -60,10 +48,7 @@ interface OrderDetailModalProps {
   onClose: () => void;
   onViewUser: (id: string, role: "customer" | "worker") => void;
   onCancelOrder: (orderId: string, reason: string) => Promise<void>;
-  onResolveDispute: (
-    orderId: string,
-    payload: ResolveDisputePayload,
-  ) => Promise<AdminDisputeDecisionResponse>;
+  onViewDispute: (orderId: string, orderCode: string) => void;
 }
 
 const TABS: { value: Tab; label: string }[] = [
@@ -72,12 +57,6 @@ const TABS: { value: Tab; label: string }[] = [
   { value: "evidence", label: "Bằng chứng" },
   { value: "dispute", label: "Tranh chấp" },
 ];
-
-const COMPLETED_ACTIONS = new Set<DisputeAction>([
-  "dismiss",
-  "rework",
-  "refund",
-]);
 
 const FOCUS_RING =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FF5E14]";
@@ -95,30 +74,18 @@ export default function OrderDetailModal({
   onClose,
   onCancelOrder,
   onViewUser,
-  onResolveDispute,
+  onViewDispute,
 }: OrderDetailModalProps) {
-  const initialCompleted = isCompletedOrderDispute(order?.previousStatus);
-
   const [tab, setTab] = useState<Tab>(
     order?.status === "disputed" ? "dispute" : "overview",
   );
 
   const [isCancelling, setIsCancelling] = useState(false);
-  const [action, setAction] = useState<DisputeAction>(
-    initialCompleted ? "dismiss" : "resume_previous_state",
-  );
-  const [refundAmountVnd, setRefundAmountVnd] = useState("");
   const [note, setNote] = useState("");
   const [confirming, setConfirming] = useState(false);
   const [success, setSuccess] = useState("");
   const [actionError, setActionError] = useState("");
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
-  const [submittedResolution, setSubmittedResolution] =
-    useState<DisputeResolutionSummary | null>(null);
-  const [idempotencyKey, setIdempotencyKey] = useState<string>(() =>
-    createIdempotencyKey(),
-  );
-
   const orderDialogRef = useRef<HTMLDivElement>(null);
   const confirmDialogRef = useRef<HTMLDivElement>(null);
   const previewDialogRef = useRef<HTMLDivElement>(null);
@@ -127,23 +94,6 @@ export default function OrderDetailModal({
   const evidenceCount = evidences.length;
   const currentStatus = detail?.status ?? order?.status ?? "created";
   const isDisputed = currentStatus === "disputed";
-
-  // Khi đơn đang ở trạng thái tranh chấp, đồng bộ thêm trạng thái quyết định hiện tại từ queue dispute
-  const disputeQueueItemQuery = useDisputeListQuery(
-    { page: 1, limit: 1, search: order?.orderCode },
-    Boolean(order && isDisputed && tab === "dispute"),
-  );
-  const matchedDisputeItem = disputeQueueItemQuery.data?.items.find(
-    (item) => item.orderId === order?.id,
-  );
-  const activeResolutionBase =
-    submittedResolution ?? matchedDisputeItem?.resolution ?? null;
-  const resolutionQuery = useDisputeResolutionQuery(
-    activeResolutionBase?.resolutionId,
-  );
-  const activeResolution: DisputeResolutionSummary | null = resolutionQuery.data
-    ? { ...activeResolutionBase, ...resolutionQuery.data }
-    : activeResolutionBase;
 
   const orderId = order?.id;
 
@@ -285,24 +235,10 @@ export default function OrderDetailModal({
   if (!order) return null;
 
   const paymentState = detail?.paymentState ?? order.paymentState;
-  const disputeReason =
-    detail?.disputeReason ??
-    matchedDisputeItem?.disputeReason ??
-    order.disputeReason;
-  const disputeCategory =
-    detail?.disputeCategory ??
-    matchedDisputeItem?.disputeCategory ??
-    order.disputeCategory;
-  const disputedAt =
-    detail?.disputedAt ?? matchedDisputeItem?.disputedAt ?? order.disputedAt;
-  const completedAt =
-    detail?.completedAt ??
-    matchedDisputeItem?.completedAt ??
-    order.completedAt;
-  const previousStatus =
-    detail?.disputePreviousStatus ??
-    matchedDisputeItem?.disputePreviousStatus ??
-    order.previousStatus;
+  const disputeReason = detail?.disputeReason ?? order.disputeReason;
+  const disputeCategory = detail?.disputeCategory ?? order.disputeCategory;
+  const disputedAt = detail?.disputedAt ?? order.disputedAt;
+  const previousStatus = detail?.disputePreviousStatus ?? order.previousStatus;
   // Identify the initiator of the current dispute from the order history.
   // History timestamps can be slightly later than disputedAt.
   const openedAtMs = Date.parse(disputedAt ?? "");
@@ -348,78 +284,22 @@ export default function OrderDetailModal({
     ? [disputeParties[1], disputeParties[0]]
     : disputeParties;
 
-  const isWarrantyCycle = Boolean(
-    detail?.firstCompletedAt ?? order.firstCompletedAt,
-  );
-  const resolutionNote =
-    detail?.disputeResolutionNote ??
-    activeResolution?.resolutionNote ??
-    order.resolutionNote;
-  const agreedPrice = Number(detail?.agreedPrice ?? order.price);
-
-  const isCompletedDispute = isCompletedOrderDispute(previousStatus);
-  const effectiveAction: DisputeAction = isCompletedDispute
-    ? COMPLETED_ACTIONS.has(action)
-      ? action
-      : "dismiss"
-    : COMPLETED_ACTIONS.has(action)
-      ? "resume_previous_state"
-      : action;
-
-  const canCancel =
-    currentStatus === "created" || currentStatus === "confirmed";
-  const canResolveDispute =
-    isDisputed && activeResolution?.state !== "refund_pending";
-
-  const trimmedRefund = refundAmountVnd.trim();
-  const parsedRefundAmount = Number(trimmedRefund);
-  const refundAmountError =
-    !isCancelling &&
-      effectiveAction === "refund" &&
-      trimmedRefund.length > 0
-      ? !REFUND_AMOUNT_VND_PATTERN.test(trimmedRefund)
-        ? "Số tiền hoàn phải là số nguyên dương (không bắt đầu bằng 0)."
-        : Number.isFinite(agreedPrice) &&
-          agreedPrice > 0 &&
-          parsedRefundAmount > agreedPrice
-          ? "Số tiền hoàn không được vượt quá giá trị đơn hàng."
-          : null
-      : null;
-
-  const isRefundValid =
-    isCancelling ||
-    effectiveAction !== "refund" ||
-    (trimmedRefund.length > 0 &&
-      REFUND_AMOUNT_VND_PATTERN.test(trimmedRefund) &&
-      (!Number.isFinite(agreedPrice) ||
-        agreedPrice <= 0 ||
-        parsedRefundAmount <= agreedPrice));
+  const resolutionNote = detail?.disputeResolutionNote ?? order.resolutionNote;
+  const isDetailReady = Boolean(detail && detail.id === order.id && !isLoading && !error);
+  const canCancel = isDetailReady && (currentStatus === "created" || currentStatus === "confirmed");
 
   const trimmedNoteLength = note.trim().length;
   const isNoteValid =
     trimmedNoteLength >= MIN_RESOLUTION_NOTE_LENGTH &&
     trimmedNoteLength <= MAX_RESOLUTION_NOTE_LENGTH;
 
-  const canSubmit =
-    isNoteValid &&
-    !isSubmitting &&
-    (isCancelling ||
-      (canResolveDispute &&
-        isRefundValid &&
-        !(effectiveAction === "cancel" && isWarrantyCycle) &&
-        (isCompletedDispute ||
-          effectiveAction !== "resume_previous_state" ||
-          Boolean(previousStatus))));
-
-  const showFooter =
-    isCancelling || canCancel || (tab === "dispute" && canResolveDispute);
+  const canSubmit = isCancelling && canCancel && isNoteValid && !isSubmitting;
+  const showFooter = isCancelling || canCancel;
 
   const resetAction = () => {
     setIsCancelling(false);
     setConfirming(false);
     setNote("");
-    setRefundAmountVnd("");
-    setAction(isCompletedDispute ? "dismiss" : "resume_previous_state");
     setActionError("");
   };
 
@@ -443,48 +323,11 @@ export default function OrderDetailModal({
     setActionError("");
 
     try {
-      if (isCancelling) {
-        await onCancelOrder(order.id, note.trim());
-        setSuccess("Đơn hàng đã được hủy.");
-      } else {
-        const payload: ResolveDisputePayload = {
-          action: effectiveAction,
-          resolutionNote: note.trim(),
-          ...(effectiveAction === "refund"
-            ? { refundAmountVnd: trimmedRefund }
-            : {}),
-          ...(isCompletedDispute ? { idempotencyKey } : {}),
-        };
-
-        const response = await onResolveDispute(order.id, payload);
-
-        if (response.resolutionId || response.state) {
-          setSubmittedResolution({
-            resolutionId: response.resolutionId ?? "",
-            orderId: response.id,
-            action: effectiveAction,
-            state: response.state,
-            resolutionNote: payload.resolutionNote,
-            refundAmountVnd:
-              response.refundAmountVnd ?? payload.refundAmountVnd,
-          });
-        }
-
-        if (response.state === "refund_pending") {
-          setSuccess(
-            "Đã ghi nhận quyết định hoàn tiền. Đang chờ dịch vụ Thanh toán xác nhận.",
-          );
-        } else {
-          setSuccess("Tranh chấp đã được giải quyết.");
-        }
-
-        setIdempotencyKey(createIdempotencyKey());
-      }
-
+      await onCancelOrder(order.id, note.trim());
+      setSuccess("Đơn hàng đã được hủy.");
       setConfirming(false);
       setIsCancelling(false);
       setNote("");
-      setRefundAmountVnd("");
     } catch (submitError) {
       setConfirming(false);
       setActionError(
@@ -509,16 +352,9 @@ export default function OrderDetailModal({
         htmlFor="order-action-note"
         className="mt-5 block text-[13px] font-medium text-slate-900"
       >
-        {isCancelling ? "Lý do hủy đơn hàng" : "Lý do đưa ra quyết định"}{" "}
+        Lý do hủy đơn hàng{" "}
         <span className="text-rose-500">*</span>
       </label>
-
-      {!isCancelling && (
-        <p className="mt-1 text-[12px] leading-5 text-slate-500">
-          Giải thích ngắn gọn căn cứ đưa ra quyết định sau khi xem xét tranh
-          chấp và bằng chứng.
-        </p>
-      )}
 
       <textarea
         id="order-action-note"
@@ -529,11 +365,7 @@ export default function OrderDetailModal({
           setActionError("");
         }}
         rows={3}
-        placeholder={
-          isCancelling
-            ? "Nhập lý do hủy đơn hàng..."
-            : "Nhập lý do lựa chọn phương án giải quyết tranh chấp này..."
-        }
+        placeholder="Nhập lý do hủy đơn hàng..."
         className={`${inputClass} mt-2 resize-y`}
       />
 
@@ -646,8 +478,8 @@ export default function OrderDetailModal({
                   type="button"
                   onClick={() => handleTabChange(item.value)}
                   className={`relative flex-1 shrink-0 cursor-pointer whitespace-nowrap px-2.5 py-3 text-[12px] font-medium transition-colors sm:flex-none sm:px-3 sm:text-[13px] ${FOCUS_RING} ${active
-                      ? "text-slate-900"
-                      : "text-slate-500 hover:text-slate-900"
+                    ? "text-slate-900"
+                    : "text-slate-500 hover:text-slate-900"
                     }`}
                 >
                   <span className="inline-flex items-center justify-center gap-1.5">
@@ -690,8 +522,8 @@ export default function OrderDetailModal({
         >
           <div
             className={`min-w-0 px-4 pt-5 sm:px-7 sm:pt-6 ${showFooter
-                ? "pb-5 sm:pb-6"
-                : "pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6"
+              ? "pb-5 sm:pb-6"
+              : "pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6"
               }`}
           >
             {isLoading && (
@@ -769,8 +601,8 @@ export default function OrderDetailModal({
                               <div
                                 key={party.role}
                                 className={`min-w-0 rounded-xl border p-3 ${isInitiator
-                                    ? "border-orange-200 bg-orange-50/40"
-                                    : "border-slate-200 bg-white"
+                                  ? "border-orange-200 bg-orange-50/40"
+                                  : "border-slate-200 bg-white"
                                   }`}
                               >
                                 <p className="text-[12px] font-medium text-slate-500">
@@ -798,36 +630,47 @@ export default function OrderDetailModal({
                         </div>
                       </section>
                     )}
-                    <DisputeActionTab
-                      disputeReason={disputeReason}
-                      disputeCategory={disputeCategory}
-                      disputedAt={disputedAt}
-                      completedAt={completedAt}
-                      previousStatus={previousStatus}
-                      isWarrantyCycle={isWarrantyCycle}
-                      agreedPrice={agreedPrice}
-                      resolutionNote={resolutionNote}
-                      resolution={activeResolution}
-                      isResolutionRefreshing={resolutionQuery.isFetching}
-                      onRefreshResolution={() => {
-                        void resolutionQuery.refetch();
-                      }}
-                      isDisputed={isDisputed}
-                      canResolve={canResolveDispute}
-                      action={effectiveAction}
-                      refundAmountVnd={refundAmountVnd}
-                      refundAmountError={refundAmountError}
-                      onRefundAmountChange={(value) => {
-                        setRefundAmountVnd(value);
-                        setActionError("");
-                      }}
-                      onActionChange={setAction}
-                      onResetConfirmation={() => {
-                        setConfirming(false);
-                        setActionError("");
-                      }}
-                      actionForm={actionForm}
-                    />
+                    {isDisputed || disputedAt ? (
+                      <section className="space-y-3">
+                        <div className="rounded-xl border border-rose-100 bg-rose-50/60 p-4">
+                          <h3 className="flex items-center gap-2 text-[13px] font-semibold text-rose-900">
+                            <AlertTriangle size={16} /> Nội dung khiếu nại
+                          </h3>
+                          <p className="mt-2 whitespace-pre-wrap break-words text-[13px] text-slate-700">
+                            {disputeReason || "Chưa cập nhật lý do khiếu nại."}
+                          </p>
+                          <dl className="mt-3 space-y-2 border-t border-rose-100 pt-3 text-[12px] text-slate-600">
+                            {disputeCategory && <div>Loại khiếu nại: {disputeCategory}</div>}
+                            {disputedAt && <div>Thời điểm khiếu nại: {new Date(disputedAt).toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" })}</div>}
+                            {previousStatus && <div>Trạng thái trước tranh chấp: {STATUS_LABELS[previousStatus]}</div>}
+                          </dl>
+                        </div>
+                        {!isDisputed && resolutionNote && (
+                          <div className="rounded-xl border border-slate-200 p-4">
+                            <h3 className="text-[13px] font-semibold">Ghi chú xử lý</h3>
+                            <p className="mt-2 whitespace-pre-wrap break-words text-[13px] text-slate-600">{resolutionNote}</p>
+                          </div>
+                        )}
+                        {isDisputed && (
+                          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                            <h3 className="text-[14px] font-semibold">Xử lý khiếu nại</h3>
+                            <p className="mt-1 text-[13px] leading-6 text-slate-500">
+                              Chuyển đến trang Quản lý khiếu nại để xem quyết định hiện hành và giải quyết khiếu nại của đơn hàng này.
+                            </p>
+                            <button
+                              type="button"
+                              disabled={!isDetailReady || isSubmitting}
+                              onClick={() => onViewDispute(order.id, order.orderCode)}
+                              className={`mt-3 inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-[#FF5E14] px-4 text-[13px] font-medium text-white hover:bg-[#E65310] disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto ${FOCUS_RING}`}
+                            >
+                              Chuyển đến quản lý khiếu nại <ChevronRight size={16} />
+                            </button>
+                          </div>
+                        )}
+                      </section>
+                    ) : (
+                      <p className="text-[13px] text-slate-500">Không có thông tin khiếu nại.</p>
+                    )}
                   </>
                 )}
               </div>
@@ -904,16 +747,7 @@ export default function OrderDetailModal({
                 <Ban size={15} />
                 Hủy đơn hàng
               </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirming(true)}
-                disabled={!canSubmit}
-                className={`inline-flex h-11 w-full cursor-pointer items-center justify-center rounded-lg bg-[#FF5E14] px-5 text-[13px] font-medium text-white transition-colors hover:bg-[#E65310] disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 sm:h-10 sm:w-auto ${FOCUS_RING}`}
-              >
-                Xác nhận giải quyết
-              </button>
-            )}
+            ) : null}
           </div>
         )}
       </div>
@@ -958,20 +792,14 @@ export default function OrderDetailModal({
               id="order-confirm-title"
               className="mt-4 text-[16px] font-semibold text-slate-900"
             >
-              {isCancelling
-                ? "Xác nhận hủy đơn hàng"
-                : "Xác nhận giải quyết tranh chấp"}
+              Xác nhận hủy đơn hàng
             </h3>
 
             <p
               id="order-confirm-description"
               className="mt-2 text-[13px] leading-6 text-slate-500"
             >
-              {isCancelling
-                ? "Bạn có chắc chắn muốn hủy đơn hàng này không? Hành động sẽ cập nhật trạng thái đơn hàng."
-                : effectiveAction === "refund"
-                  ? "Bạn có chắc chắn muốn gửi quyết định hoàn tiền này? Hệ thống sẽ ghi nhận quyết định và chờ dịch vụ Thanh toán xác nhận."
-                  : "Bạn có chắc chắn muốn giải quyết tranh chấp này không? Hành động sẽ cập nhật trạng thái đơn hàng."}
+              Bạn có chắc chắn muốn hủy đơn hàng này không? Hành động sẽ cập nhật trạng thái đơn hàng.
             </p>
 
             <div className="mt-6 flex justify-end">

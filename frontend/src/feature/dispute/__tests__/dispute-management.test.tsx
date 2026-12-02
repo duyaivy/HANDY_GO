@@ -58,7 +58,25 @@ const mockReconciliations: DisputeReconciliationItem[] = [
   },
 ];
 
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({
+    push: vi.fn(),
+    replace: vi.fn(),
+  }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+
 vi.mock("../hooks/use-disputes", () => ({
+  useDisputeByOrderQuery: () => ({
+    data: null,
+    isPending: false,
+    isFetching: false,
+    isSuccess: false,
+    isFetchedAfterMount: false,
+    isError: false,
+    error: null,
+    refetch: vi.fn(),
+  }),
   useDisputeListQuery: () => ({
     data: {
       items: [mockDisputeItem],

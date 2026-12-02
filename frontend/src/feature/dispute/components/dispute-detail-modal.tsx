@@ -11,6 +11,8 @@ import {
   X,
 } from "lucide-react";
 
+import { HttpError } from "@/shared/api/http";
+
 import {
   createIdempotencyKey,
   DISPUTE_PAYMENT_LABELS,
@@ -45,12 +47,63 @@ import DisputeOverviewTab from "./dispute-overview-tab";
 
 type Tab = "dispute" | "overview" | "history" | "evidence";
 
+// Giữ yêu cầu chưa rõ kết quả khi đóng/mở lại modal trong cùng phiên SPA.
+type PendingDecision = {
+  disputedAtMs: number | null;
+  baseResolutionId: string | null;
+  fingerprint: string;
+  payload: ResolveDisputePayload;
+};
+
+type SubmittedResolutionFallback = DisputeResolutionSummary & {
+  disputedAtMs: number | null;
+  replacesResolutionId: string | null;
+};
+const pendingDecisions = new Map<string, PendingDecision>();
+
+function toDisputedAtMs(disputedAt?: string | null): number | null {
+  const parsed = Date.parse(disputedAt ?? "");
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function getPendingDecision(
+  orderId: string,
+  disputedAt?: string | null,
+): PendingDecision | null {
+  const saved = pendingDecisions.get(orderId);
+  if (!saved) return null;
+
+  const currentMs = toDisputedAtMs(disputedAt);
+  if (
+    saved.disputedAtMs !== null &&
+    currentMs !== null &&
+    saved.disputedAtMs !== currentMs
+  ) {
+    pendingDecisions.delete(orderId);
+    return null;
+  }
+
+  return saved;
+}
+
+function isDeterministicRejection(error: unknown): boolean {
+  return (
+    error instanceof HttpError &&
+    (error.status === 400 || error.status === 404 || error.status === 422)
+  );
+}
+
+export function clearPendingDisputeDecisions() {
+  pendingDecisions.clear();
+}
+
 interface DisputeDetailModalProps {
   dispute: AdminDisputeItem | null;
   detail: DisputeOrderDetail | null;
   isLoading: boolean;
   error: string | null;
   isSubmitting: boolean;
+  isCurrentDisputeReady: boolean;
   onRetry: () => void;
   hasNestedModalOpen?: boolean;
   onClose: () => void;
@@ -77,6 +130,7 @@ export default function DisputeDetailModal({
   isLoading,
   error,
   isSubmitting,
+  isCurrentDisputeReady,
   onRetry,
   hasNestedModalOpen = false,
   onClose,
@@ -87,39 +141,70 @@ export default function DisputeDetailModal({
     dispute?.disputePreviousStatus,
   );
 
+  const [pendingDecisionState, setPendingDecision] =
+    useState<PendingDecision | null>(() =>
+      dispute ? getPendingDecision(dispute.orderId, dispute.disputedAt) : null,
+    );
+  const inFlightRef = useRef(false);
   const [tab, setTab] = useState<Tab>("dispute");
   const [action, setAction] = useState<DisputeAction>(
-    initialCompleted ? "dismiss" : "resume_previous_state",
+    pendingDecisionState?.payload.action ??
+      (initialCompleted ? "dismiss" : "resume_previous_state"),
   );
-  const [refundAmountVnd, setRefundAmountVnd] = useState("");
-  const [note, setNote] = useState("");
+  const [refundAmountVnd, setRefundAmountVnd] = useState(
+    pendingDecisionState?.payload.refundAmountVnd ?? "",
+  );
+  const [note, setNote] = useState(
+    pendingDecisionState?.payload.resolutionNote ?? "",
+  );
   const [confirming, setConfirming] = useState(false);
   const [success, setSuccess] = useState("");
   const [actionError, setActionError] = useState("");
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const [submittedResolution, setSubmittedResolution] =
-    useState<DisputeResolutionSummary | null>(null);
-  const [idempotencyKey, setIdempotencyKey] = useState<string>(() =>
-    createIdempotencyKey(),
-  );
+    useState<SubmittedResolutionFallback | null>(null);
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const confirmDialogRef = useRef<HTMLDivElement>(null);
   const previewDialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const autoRefetchedSupersededIdRef = useRef<string | null>(null);
 
-  const activeResolutionBase =
-    submittedResolution ?? dispute?.resolution ?? null;
+  const currentStatus = detail?.status ?? dispute?.status;
+  const disputedAt = detail?.disputedAt ?? dispute?.disputedAt;
+  const isDisputed = currentStatus === "disputed";
+  const isDetailReady = Boolean(
+    dispute && detail?.id === dispute.orderId && !isLoading && !error,
+  );
+  const currentDisputedAtMs = toDisputedAtMs(disputedAt);
+  const serverResolution = dispute?.resolution ?? null;
+  const serverResolutionId = serverResolution?.resolutionId ?? null;
+  const isSubmittedFallbackValid = Boolean(
+    submittedResolution &&
+      !(isDetailReady && !isDisputed) &&
+      submittedResolution.disputedAtMs === currentDisputedAtMs &&
+      serverResolutionId === submittedResolution.replacesResolutionId &&
+      submittedResolution.resolutionId !== serverResolutionId,
+  );
+
+  // Nguồn chính là current resolution của BE; local state chỉ fallback tạm khi chờ refetch.
+  const activeResolutionBase = isSubmittedFallbackValid
+    ? submittedResolution
+    : serverResolution;
   const activeResolutionId = activeResolutionBase?.resolutionId;
 
   const resolutionQuery = useDisputeResolutionQuery(activeResolutionId);
-  const activeResolution: DisputeResolutionSummary | null =
-    resolutionQuery.data
-      ? {
-        ...activeResolutionBase,
-        ...resolutionQuery.data,
-      }
-      : activeResolutionBase;
+  const activeResolution = useMemo<DisputeResolutionSummary | null>(
+    () =>
+      resolutionQuery.data &&
+      resolutionQuery.data.resolutionId === activeResolutionId
+        ? {
+            ...activeResolutionBase,
+            ...resolutionQuery.data,
+          }
+        : activeResolutionBase,
+    [activeResolutionBase, activeResolutionId, resolutionQuery.data],
+  );
 
   const evidences = useMemo<UnifiedDisputeEvidence[]>(() => {
     const merged = new Map<string, UnifiedDisputeEvidence>();
@@ -286,15 +371,89 @@ export default function DisputeDetailModal({
     hasNestedModalOpen,
   ]);
 
+  const isSupersededResolution =
+    serverResolution?.state === "superseded" ||
+    Boolean(
+      activeResolutionId &&
+        resolutionQuery.data?.resolutionId === activeResolutionId &&
+        resolutionQuery.data?.state === "superseded",
+    );
+
+  // null chỉ hợp lệ khi bản ghi khiếu nại hiện hành đã được xác minh.
+  const isResolutionReady = activeResolutionBase === null
+    ? dispute?.resolution === null
+    : Boolean(
+      dispute &&
+      activeResolutionId &&
+      !isSupersededResolution &&
+      resolutionQuery.isSuccess &&
+      !resolutionQuery.isFetching &&
+      resolutionQuery.data?.resolutionId === activeResolutionId &&
+      resolutionQuery.data?.orderId === dispute.orderId &&
+      resolutionQuery.data?.state &&
+      resolutionQuery.data.state !== "superseded"
+    );
+
+  const isNewPendingCycle = Boolean(
+    pendingDecisionState &&
+      pendingDecisionState.disputedAtMs !== null &&
+      currentDisputedAtMs !== null &&
+      pendingDecisionState.disputedAtMs !== currentDisputedAtMs,
+  );
+  const isCommittedOrderTransition = Boolean(
+    pendingDecisionState && isDetailReady && !isDisputed,
+  );
+  const activeResolutionState = activeResolution?.state;
+  const resolvedActiveResolutionId = activeResolution?.resolutionId ?? null;
+  const isCommittedResolution = Boolean(
+    pendingDecisionState &&
+      isCurrentDisputeReady &&
+      isResolutionReady &&
+      activeResolution &&
+      (activeResolutionState === "refund_pending" ||
+        resolvedActiveResolutionId !== pendingDecisionState.baseResolutionId),
+  );
+  const isPendingDecisionStale =
+    isNewPendingCycle || isCommittedOrderTransition || isCommittedResolution;
+  const pendingDecision = isPendingDecisionStale ? null : pendingDecisionState;
+
+  // Tự refetch khi phát hiện bản ghi resolution đã bị superseded ở phiên khác.
+  useEffect(() => {
+    if (!disputeOrderId) return;
+
+    if (
+      activeResolutionId &&
+      isSupersededResolution &&
+      !isSubmitting &&
+      autoRefetchedSupersededIdRef.current !== activeResolutionId
+    ) {
+      autoRefetchedSupersededIdRef.current = activeResolutionId;
+      onRetry();
+    } else if (!isSupersededResolution) {
+      autoRefetchedSupersededIdRef.current = null;
+    }
+  }, [
+    disputeOrderId,
+    activeResolutionId,
+    isSupersededResolution,
+    isSubmitting,
+    onRetry,
+  ]);
+
+  // Đồng bộ xóa entry trong Map ngoài React khi pendingDecision hết hiệu lực.
+  useEffect(() => {
+    if (disputeOrderId && isPendingDecisionStale && !isSubmitting) {
+      pendingDecisions.delete(disputeOrderId);
+    }
+  }, [disputeOrderId, isPendingDecisionStale, isSubmitting]);
+
   if (!dispute) return null;
 
-  const currentStatus = detail?.status ?? dispute.status;
   const previousStatus =
     detail?.disputePreviousStatus ?? dispute.disputePreviousStatus;
   const paymentState = detail?.paymentState;
   const disputeReason = detail?.disputeReason ?? dispute.disputeReason;
   const disputeCategory = detail?.disputeCategory ?? dispute.disputeCategory;
-  const disputedAt = detail?.disputedAt ?? dispute.disputedAt;
   const completedAt = detail?.completedAt ?? dispute.completedAt;
 
   // Identify the initiator of the current dispute from the order history.
@@ -348,9 +507,14 @@ export default function DisputeDetailModal({
   const agreedPrice = Number(detail?.agreedPrice ?? dispute.agreedPrice);
 
   const isCompletedDispute = isCompletedOrderDispute(previousStatus);
-  const isDisputed = currentStatus === "disputed";
+
   const canResolve =
-    isDisputed && activeResolution?.state !== "refund_pending";
+    isDisputed &&
+    isDetailReady &&
+    isCurrentDisputeReady &&
+    isResolutionReady &&
+    dispute.resolution?.state !== "refund_pending" &&
+    activeResolution?.state !== "refund_pending";
 
   const trimmedRefund = refundAmountVnd.trim();
   const parsedRefundAmount = Number(trimmedRefund);
@@ -378,7 +542,26 @@ export default function DisputeDetailModal({
     trimmedNoteLength >= MIN_RESOLUTION_NOTE_LENGTH &&
     trimmedNoteLength <= MAX_RESOLUTION_NOTE_LENGTH;
 
+  const decisionFingerprint = JSON.stringify({
+    orderId: dispute.orderId,
+    disputedAt: Date.parse(disputedAt ?? ""),
+    action,
+    resolutionNote: note.trim(),
+    refundAmountVnd: action === "refund" ? trimmedRefund : null,
+  });
+  const hasChangedPendingDecision = Boolean(
+    pendingDecision && pendingDecision.fingerprint !== decisionFingerprint,
+  );
+  const canDiscardPendingDecision = Boolean(
+    pendingDecision &&
+      canResolve &&
+      !isSubmitting &&
+      (activeResolution?.resolutionId ?? null) ===
+        pendingDecision.baseResolutionId,
+  );
+
   const canSubmit =
+    !hasChangedPendingDecision &&
     canResolve &&
     isNoteValid &&
     !isSubmitting &&
@@ -392,9 +575,23 @@ export default function DisputeDetailModal({
 
   const resetAction = () => {
     setConfirming(false);
+    setActionError("");
+    if (pendingDecision) {
+      setAction(pendingDecision.payload.action);
+      setNote(pendingDecision.payload.resolutionNote);
+      setRefundAmountVnd(pendingDecision.payload.refundAmountVnd ?? "");
+      return;
+    }
     setNote("");
     setRefundAmountVnd("");
     setAction(isCompletedDispute ? "dismiss" : "resume_previous_state");
+  };
+
+  const discardPendingDecision = () => {
+    if (!canDiscardPendingDecision) return;
+    pendingDecisions.delete(dispute.orderId);
+    setPendingDecision(null);
+    setConfirming(false);
     setActionError("");
   };
 
@@ -413,28 +610,44 @@ export default function DisputeDetailModal({
   };
 
   const handleConfirm = async () => {
-    if (!canSubmit || !confirming) return;
-
+    if (!canSubmit || !confirming || inFlightRef.current) return;
+    const existing = getPendingDecision(dispute.orderId, disputedAt);
+    if (existing && existing.fingerprint !== decisionFingerprint) {
+      setActionError("Yêu cầu trước chưa được xác minh. Không thể thay đổi nội dung.");
+      return;
+    }
     setActionError("");
-
-    const payload: ResolveDisputePayload = {
+    const payload: ResolveDisputePayload = existing?.payload ?? {
       action,
       resolutionNote: note.trim(),
       ...(action === "refund" ? { refundAmountVnd: trimmedRefund } : {}),
-      ...(isCompletedDispute ? { idempotencyKey } : {}),
+      ...(isCompletedDispute ? { idempotencyKey: createIdempotencyKey() } : {}),
     };
+    if (isCompletedDispute) {
+      const saved: PendingDecision = {
+        disputedAtMs: toDisputedAtMs(disputedAt),
+        baseResolutionId: activeResolutionId ?? null,
+        fingerprint: decisionFingerprint,
+        payload,
+      };
+      pendingDecisions.set(dispute.orderId, saved);
+      setPendingDecision(saved);
+    }
+    inFlightRef.current = true;
 
     try {
       const response = await onResolveDispute(dispute.orderId, payload);
 
-      if (response.resolutionId || response.state) {
+      if (response.resolutionId) {
         setSubmittedResolution({
-          resolutionId: response.resolutionId ?? "",
+          resolutionId: response.resolutionId,
           orderId: response.id,
           action,
           state: response.state,
           resolutionNote: payload.resolutionNote,
           refundAmountVnd: response.refundAmountVnd ?? payload.refundAmountVnd,
+          disputedAtMs: currentDisputedAtMs,
+          replacesResolutionId: serverResolutionId,
         });
       }
 
@@ -449,14 +662,23 @@ export default function DisputeDetailModal({
       setConfirming(false);
       setNote("");
       setRefundAmountVnd("");
-      setIdempotencyKey(createIdempotencyKey());
+      pendingDecisions.delete(dispute.orderId);
+      setPendingDecision(null);
     } catch (submitError) {
       setConfirming(false);
+      if (isDeterministicRejection(submitError)) {
+        pendingDecisions.delete(dispute.orderId);
+        setPendingDecision(null);
+      }
       setActionError(
         submitError instanceof Error
           ? submitError.message
           : "Không thể giải quyết khiếu nại. Vui lòng thử lại.",
       );
+      // Parent đã refetch khiếu nại và chi tiết sau lỗi.
+      if (activeResolutionId) void resolutionQuery.refetch();
+    } finally {
+      inFlightRef.current = false;
     }
   };
 
@@ -623,8 +845,8 @@ export default function DisputeDetailModal({
                 type="button"
                 onClick={() => handleTabChange(item.value)}
                 className={`relative flex-1 shrink-0 cursor-pointer whitespace-nowrap px-2.5 py-3 text-[12px] font-medium transition-colors sm:flex-none sm:px-3 sm:text-[13px] ${FOCUS_RING} ${active
-                    ? "text-slate-900"
-                    : "text-slate-500 hover:text-slate-900"
+                  ? "text-slate-900"
+                  : "text-slate-500 hover:text-slate-900"
                   }`}
               >
                 <span className="inline-flex items-center justify-center gap-1.5">
@@ -666,8 +888,8 @@ export default function DisputeDetailModal({
         >
           <div
             className={`min-w-0 px-4 pt-5 sm:px-7 sm:pt-6 ${showFooter
-                ? "pb-5 sm:pb-6"
-                : "pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6"
+              ? "pb-5 sm:pb-6"
+              : "pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6"
               }`}
           >
             {isLoading && (
@@ -697,6 +919,61 @@ export default function DisputeDetailModal({
               </div>
             )}
 
+            {isDisputed && !isLoading && !error &&
+              (!isCurrentDisputeReady || !isResolutionReady) && (
+                <div role="status" className="mb-5 rounded-xl border border-amber-200 bg-amber-50 p-3 text-[13px] text-amber-800">
+                  {resolutionQuery.isFetching
+                    ? "Đang kiểm tra quyết định hiện hành..."
+                    : isSupersededResolution
+                      ? "Quyết định trước đã bị thay thế ở phiên xử lý khác. Đang đồng bộ quyết định mới nhất."
+                      : resolutionQuery.isError
+                        ? "Không thể tải quyết định hiện hành. Vui lòng thử lại."
+                        : "Chưa xác minh được thông tin khiếu nại hiện hành. Chưa thể gửi quyết định."}
+                  {!resolutionQuery.isFetching && (
+                    <button type="button" className="ml-2 font-semibold underline" onClick={() => {
+                      onRetry();
+                      if (activeResolutionId) void resolutionQuery.refetch();
+                    }}>
+                      Thử lại
+                    </button>
+                  )}
+                </div>
+              )}
+
+            {pendingDecision &&
+              !isSubmitting &&
+              isDisputed &&
+              !isSubmittedFallbackValid &&
+              activeResolution?.state !== "refund_pending" && (
+                <div role="status" className="mb-5 space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-[13px] text-amber-800">
+                  <p>Yêu cầu trước chưa nhận được kết quả xác nhận. Hệ thống giữ nguyên mã yêu cầu; chỉ có thể gửi lại đúng nội dung cũ khi dữ liệu đã được xác minh và trạng thái cho phép.</p>
+                  {hasChangedPendingDecision && (
+                    <p>Không thể gửi nội dung khác khi yêu cầu trước chưa được xác nhận.</p>
+                  )}
+                  <div className="flex flex-wrap gap-3">
+                    <button type="button" className="font-semibold underline" onClick={() => {
+                      setAction(pendingDecision.payload.action);
+                      setNote(pendingDecision.payload.resolutionNote);
+                      setRefundAmountVnd(pendingDecision.payload.refundAmountVnd ?? "");
+                      setConfirming(false);
+                    }}>Khôi phục nội dung đã gửi</button>
+                    <button type="button" className="font-semibold underline" onClick={() => {
+                      onRetry();
+                      if (activeResolutionId) void resolutionQuery.refetch();
+                    }}>Kiểm tra lại quyết định</button>
+                    {canDiscardPendingDecision && (
+                      <button
+                        type="button"
+                        className="font-semibold underline"
+                        onClick={discardPendingDecision}
+                      >
+                        Hủy yêu cầu cũ, nhập quyết định mới
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
             <div role="tabpanel" className="min-w-0">
               {tab === "dispute" && (
                 <>
@@ -718,8 +995,8 @@ export default function DisputeDetailModal({
                           <div
                             key={party.role}
                             className={`min-w-0 rounded-xl border p-3 ${isInitiator
-                                ? "border-orange-200 bg-orange-50/40"
-                                : "border-slate-200 bg-white"
+                              ? "border-orange-200 bg-orange-50/40"
+                              : "border-slate-200 bg-white"
                               }`}
                           >
                             <p className="text-[12px] font-medium text-slate-500">
@@ -758,7 +1035,8 @@ export default function DisputeDetailModal({
                     resolution={activeResolution}
                     isResolutionRefreshing={resolutionQuery.isFetching}
                     onRefreshResolution={() => {
-                      void resolutionQuery.refetch();
+                      onRetry();
+                      if (activeResolutionId) void resolutionQuery.refetch();
                     }}
                     isDisputed={isDisputed}
                     canResolve={canResolve}

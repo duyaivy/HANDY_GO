@@ -88,7 +88,8 @@ describe("Order dispute integration", () => {
     expect(mockPush).toHaveBeenCalledWith("/manager/complainits");
   });
 
-  it("reuses DisputeActionTab inside OrderDetailModal for completed-order disputes", () => {
+  it("navigates to /manager/complainits from OrderDetailModal dispute tab", () => {
+    const onViewDispute = vi.fn();
     const order: Order = {
       id: "11111111-1111-4111-8111-111111111111",
       orderCode: "ORD-20261130-TEST",
@@ -108,7 +109,19 @@ describe("Order dispute integration", () => {
     render(
       <OrderDetailModal
         order={order}
-        detail={null}
+        detail={{
+          id: order.id,
+          orderCode: order.orderCode,
+          customerUserId: order.customer,
+          workerUserId: order.worker,
+          serviceId: "44444444-4444-4444-8444-444444444444",
+          agreedPrice: "300000",
+          agreedScope: order.service,
+          addressText: order.address,
+          status: "disputed",
+          paymentState: "paid",
+          createdAt: order.createdAt,
+        }}
         history={[]}
         evidences={[]}
         isLoading={false}
@@ -118,12 +131,13 @@ describe("Order dispute integration", () => {
         onClose={vi.fn()}
         onViewUser={vi.fn()}
         onCancelOrder={vi.fn()}
-        onResolveDispute={vi.fn()}
+        onViewDispute={onViewDispute}
       />,
     );
 
-    expect(screen.getByText("Bác bỏ khiếu nại")).toBeInTheDocument();
-    expect(screen.getByText("Yêu cầu thợ làm lại")).toBeInTheDocument();
-    expect(screen.getByText("Hoàn tiền cho khách hàng")).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: /Chuyển đến quản lý khiếu nại/i }),
+    );
+    expect(onViewDispute).toHaveBeenCalledWith(order.id, order.orderCode);
   });
 });
