@@ -164,7 +164,7 @@ model PaymentAttempt {
   attemptedAt       DateTime            @default(now()) @map("attempted_at") @db.Timestamptz(6)
   completedAt       DateTime?           @map("completed_at") @db.Timestamptz(6)
   payment           Payment             @relation(fields: [paymentId], references: [id])
-  extraCharge       PaymentExtraCharge? @relation(fields: [extraChargeId], references: [id])
+  extraCharge       PaymentExtraCharge? @relation(fields: [extraChargeId], references: [id], onDelete: Restrict)
 
   nextRetryAt DateTime @default(now()) @map("next_retry_at") @db.Timestamptz(6)
 

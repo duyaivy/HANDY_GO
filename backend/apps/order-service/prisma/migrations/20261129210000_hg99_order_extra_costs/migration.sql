@@ -14,7 +14,7 @@ ALTER TABLE "order_service"."orders"
   CHECK ("extra_costs_total" >= 0);
 
 CREATE TABLE "order_service"."order_extra_costs" (
-  "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+  "id" UUID NOT NULL,
   "order_id" UUID NOT NULL,
   "item_name" VARCHAR(200) NOT NULL,
   "amount" DECIMAL(12, 2) NOT NULL,
