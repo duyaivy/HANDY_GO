@@ -67,7 +67,7 @@ class DatabaseIncidentTests(unittest.TestCase):
                     f"DATABASE_URL_{suffix}": f"postgresql://{service}_app:secret@pool.example/db_{service}",
                     f"DB_POOL_GROUP_{suffix}": "PRIMARY",
                     f"DB_POOL_REPLICAS_{suffix}": "1",
-                    f"DIRECT_URL_{suffix}": f"postgresql://{service}_ddl:secret@direct.example/db_{service}",
+                    f"DIRECT_URL_{suffix}": f"postgresql://{service}_ddl:secret@pool.example/db_{service}",
                     f"DB_DDL_VERIFIED_{suffix}": "true",
                 }
             )
@@ -90,6 +90,7 @@ class DatabaseIncidentTests(unittest.TestCase):
     def test_distinct_endpoints_have_independent_verified_budgets(self):
         values = self.values | {
             "DATABASE_URL_ORDER": "postgresql://other:secret@other.example/db_order",
+            "DIRECT_URL_ORDER": "postgresql://order_ddl:secret@other.example/db_order",
             "DB_POOL_GROUP_ORDER": "OTHER",
             "DB_POOL_LIMIT_OTHER": "15",
             "DB_POOL_RESERVE_OTHER": "2",
@@ -104,7 +105,7 @@ class DatabaseIncidentTests(unittest.TestCase):
             suffix = service.upper().replace("-", "_")
             schema = migration_schema(service)
             values[f"DATABASE_URL_{suffix}"] = f"postgresql://app:secret@pool.example/shared?schema={schema}"
-            values[f"DIRECT_URL_{suffix}"] = f"postgresql://ddl:secret@direct.example/shared?schema={schema}"
+            values[f"DIRECT_URL_{suffix}"] = f"postgresql://ddl:secret@pool.example/shared?schema={schema}"
 
         for run_migrations in (False, True):
             with self.subTest(run_migrations=run_migrations):
@@ -113,12 +114,12 @@ class DatabaseIncidentTests(unittest.TestCase):
                     plan["PRIMARY"]["application_connections"], len(SERVICES)
                 )
 
-    def test_migrations_cannot_target_a_different_database(self):
-        with self.assertRaisesRegex(ValueError, "same database name"):
-            validate_database_plan(
-                self.values | {"DIRECT_URL_ORDER": "postgresql://order_ddl:secret@direct.example/other"},
-                self.registry,
-            )
+    def test_offline_plan_accepts_different_host_port_and_database_names(self):
+        validate_database_plan(
+            self.values | {"DIRECT_URL_ORDER": "postgresql://order_ddl:secret@direct.example:5433/other"},
+            self.registry,
+            run_migrations=True,
+        )
 
     def test_invalid_missing_budget_and_ddl_values_fail_closed(self):
         for update in (
@@ -149,7 +150,7 @@ class DatabaseIncidentTests(unittest.TestCase):
             values["DB_POOL_TIMEOUT_MS"] = values["DB_POOL_IDLE_MS"] = blank or ""
             with self.subTest(blank=blank):
                 self.assertEqual(
-                    validate_database_plan(values, self.registry)[
+                    validate_database_plan(values, self.registry, run_migrations=True)[
                         "PRIMARY"
                     ]["application_connections"],
                     len(SERVICES),
@@ -236,12 +237,24 @@ class DatabaseIncidentTests(unittest.TestCase):
                     f"postgresql://{service}.tenant:secret@aws-0-region.pooler.supabase.com:{port}/db_{service}"
                 )
             validate_database_plan(values, self.registry)  # runtime accepts both modes
-            error = "dedicated migration role" if port == 5432 else "transaction pooler"
-            with self.assertRaisesRegex(ValueError, error):
+            if port == 5432:
                 validate_database_plan(values, self.registry, run_migrations=True)
-        validate_database_plan(values | {key: value for key, value in self.values.items()
-                                        if key.startswith("DIRECT_URL_")},
-                               self.registry, run_migrations=True)
+            else:
+                with self.assertRaisesRegex(ValueError, "transaction pooler"):
+                    validate_database_plan(values, self.registry, run_migrations=True)
+        for service in SERVICES:
+            suffix = service.upper().replace('-', '_')
+            values[f'DIRECT_URL_{suffix}'] = f'postgresql://{service}_ddl:secret@db.tenant.supabase.co:5432/db_{service}'
+        validate_database_plan(values, self.registry, run_migrations=True)
+        with self.assertRaisesRegex(ValueError, 'transaction pooler'):
+            validate_database_plan(
+                values | {'DIRECT_URL_AUTH': 'postgresql://auth_ddl:secret@db.tenant.supabase.co:6543/db_auth'},
+                self.registry, run_migrations=True,
+            )
+        validate_database_plan(
+            values | {'DIRECT_URL_AUTH': 'postgresql://auth:secret@db.tenant.supabase.co:5432/db_auth'},
+            self.registry, run_migrations=True,
+        )
 
     def test_selected_override_is_used_and_invalid_nonempty_override_is_rejected(self):
         values = self.values | {
@@ -298,6 +311,7 @@ class DatabaseIncidentTests(unittest.TestCase):
                     Path(directory),
                 )
                 (obj.bundle / "shared.env").write_text("NODE_ENV=production\n")
+                (obj.bundle / "compose.production.yml").write_bytes((PROD / "compose.production.yml").read_bytes())
                 obj.names = [name + "-service" for name in host.MIGRATIONS["vps2"]]
                 obj.manifest = {"run_migrations": True, "migration_image": "fixture"}
                 obj.owner = Mock(return_value={"previous": None})

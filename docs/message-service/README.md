@@ -1,21 +1,25 @@
-# Message Service — Phase 1
+# Message Service Documentation
 
-This directory is the entry point for the database foundation, API/event contracts, security decisions and Phase 2 handoff. It does not describe a deployed chat feature.
+Message Service provides conversation and real-time messaging interfaces. The records in this folder cover the database foundation, API and event contracts, integration, and production operations. [Service source](../../backend/apps/message-service/) · [System architecture](../architecture.md)
 
-| Document                                        | Purpose                                                                                                      |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| [Architecture and ADR](PHASE-1-ARCHITECTURE.md) | Actual ownership, lifecycle, identity, upload and database findings with code paths; decisions and conflicts |
-| [Implementation plan](IMPLEMENTATION-PLAN.md)   | Phase 1A–1E files, acceptance criteria, ownership and execution ledger                                       |
-| [Database design](DATABASE-DESIGN.md)           | Prisma models, SQL invariants, transactional ordering, least-privilege setup and disposable verification     |
-| [REST contracts](REST-API-CONTRACTS.md)         | Routes, shared envelope, pagination, errors and idempotent bid-scoped creation                               |
-| [OpenAPI](openapi.json)                         | Checked-in wire schemas and REST operations                                                                  |
-| [Socket.IO contracts](SOCKET-IO-CONTRACTS.md)   | Events, ACKs, path/namespace/rooms, typing and reconnect semantics                                           |
-| [Integration events](INTEGRATION-EVENTS.md)     | Existing producers versus proposed integrations, trusted authority, retries and ordering                     |
-| [Business rules](BUSINESS-RULES.md)             | Eligibility, lifecycle, historical access and anti-circumvention                                             |
-| [Security design](SECURITY-DESIGN.md)           | Authentication, authorization, media security, limits and logging                                            |
-| [Verification](PHASE-1-VERIFICATION.md)         | Exact commands, actual outcomes and the boundary between executable tests and future runtime tests           |
-| [Phase 2 handoff](PHASE-2-HANDOFF.md)           | Backend/Mobile work packages, dependencies and mock strategy                                                 |
+## Interfaces and data
 
-Portable shared source: `backend/libs/common/src/message-contracts/index.ts`. Database: `backend/foundations/message-service/prisma`. Run backend commands from `backend/`. Message Prisma commands require an explicit `DATABASE_URL_MESSAGE` or `DIRECT_URL_MESSAGE`; there is no automatic `.env` loading/shared URL fallback for this new foundation. Never use real/production credentials for verification. `node scripts/test-message-database.mjs` owns a disposable PostgreSQL container and accepts no external database URL.
+- [REST contracts](REST-API-CONTRACTS.md) and [OpenAPI definition](openapi.json)
+- [Socket.IO contracts](SOCKET-IO-CONTRACTS.md) and [integration events](INTEGRATION-EVENTS.md)
+- [Business rules](BUSINESS-RULES.md), [database design](DATABASE-DESIGN.md), and [security design](SECURITY-DESIGN.md)
 
-Public origin stays `https://handygo.duyaivy.id.vn`. Planned REST prefix is `/api/v1/conversations`; socket transport path is `/api/v1/chat/socket.io/`. Neither gateway nor Nginx routing is changed in Phase 1.
+## Operations
+
+- [Backend production runbook](../../backend/deploy/production/README.md) and [VPS4 provisioning notes](VPS4-PROVISIONING.md)
+- [Message Service deployment](PRODUCTION-DEPLOYMENT-RUNBOOK.md), [rollback](PRODUCTION-ROLLBACK-RUNBOOK.md), and [smoke tests](PRODUCTION-SMOKE-TEST.md)
+
+## Implementation history
+
+| Phase | Records |
+| --- | --- |
+| Phase 1 | [Architecture and decisions](PHASE-1-ARCHITECTURE.md), [implementation plan](IMPLEMENTATION-PLAN.md), [verification](PHASE-1-VERIFICATION.md), and [upstream review](upstream-review.md) |
+| Phase 2 | [Execution plan](PHASE-2-EXECUTION-PLAN.md), [implementation report](PHASE-2-IMPLEMENTATION-REPORT.md), [recovery report](PHASE-2-RECOVERY-REPORT.md), [verification](PHASE-2-VERIFICATION.md), and [handoff](PHASE-2-HANDOFF.md) |
+| Phase 3 | [Infrastructure handoff](PHASE-3-HANDOFF.md), [implementation report](PHASE-3-IMPLEMENTATION-REPORT.md), [verification](PHASE-3-VERIFICATION.md), and [final handoff](PHASE-3-FINAL-HANDOFF.md) |
+
+- [Upstream integration report](integration-task-report.md)
+- [NestJS refactor design](NESTJS-REFACTOR-DESIGN.md) and [refactor report](NESTJS-REFACTOR-REPORT.md)

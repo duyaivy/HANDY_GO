@@ -27,7 +27,7 @@
 ## 2. Phân tích nguyên nhân kỹ thuật gốc rễ (Root Cause Analysis)
 
 ### 2.1. Nút thêm ảnh chỉ dùng dữ liệu Mock tĩnh (Hardcoded Mock Assets)
-- Trong [`worker-job-complete-screen.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/worker/screens/worker-job-complete-screen.tsx) (dòng 51-54):
+- Trong [`worker-job-complete-screen.tsx`](../../mobile/src/features/orders/worker/screens/worker-job-complete-screen.tsx) (dòng 51-54):
   ```ts
   const handleAddSampleEvidence = () => {
     const nextUrl = SAMPLE_EVIDENCE_URLS[evidenceUrls.length % SAMPLE_EVIDENCE_URLS.length];
@@ -37,7 +37,7 @@
   Hàm này chỉ luân phiên thêm 2 đường dẫn ảnh Unsplash cố định trên mạng (`SAMPLE_EVIDENCE_URLS`). Mã nguồn hoàn toàn chưa gọi API của thư viện `expo-image-picker`.
 
 ### 2.2. Thiếu bước chuyển đổi Local URI sang Cloud Storage URL
-- Backend `order-service` tại [`orders.service.ts`](file:///d:/SCHOOL/PBL6/backend/apps/order-service/src/orders/orders.service.ts) (L930-965) quy định:
+- Backend `order-service` tại [`orders.service.ts`](../../backend/apps/order-service/src/orders/orders.service.ts) (L930-965) quy định:
   ```ts
   // Yêu cầu mediaUrl phải là URL web (Cloudinary/S3 HTTP URL)
   const evidence = await tx.orderEvidence.create({
@@ -128,10 +128,10 @@ Thông báo thành công & Điều hướng về danh sách công việc
 
 | STT | File đường dẫn | Vai trò & Nội dung thay đổi |
 |:---:|:---|:---|
-| 1 | [`mobile/src/features/orders/worker/screens/worker-job-complete-screen.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/worker/screens/worker-job-complete-screen.tsx) | Thay thế `handleAddSampleEvidence` bằng `ImagePicker` (chụp/chọn ảnh thật), xử lý pipeline upload ảnh lên storage trước khi nộp evidence và báo finish order. |
-| 2 | [`mobile/src/features/orders/worker/screens/worker-job-detail-screen.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/worker/screens/worker-job-detail-screen.tsx) | Đảm bảo nút chuyển sang màn hình nộp ảnh chỉ khả dụng khi đơn hợp lệ và nhắc nhở thợ bấm "Bắt đầu làm việc" trước khi nộp ảnh. |
-| 3 | [`mobile/src/features/orders/hooks/use-worker-jobs.ts`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/hooks/use-worker-jobs.ts) | Bổ sung hàm tiện ích hỗ trợ upload đồng thời nhiều bằng chứng và làm mới cache query chi tiết đơn hàng sau khi hoàn tất. |
-| 4 | [`mobile/src/features/orders/worker/__tests__/worker-jobs-screen.test.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/worker/__tests__/worker-jobs-screen.test.tsx) | Bổ sung test case kiểm thử chọn ảnh qua `ImagePicker`, nộp ảnh bằng chứng và xác nhận đơn chuyển sang trạng thái chờ nghiệm thu. |
+| 1 | [`mobile/src/features/orders/worker/screens/worker-job-complete-screen.tsx`](../../mobile/src/features/orders/worker/screens/worker-job-complete-screen.tsx) | Thay thế `handleAddSampleEvidence` bằng `ImagePicker` (chụp/chọn ảnh thật), xử lý pipeline upload ảnh lên storage trước khi nộp evidence và báo finish order. |
+| 2 | [`mobile/src/features/orders/worker/screens/worker-job-detail-screen.tsx`](../../mobile/src/features/orders/worker/screens/worker-job-detail-screen.tsx) | Đảm bảo nút chuyển sang màn hình nộp ảnh chỉ khả dụng khi đơn hợp lệ và nhắc nhở thợ bấm "Bắt đầu làm việc" trước khi nộp ảnh. |
+| 3 | [`mobile/src/features/orders/hooks/use-worker-jobs.ts`](../../mobile/src/features/orders/hooks/use-worker-jobs.ts) | Bổ sung hàm tiện ích hỗ trợ upload đồng thời nhiều bằng chứng và làm mới cache query chi tiết đơn hàng sau khi hoàn tất. |
+| 4 | [`mobile/src/features/orders/worker/__tests__/worker-jobs-screen.test.tsx`](../../mobile/src/features/orders/worker/__tests__/worker-jobs-screen.test.tsx) | Bổ sung test case kiểm thử chọn ảnh qua `ImagePicker`, nộp ảnh bằng chứng và xác nhận đơn chuyển sang trạng thái chờ nghiệm thu. |
 
 ---
 

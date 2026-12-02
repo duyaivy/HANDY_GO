@@ -26,7 +26,7 @@
 
 ## 2. Phân tích nguyên nhân gốc rễ kỹ thuật (Root Cause Analysis)
 
-Mã nguồn tại [`mobile/src/app/customer/booking/select-address.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/app/customer/booking/select-address.tsx) đang gặp 3 điểm xung đột nghiêm trọng:
+Mã nguồn tại [`mobile/src/app/customer/booking/select-address.tsx`](../../mobile/src/app/customer/booking/select-address.tsx) đang gặp 3 điểm xung đột nghiêm trọng:
 
 ```
 [Người dùng gõ chữ] ──► handleAddressInputChange(text)
@@ -153,9 +153,9 @@ Mã nguồn tại [`mobile/src/app/customer/booking/select-address.tsx`](file://
 
 | File đường dẫn | Vai trò & Hạng mục can thiệp |
 |:---|:---|
-| [`mobile/src/app/customer/booking/select-address.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/app/customer/booking/select-address.tsx) | Bổ sung `isInputFocusedRef`, `isProgrammaticMovingRef`, xử lý ngắt vòng lặp giữa `forwardGeocode` và `handleRegionChange`, bảo vệ bàn phím. |
-| [`mobile/src/components/map/handy-map.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/components/map/handy-map.tsx) | Đảm bảo callback `onRegionDidChange` trả về đầy đủ tọa độ và trạng thái tương tác mượt mà. |
-| [`mobile/src/app/customer/__tests__/customer-flow-screens.test.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/app/customer/__tests__/customer-flow-screens.test.tsx) | Bổ sung test case kiểm tra gõ text vào `booking-address-input` không bị xóa chữ và không kích hoạt `Keyboard.dismiss`. |
+| [`mobile/src/app/customer/booking/select-address.tsx`](../../mobile/src/app/customer/booking/select-address.tsx) | Bổ sung `isInputFocusedRef`, `isProgrammaticMovingRef`, xử lý ngắt vòng lặp giữa `forwardGeocode` và `handleRegionChange`, bảo vệ bàn phím. |
+| [`mobile/src/components/map/handy-map.tsx`](../../mobile/src/components/map/handy-map.tsx) | Đảm bảo callback `onRegionDidChange` trả về đầy đủ tọa độ và trạng thái tương tác mượt mà. |
+| [`mobile/src/app/customer/__tests__/customer-flow-screens.test.tsx`](../../mobile/src/app/customer/__tests__/customer-flow-screens.test.tsx) | Bổ sung test case kiểm tra gõ text vào `booking-address-input` không bị xóa chữ và không kích hoạt `Keyboard.dismiss`. |
 
 ---
 

@@ -30,8 +30,8 @@ Complete these manual verifications before launching the rollout:
   - `VPS4_HOST` = `<VPS4_PUBLIC_IP>`
   - `VPS4_SSH_KEY` = Private SSH key for user `deploy` on VPS4.
 - [ ] **Database Credentials Available**:
-  - `DATABASE_URL_MESSAGE` (Direct or transactional pooler with search_path=message).
-  - `DIRECT_URL_MESSAGE` (Direct session port 5432 for DDL Prisma migrations).
+  - `DATABASE_URL_MESSAGE` must allow `USAGE` on `message` and the required data access on existing and newly migrated tables. Prefer a least-privilege runtime role.
+  - `DIRECT_URL_MESSAGE` is the preferred migration URL. It must target the same database as the runtime URL. A separate DDL role is recommended. When it is unset, Prisma Migrate uses `DATABASE_URL_MESSAGE`. The effective migration endpoint must support DDL through a direct connection or session pooler.
   - `DB_DDL_VERIFIED_MESSAGE=true`.
   - `DB_POOL_LIMIT_PRIMARY=16`.
 
@@ -59,8 +59,8 @@ MESSAGE_JWT_ISSUER=handygo-auth
 MESSAGE_JWT_AUDIENCE=handygo-apps
 
 # --- Message Service Database & DDL ---
-DATABASE_URL_MESSAGE=postgresql://postgres.tenant:password@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres?schema=message
-DIRECT_URL_MESSAGE=postgresql://postgres.tenant:password@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres?schema=message
+DATABASE_URL_MESSAGE=postgresql://message_app.tenant:runtime-password@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres?schema=message
+DIRECT_URL_MESSAGE=postgresql://message_ddl.tenant:migration-password@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres?schema=message
 DB_DDL_VERIFIED_MESSAGE=true
 
 # --- RabbitMQ Settings ---
@@ -95,6 +95,7 @@ The release orchestrator executes the following automated phases:
 ### Phase 1: Preflight & Cryptographic Proof
 - Verifies admin dispatch authorization.
 - Validates candidate `shared.env` against `database_plan.py` (checks primary pool limit 16 and all DDL flags).
+- Preflight and post-start verification log `Security warning: PostgreSQL runtime role` when the runtime role has elevated privileges or role inspection is unavailable. Deployment can continue after this warning. Required database connection, identity, schema, and application SQL checks still apply.
 - Inspects pending transactions across all 4 hosts (`vps1`, `vps2`, `vps3`, `vps4`). All hosts must be pristine (`pending.json` absent).
 
 ### Phase 2: Digest Pinning & Release Bundle Distribution

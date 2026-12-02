@@ -2,9 +2,9 @@
 
 > **Dự án:** HANDY GO (PBL6) — Sprint 4  
 > **Jira Ticket:** `[HG-32] Order SERVICE` (Ticket HG-32, Epic: `Order`)  
-> **Tài liệu nguồn:** [`HG-32-Order_Service.pdf`](file:///d:/SCHOOL/PBL6/docs/order-service/HG-32-Order_Service.pdf)  
-> **Database DBML:** [`order-service-v2.dbml`](file:///d:/SCHOOL/PBL6/docs/dbml/order-service-v2.dbml)  
-> **Tài liệu đặc tả kỹ thuật chi tiết:** [`PLAN_ORDER_SERVICE.md`](file:///d:/SCHOOL/PBL6/docs/order-service/PLAN_ORDER_SERVICE.md)
+> **Tài liệu nguồn:** [`HG-32-Order_Service.pdf`](HG-32-Order_Service.pdf)<br>
+> **Database DBML:** [`order-service-v2.dbml`](../dbml/order-service-v2.dbml)<br>
+> **Tài liệu đặc tả kỹ thuật chi tiết:** [`PLAN_ORDER_SERVICE.md`](PLAN_ORDER_SERVICE.md)
 
 ---
 
