@@ -251,7 +251,7 @@ File: `backend/apps/api-gateway/src/proxy/proxy.constants.spec.ts`
 - `backend/apps/payment-service/test/integration/funded-wallet-refunds.int-spec.ts`: dùng DB Order/Payment/Wallet test và Wallet HTTP thật; hai yêu cầu Admin đồng thời chỉ tạo một resolution, Payment inbox nhận event đúng một lần, Wallet ghi sổ rồi Order consumer kết thúc tranh chấp, replay không tạo refund thứ hai. Kiểm tra unique constraint `(orderId, disputedAt)` trên PostgreSQL.
 - `backend/apps/payment-service/test/integration/cross-service-transport.int-spec.ts`: phát quyết định Order và kết quả Payment qua RabbitMQ thật, kiểm tra Order giữ `disputed` cho đến kết quả Wallet rồi chuyển `completed`/`refunded`; kiểm tra SQL backfill `first_completed_at` lặp lại, không ghi đè mốc đã có hoặc điền khi `completed_at` null.
 - `backend/apps/payment-service/test/integration/payment-query.int-spec.ts`: nạp `ConfigModule` trong test harness để `PaymentInternalController` được khởi tạo; phục hồi sáu ca HTTP query đã fail trong lần chạy tích hợp đầu.
-- Cập nhật `docs/HG-82/TASK-4-TESTING-AND-VERIFICATION.md`: sửa mốc biên chính xác 168 giờ, mã lỗi của người không phải khách, bổ sung đường dẫn các suite, lệnh chạy và kết quả thực tế. File Task 4 trước đó là tài liệu local chưa được tracking; commit Task 4 đưa vào repository.
+- Cập nhật `docs/hg-82/TASK-4-TESTING-AND-VERIFICATION.md`: sửa mốc biên chính xác 168 giờ, mã lỗi của người không phải khách, bổ sung đường dẫn các suite, lệnh chạy và kết quả thực tế. File Task 4 trước đó là tài liệu local chưa được tracking; commit Task 4 đưa vào repository.
 
 ### 6.2. Kết quả ngày 21/11/2026
 

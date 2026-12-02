@@ -26,7 +26,7 @@
     - `PaymentApi.getMyPayments({ page: 1, limit: 100 }, signal)`
     - `WalletApi.getMyTransactions({ page: 1, limit: 100 }, signal)`
   - Giảm số lượng request từ `N + M` requests (tăng dần theo thời gian hoạt động của thợ) xuống cố định **2 requests song song**.
-  - Giới hạn mảng `transactions` trả về cho dashboard ví đúng **5 giao dịch mới nhất** (`transactions.slice(0, 5)`), phù hợp với hiển thị tại màn hình [WorkerWalletScreen](file:///mobile/src/features/wallet/worker/screens/worker-wallet-screen.tsx#L32).
+  - Giới hạn mảng `transactions` trả về cho dashboard ví đúng **5 giao dịch mới nhất** (`transactions.slice(0, 5)`), phù hợp với hiển thị tại màn hình [WorkerWalletScreen](../../mobile/src/features/wallet/worker/screens/worker-wallet-screen.tsx#L32).
   - Tăng `staleTime` từ `30000` (30 giây) lên `60000` (1 phút) để giảm thiểu các lần tự động refetch ngầm không cần thiết.
 
 ### 2.2. Tách riêng hook phân trang `useWorkerCashPayments`
@@ -35,7 +35,7 @@
   - Tách luồng quản lý đơn tiền mặt chờ xác nhận ra khỏi dashboard tài chính tổng hợp.
   - Sử dụng `useInfiniteQuery` với kích thước trang chuẩn `CASH_PAYMENTS_PAGE_SIZE = 15`.
   - Chỉ fetch trang tiếp theo khi người dùng chủ động cuộn xuống cuối danh sách.
-  - Cập nhật [wallet-query-keys.ts](file:///mobile/src/features/wallet/hooks/wallet-query-keys.ts) bổ sung key quản lý cache riêng biệt `workerCashPayments(userId)`.
+  - Cập nhật [wallet-query-keys.ts](../../mobile/src/features/wallet/hooks/wallet-query-keys.ts) bổ sung key quản lý cache riêng biệt `workerCashPayments(userId)`.
 
 ### 2.3. Tối ưu màn hình `WorkerCashPaymentsScreen`
 - **File**: `mobile/src/features/wallet/worker/screens/worker-cash-payments-screen.tsx`

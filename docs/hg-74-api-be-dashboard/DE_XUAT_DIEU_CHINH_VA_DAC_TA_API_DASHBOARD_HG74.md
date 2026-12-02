@@ -230,7 +230,6 @@ flowchart TD
    CREATE INDEX IF NOT EXISTS idx_orders_completed_service 
    ON order_service.orders (completed_at, service_id) 
    WHERE status = 'completed';
-   ```
 
    -- Thống kê doanh thu theo ngày hoàn thành đơn hàng
    CREATE INDEX IF NOT EXISTS idx_orders_completed_revenue 

@@ -138,4 +138,4 @@ Trên database cũ, `prisma migrate deploy` chỉ áp dụng các migration chư
 - [x] Task 2 trả projection phán quyết hiện tại; Task 3 có test tích hợp Order–Payment–Wallet test, cùng test HTTP 202, idempotency, mã lỗi và trạng thái chờ.
 - [x] Không đánh dấu refund đã xác nhận trên app/deploy từ kết quả test local; migration chỉ chạy trên DB test tạm, không thay đổi môi trường deploy.
 - [ ] Xác minh notification/tracking HG-82 qua broker và timeline trên app/deploy khi có môi trường nghiệm thu tương ứng.
-- [x] Tuân thủ [AGENTS.md](../../AGENTS.md): chỉ sửa/commit local trên nhánh HG-82, không push hay tạo PR.
+- [x] Tuân thủ hướng dẫn của đợt triển khai HG-82: chỉ sửa/commit local trên nhánh HG-82, không push hay tạo PR.

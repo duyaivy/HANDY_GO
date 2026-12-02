@@ -1,4 +1,15 @@
-# HG-63 Follow-up: Danh sách Task Sửa lỗi & Hoàn thiện
+# Mobile Interface Follow-up (HG-63)
+
+This folder records follow-up work on booking, bidding, and order screens after PR #56.
+
+## Reference documents
+
+- [Implementation summary](BAO_CAO_TONG_HOP_HG_63_FOLLOWUP.md) and [mobile verification guide](HUONG-DAN-KIEM-THU-MOBILE.md)
+- [PR #62 review on 2026-11-06](PR62_HANDYGO_MOBILE_REVIEW_2026-11-06.md) and [follow-up on 2026-11-08](PR62_REVIEW_2026-11-08.md)
+
+## Original task register
+
+The original task status and implementation notes follow.
 
 > 📊 **Báo cáo tổng hợp nghiệm thu:** [BÁO CÁO TỔNG HỢP HG-63 FOLLOW-UP](./BAO_CAO_TONG_HOP_HG_63_FOLLOWUP.md)  
 > 🧪 **Hướng dẫn kiểm thử thực tế trên Mobile:** [HƯỚNG DẪN KIỂM THỬ MOBILE](./HUONG-DAN-KIEM-THU-MOBILE.md)  
@@ -7,15 +18,15 @@ Thư mục này quản lý toàn bộ các task sửa lỗi và hoàn thiện ti
 
 ---
 
-## 1. Thông tin nhánh & Ngữ cảnh
+### 1. Thông tin nhánh & Ngữ cảnh
 - **Branch:** `bugfix/HG-63-ui_mobile_app-followup`
 - **Base:** `main` (commit sau khi merge PR #56)
 - **PR gốc:** [PR #56](https://github.com/duyaivy/HANDY_GO/pull/56) (`bugfix/HG-63-ui_mobile_app`)
-- **Tài liệu gốc:** [`docs/ui-mobile-app/`](../ui-mobile-app/)
+- **Tài liệu gốc:** `docs/ui-mobile-app/` tại thời điểm triển khai HG-63.
 
 ---
 
-## 2. Danh mục chi tiết 11 Task cần xử lý
+### 2. Danh mục chi tiết 11 Task cần xử lý
 
 | Mã Task | Tên công việc / Lỗi cần xử lý | File tài liệu chi tiết | Nhóm file code chính | Trạng thái |
 |:---:|:---|:---:|:---|:---:|
@@ -33,7 +44,7 @@ Thư mục này quản lý toàn bộ các task sửa lỗi và hoàn thiện ti
 
 ---
 
-## 3. Lộ trình thực hiện khuyến nghị
+### 3. Lộ trình thực hiện khuyến nghị
 ```
 [Giai đoạn 1: UI Cài đặt & Danh sách Đơn]
   ├── TASK-03: Bỏ hẳn màu nhấn giữ trang hồ sơ (Độc lập, rủi ro thấp)
@@ -63,6 +74,6 @@ Thư mục này quản lý toàn bộ các task sửa lỗi và hoàn thiện ti
 
 ---
 
-## 4. Hướng dẫn kiểm thử & Nghiệm thu
+### 4. Hướng dẫn kiểm thử & Nghiệm thu
 Xem tài liệu hướng dẫn chi tiết từng bước kiểm tra thực tế trên ứng dụng Mobile:
 👉 **[Hướng Dẫn Kiểm Thử & Nghiệm Thu Mobile](./HUONG-DAN-KIEM-THU-MOBILE.md)**

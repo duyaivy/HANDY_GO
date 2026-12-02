@@ -404,9 +404,9 @@ mobile/src/features/wallet/hooks/__tests__/worker-wallet-hooks.test.tsx
 ### 9.4. Tài liệu — 3 file, gồm báo cáo này
 
 ```text
-docs/HG-71-mobile-app-payment-wallet/PHAN-7-E2E-TESTING-AND-POLISH.md
-docs/HG-71-mobile-app-payment-wallet/LOCAL-DOCKER.md
-docs/HG-71-mobile-app-payment-wallet/BAO-CAO-TIEN-DO-VA-LOI-CON-LAI-2026-11-21.md
+docs/hg-71-mobile-app-payment-wallet/PHAN-7-E2E-TESTING-AND-POLISH.md
+docs/hg-71-mobile-app-payment-wallet/LOCAL-DOCKER.md
+docs/hg-71-mobile-app-payment-wallet/BAO-CAO-TIEN-DO-VA-LOI-CON-LAI-2026-11-21.md
 ```
 
 Tổng inventory: **1 backend + 10 runtime mobile + 14 tests + 3 tài liệu = 28 file**. Không có flow/config Maestro hoặc bộ Docker/seed cá nhân trong commit bàn giao.

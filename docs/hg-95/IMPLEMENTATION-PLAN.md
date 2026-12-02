@@ -92,7 +92,7 @@ export type ServiceSuggestionGroup = {
 5. **Unit Tests Mobile & Cập nhật Baseline**
    - Tạo `mobile/src/features/orders/customer/utils/__tests__/service-issue-suggestions.test.ts`.
    - Cập nhật & mở rộng `customer-booking-service-name-and-description.test.tsx`.
-   - Cập nhật bảng đối chiếu Before/After trong `docs/HG-95/CURRENT-STATE-AND-BASELINE.md`.
+   - Cập nhật bảng đối chiếu Before/After trong `docs/hg-95/CURRENT-STATE-AND-BASELINE.md`.
 6. **Verify Chặng 2**
    - Chạy Jest cho toàn bộ test booking & suggestion utils.
    - `pnpm run type-check && pnpm run lint`.

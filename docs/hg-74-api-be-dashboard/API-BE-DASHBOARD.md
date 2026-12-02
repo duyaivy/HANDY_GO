@@ -5,7 +5,7 @@
 > **Người yêu cầu:** Trần Tâm Như  
 > **Ngày cập nhật:** 14/11/2026  
 > **Trạng thái:** Đã rà soát & Điều chỉnh hoàn thiện  
-> **Tài liệu gốc:** [API-BE-DASHBOARD.pdf](file:///D:/SCHOOL/PBL6/docs/HG-74-API-BE-DASHBOARD/API-BE-DASHBOARD.pdf)
+> **Tài liệu gốc:** [API-BE-DASHBOARD.pdf](API-BE-DASHBOARD.pdf)
 
 ---
 

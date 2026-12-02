@@ -4,7 +4,7 @@
 > **Nhánh phát triển:** `feature/HG-64-integrate-tracking-service-into-order-service`  
 > **Ngày lập kế hoạch:** 06/11/2026  
 > **Tài liệu tham chiếu:**
-> - Báo cáo rà soát hiện trạng: [`docs/HG-64/BAO_CAO_KIEM_TRA_TICH_HOP_TRACKING_ORDER.md`](BAO_CAO_KIEM_TRA_TICH_HOP_TRACKING_ORDER.md)
+> - Báo cáo rà soát hiện trạng: [`docs/hg-64/BAO_CAO_KIEM_TRA_TICH_HOP_TRACKING_ORDER.md`](BAO_CAO_KIEM_TRA_TICH_HOP_TRACKING_ORDER.md)
 > - Báo cáo kỹ thuật Tracking Service: [`docs/HG47_TRACKING_SERVICE.md`](../HG47_TRACKING_SERVICE.md)
 > - Thiết kế DBML v2: [`docs/dbml/tracking-service-v2.dbml`](../dbml/tracking-service-v2.dbml)
 > - Hướng dẫn Smart Interop: [`docs/order-service/SMART_INTEROP_INTEGRATION_GUIDE.md`](../order-service/SMART_INTEROP_INTEGRATION_GUIDE.md)
@@ -201,7 +201,7 @@ Mục tiêu: Đảm bảo độ tin cậy tuyệt đối trước khi đóng tic
 - [x] **Bước 5.3: Hoàn thiện tài liệu và cập nhật `AGENTS.md`**
   - **Mô tả:**
     - Cập nhật tài liệu [`backend/AGENTS.md`](../../backend/AGENTS.md) ghi nhận hoàn tất các điểm tích hợp.
-    - Cập nhật [`docs/HG-64/README.md`](README.md) đánh dấu hoàn thành 100%.
+    - Cập nhật [`docs/hg-64/README.md`](README.md) đánh dấu hoàn thành 100%.
     - Cập nhật [`docs/order-service/SMART_INTEROP_INTEGRATION_GUIDE.md`](../order-service/SMART_INTEROP_INTEGRATION_GUIDE.md) chuyển trạng thái điểm neo Tracking từ "Fallback" sang "Live Production".
   - **Tiêu chí chấp thuận:** 100% hồ sơ tài liệu và checklist được cập nhật đầy đủ. *(Đã hoàn thành - Commit `7ae0b85`)*
 

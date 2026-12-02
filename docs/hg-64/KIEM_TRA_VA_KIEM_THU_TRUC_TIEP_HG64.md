@@ -16,7 +16,7 @@
 | HG64-03 | Đạt ở mức mã nguồn và unit/contract test | Confirm/start/finish chỉ phát `order.status.changed`; Tracking và mobile nhận `AWAITING_CONFIRMATION`; Notification có test event. | Chưa chạy luồng API → outbox → broker → Gateway SSE với dịch vụ thật. |
 | HG64-04 | Đã triển khai, còn bước vận hành | Migration `rejected_tracking_events`, upsert trước ACK, replay CLI, test quarantine/redelivery và log `[REJECTED_TRACKING_EVENTS_ALERT]`. | Test PostgreSQL thật chưa chạy ở lần rà soát này; chưa thấy cấu hình chuyển log cảnh báo vào hệ thống alert vận hành. |
 | HG64-05 | **Chưa hoàn thành tiêu chí nghiệm thu** | Compose, suite `order-to-tracking.compose.spec.ts` và job `tracking-integration`/`CI Gate` đã được khai báo; config và TypeScript của suite hợp lệ. | Docker daemon máy rà soát không chạy; nhánh chưa có PR nên chưa có pipeline PR xanh. |
-| HG64-06 | Đạt ở mức mã nguồn và tài liệu | `EVENT_PATTERNS`, ba payload type chung, contract test và link tương đối trong `docs/HG-64/`. README/báo cáo đã phân biệt test cục bộ với nghiệm thu thật. | Kết luận production vẫn phụ thuộc HG64-05. |
+| HG64-06 | Đạt ở mức mã nguồn và tài liệu | `EVENT_PATTERNS`, ba payload type chung, contract test và link tương đối trong `docs/hg-64/`. README/báo cáo đã phân biệt test cục bộ với nghiệm thu thật. | Kết luận production vẫn phụ thuộc HG64-05. |
 
 ### Bằng chứng đã chạy ở lần rà soát này
 
@@ -213,8 +213,8 @@ pnpm exec vitest run apps/order-service/test/order-tracking-contract.spec.ts app
 pnpm run typecheck
 Set-Location ..
 $fileScheme = 'file:' + ('/' * 3)
-$links = rg -n $fileScheme docs/HG-64
-if ($LASTEXITCODE -eq 1) { 'PASS: không còn link gắn máy cá nhân trong docs/HG-64' } else { $links; throw 'Còn link gắn máy cá nhân hoặc rg lỗi' }
+$links = rg -n $fileScheme docs/hg-64
+if ($LASTEXITCODE -eq 1) { 'PASS: không còn link gắn máy cá nhân trong docs/hg-64' } else { $links; throw 'Còn link gắn máy cá nhân hoặc rg lỗi' }
 ```
 
 **Kiểm tra pass:** contract test của `order.created`, `order.status.changed`, `service_request.bidding_closed` pass, publisher dùng cùng tên trong `EVENT_PATTERNS`, các test producer pass, TypeScript không lỗi và không còn link máy cá nhân. Đối chiếu [README HG-64](./README.md), [báo cáo](./BAO_CAO_KIEM_TRA_TICH_HOP_TRACKING_ORDER.md), `backend/README.md`, `backend/deploy/production/README.md`: tất cả phải ghi rõ E2E/CI còn chờ nếu chưa có bằng chứng xanh.

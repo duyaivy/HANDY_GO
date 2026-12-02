@@ -106,16 +106,16 @@ sequenceDiagram
 
 | Mã Task | Hạng mục công việc | Chi tiết triển khai kỹ thuật | File mã nguồn chính |
 | :---: | :--- | :--- | :--- |
-| **ORD-01** | **Thiết kế Database & State Machine** | Thiết kế schema độc lập `order_service` trên PostgreSQL với 8 bảng: `service_requests`, `request_media`, `booking_proposals`, `orders`, `order_evidences`, `order_status_history`, `outbox_events`, `consumed_events`. Tích hợp Transactional Outbox Pattern & Idempotent Inbox. | [`schema.prisma`](file:///d:/SCHOOL/PBL6/backend/apps/order-service/prisma/schema.prisma)<br>Migration: `20261023000000_init_order_service` |
-| **ORD-02** | **CRUD Service Request** | Quản lý vòng đời yêu cầu dịch vụ: tạo nháp, sửa, hủy yêu cầu. Quản lý danh sách Cloudinary media URL từ Gateway (không nhận multipart stream trực tiếp vào Order Service). | [`service-requests.service.ts`](file:///d:/SCHOOL/PBL6/backend/apps/order-service/src/service-requests/service-requests.service.ts)<br>[`service-requests.controller.ts`](file:///d:/SCHOOL/PBL6/backend/apps/order-service/src/service-requests/service-requests.controller.ts) |
-| **ORD-03** | **Quản lý Hạn chót & Background Scheduler** | Xuất bản yêu cầu dịch vụ (`publish`), tự động tính `biddingClosesAt = now + 24h` và `selectionExpiresAt = now + 48h`. Xây dựng cron worker `order-deadline-scheduler` chạy nền định kỳ mỗi 60 giây quét tự động đóng bid hoặc hết hạn request. | [`order-deadline-scheduler.service.ts`](file:///d:/SCHOOL/PBL6/backend/apps/order-service/src/service-requests/workers/order-deadline-scheduler.service.ts) |
-| **ORD-04** | **Booking Proposal Creation** | Khách hàng tạo đề xuất đàm phán gửi thợ từ kết quả đấu thầu (`sourceBidId`) hoặc gợi ý AI (`sourceMatchResultId`) với ràng buộc loại trừ XOR. Kiểm soát chặt chẽ hạn proposal không vượt quá hạn request. | [`booking-proposals.service.ts`](file:///d:/SCHOOL/PBL6/backend/apps/order-service/src/booking-proposals/booking-proposals.service.ts) |
-| **ORD-05** | **Đàm phán báo giá bất biến (Negotiation & Revisions)** | Hỗ trợ thợ yêu cầu sửa điều khoản (`request-changes`) kèm ghi chú. Khách tạo đề xuất sửa đổi mới (Revision 2, 3...) trỏ về `supersedesProposalId`. Duy trì toàn bộ lịch sử đàm phán, cấm sửa đè dữ liệu cũ. Hỗ trợ từ chối (`reject`) và rút lại (`withdraw`). | [`booking-proposals.service.ts`](file:///d:/SCHOOL/PBL6/backend/apps/order-service/src/booking-proposals/booking-proposals.service.ts) |
-| **ORD-06** | **Chốt đơn nguyên tử (Worker Accept & Atomic ACID)** | Sử dụng Khóa bi quan (Pessimistic Lock) và giao dịch CSDL ACID duy nhất. Khi Thợ chấp thuận proposal: tự động tạo đơn hàng chính thức (`ORD-YYYYMMDD-XXXX`), chuyển proposal thành `finalized`, đánh dấu các proposal khác là `superseded`, chuyển Request sang `converted_to_order`. Ngăn chặn hoàn toàn **Double Order Creation** nhờ ràng buộc `UNIQUE` trên `orders.service_request_id`. | [`orders.service.ts`](file:///d:/SCHOOL/PBL6/backend/apps/order-service/src/orders/orders.service.ts#L100-L240) |
-| **ORD-07** | **Vòng đời thực thi đơn hàng (Execution Lifecycle)** | Điều khiển quá trình chuyển trạng thái: `created` $\to$ `confirmed` $\to$ `in_progress` $\to$ `awaiting_customer_confirmation` $\to$ `completed`. Hỗ trợ Khách hàng yêu cầu thợ sửa lại (`request-rework`) kèm lý do đưa đơn quay lại `in_progress`. | [`orders.service.ts`](file:///d:/SCHOOL/PBL6/backend/apps/order-service/src/orders/orders.service.ts#L300-L550) |
-| **ORD-08** | **Tra cứu, Lịch sử Trạng thái & Tranh chấp (Dispute)** | Phân quyền tra cứu chi tiết đơn và danh sách đơn theo vai trò (`CUSTOMER`, `WORKER`, `ADMIN`). Ghi nhận từng bước chuyển trạng thái vào `order_status_history`. Cho phép mở khiếu nại tranh chấp (`disputed`). Admin can thiệp xử lý với 3 hướng: `resume_previous_state`, `cancel`, hoặc `complete`. | [`orders.service.ts`](file:///d:/SCHOOL/PBL6/backend/apps/order-service/src/orders/orders.service.ts)<br>[`admin-orders.controller.ts`](file:///d:/SCHOOL/PBL6/backend/apps/order-service/src/orders/admin-orders.controller.ts) |
-| **ORD-09** | **Tích hợp Liên phân hệ & Sự kiện RabbitMQ** | Xây dựng Internal APIs bảo vệ bằng `x-internal-secret` (`bidding-eligibility`, `payment-eligibility` trả về `agreedPrice` chuỗi Decimal chuẩn kế toán). Outbox Publisher định kỳ bắn sự kiện `order.created`, `order.completed` lên RabbitMQ `handy-go.events`. Idempotent Consumer tiếp nhận `payment.succeeded`/`failed`. | [`internal-order.controller.ts`](file:///d:/SCHOOL/PBL6/backend/apps/order-service/src/internal/internal-order.controller.ts)<br>[`order-outbox-publisher.service.ts`](file:///d:/SCHOOL/PBL6/backend/apps/order-service/src/common/outbox/order-outbox-publisher.service.ts)<br>[`payment-events.consumer.ts`](file:///d:/SCHOOL/PBL6/backend/apps/order-service/src/consumers/payment-events.consumer.ts) |
-| **ORD-10** | **Quản lý Bằng chứng Nghiệm thu (Evidence)** | Thợ tải ảnh/video hiện trường trước và sau thi công lên Cloudinary và lưu link vào `order_evidences`. Bắt buộc phải có ít nhất 1 bằng chứng nghiệm thu thì hệ thống mới cho phép gọi API `finish` để báo xong việc. | [`orders.service.ts`](file:///d:/SCHOOL/PBL6/backend/apps/order-service/src/orders/orders.service.ts#L650-L750) |
+| **ORD-01** | **Thiết kế Database & State Machine** | Thiết kế schema độc lập `order_service` trên PostgreSQL với 8 bảng: `service_requests`, `request_media`, `booking_proposals`, `orders`, `order_evidences`, `order_status_history`, `outbox_events`, `consumed_events`. Tích hợp Transactional Outbox Pattern & Idempotent Inbox. | [`schema.prisma`](../../backend/apps/order-service/prisma/schema.prisma)<br>Migration: `20261023000000_init_order_service` |
+| **ORD-02** | **CRUD Service Request** | Quản lý vòng đời yêu cầu dịch vụ: tạo nháp, sửa, hủy yêu cầu. Quản lý danh sách Cloudinary media URL từ Gateway (không nhận multipart stream trực tiếp vào Order Service). | [`service-requests.service.ts`](../../backend/apps/order-service/src/service-requests/service-requests.service.ts)<br>[`service-requests.controller.ts`](../../backend/apps/order-service/src/service-requests/service-requests.controller.ts) |
+| **ORD-03** | **Quản lý Hạn chót & Background Scheduler** | Xuất bản yêu cầu dịch vụ (`publish`), tự động tính `biddingClosesAt = now + 24h` và `selectionExpiresAt = now + 48h`. Xây dựng cron worker `order-deadline-scheduler` chạy nền định kỳ mỗi 60 giây quét tự động đóng bid hoặc hết hạn request. | [`order-deadline-scheduler.service.ts`](../../backend/apps/order-service/src/service-requests/workers/order-deadline-scheduler.service.ts) |
+| **ORD-04** | **Booking Proposal Creation** | Khách hàng tạo đề xuất đàm phán gửi thợ từ kết quả đấu thầu (`sourceBidId`) hoặc gợi ý AI (`sourceMatchResultId`) với ràng buộc loại trừ XOR. Kiểm soát chặt chẽ hạn proposal không vượt quá hạn request. | [`booking-proposals.service.ts`](../../backend/apps/order-service/src/booking-proposals/booking-proposals.service.ts) |
+| **ORD-05** | **Đàm phán báo giá bất biến (Negotiation & Revisions)** | Hỗ trợ thợ yêu cầu sửa điều khoản (`request-changes`) kèm ghi chú. Khách tạo đề xuất sửa đổi mới (Revision 2, 3...) trỏ về `supersedesProposalId`. Duy trì toàn bộ lịch sử đàm phán, cấm sửa đè dữ liệu cũ. Hỗ trợ từ chối (`reject`) và rút lại (`withdraw`). | [`booking-proposals.service.ts`](../../backend/apps/order-service/src/booking-proposals/booking-proposals.service.ts) |
+| **ORD-06** | **Chốt đơn nguyên tử (Worker Accept & Atomic ACID)** | Sử dụng Khóa bi quan (Pessimistic Lock) và giao dịch CSDL ACID duy nhất. Khi Thợ chấp thuận proposal: tự động tạo đơn hàng chính thức (`ORD-YYYYMMDD-XXXX`), chuyển proposal thành `finalized`, đánh dấu các proposal khác là `superseded`, chuyển Request sang `converted_to_order`. Ngăn chặn hoàn toàn **Double Order Creation** nhờ ràng buộc `UNIQUE` trên `orders.service_request_id`. | [`orders.service.ts`](../../backend/apps/order-service/src/orders/orders.service.ts#L100-L240) |
+| **ORD-07** | **Vòng đời thực thi đơn hàng (Execution Lifecycle)** | Điều khiển quá trình chuyển trạng thái: `created` $\to$ `confirmed` $\to$ `in_progress` $\to$ `awaiting_customer_confirmation` $\to$ `completed`. Hỗ trợ Khách hàng yêu cầu thợ sửa lại (`request-rework`) kèm lý do đưa đơn quay lại `in_progress`. | [`orders.service.ts`](../../backend/apps/order-service/src/orders/orders.service.ts#L300-L550) |
+| **ORD-08** | **Tra cứu, Lịch sử Trạng thái & Tranh chấp (Dispute)** | Phân quyền tra cứu chi tiết đơn và danh sách đơn theo vai trò (`CUSTOMER`, `WORKER`, `ADMIN`). Ghi nhận từng bước chuyển trạng thái vào `order_status_history`. Cho phép mở khiếu nại tranh chấp (`disputed`). Admin can thiệp xử lý với 3 hướng: `resume_previous_state`, `cancel`, hoặc `complete`. | [`orders.service.ts`](../../backend/apps/order-service/src/orders/orders.service.ts)<br>[`admin-orders.controller.ts`](../../backend/apps/order-service/src/orders/admin-orders.controller.ts) |
+| **ORD-09** | **Tích hợp Liên phân hệ & Sự kiện RabbitMQ** | Xây dựng Internal APIs bảo vệ bằng `x-internal-secret` (`bidding-eligibility`, `payment-eligibility` trả về `agreedPrice` chuỗi Decimal chuẩn kế toán). Outbox Publisher định kỳ bắn sự kiện `order.created`, `order.completed` lên RabbitMQ `handy-go.events`. Idempotent Consumer tiếp nhận `payment.succeeded`/`failed`. | [`internal-order.controller.ts`](../../backend/apps/order-service/src/internal/internal-order.controller.ts)<br>[`order-outbox-publisher.service.ts`](../../backend/apps/order-service/src/common/outbox/order-outbox-publisher.service.ts)<br>[`payment-events.consumer.ts`](../../backend/apps/order-service/src/consumers/payment-events.consumer.ts) |
+| **ORD-10** | **Quản lý Bằng chứng Nghiệm thu (Evidence)** | Thợ tải ảnh/video hiện trường trước và sau thi công lên Cloudinary và lưu link vào `order_evidences`. Bắt buộc phải có ít nhất 1 bằng chứng nghiệm thu thì hệ thống mới cho phép gọi API `finish` để báo xong việc. | [`orders.service.ts`](../../backend/apps/order-service/src/orders/orders.service.ts#L650-L750) |
 
 ---
 
@@ -124,20 +124,20 @@ sequenceDiagram
 Để đảm bảo phân hệ Order có thể chạy thực nghiệm trực quan trên thiết bị di động, toàn bộ các màn hình và API Client phía Mobile đã được xây dựng hoàn thiện:
 
 ### 4.1. Tầng Dữ liệu, API & State Management
-- **API Client:** [`orders.api.ts`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/api/orders.api.ts) đóng gói 18 phương thức gọi HTTP kết nối API Gateway (`:3000`).
-- **Data Models:** [`order.types.ts`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/types/order.types.ts) định nghĩa chuẩn hóa các Type: `ServiceRequest`, `BookingProposal`, `Order`, `OrderEvidence`, `OrderStatusHistoryItem`.
-- **State Draft Booking:** [`use-booking-draft-store.ts`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/stores/use-booking-draft-store.ts) quản lý thông tin đơn đặt lịch xuyên suốt các màn hình, có cơ chế tự động dọn sạch dữ liệu cũ khi tạo đơn mới.
+- **API Client:** [`orders.api.ts`](../../mobile/src/features/orders/api/orders.api.ts) đóng gói 18 phương thức gọi HTTP kết nối API Gateway (`:3000`).
+- **Data Models:** [`order.types.ts`](../../mobile/src/features/orders/types/order.types.ts) định nghĩa chuẩn hóa các Type: `ServiceRequest`, `BookingProposal`, `Order`, `OrderEvidence`, `OrderStatusHistoryItem`.
+- **State Draft Booking:** [`use-booking-draft-store.ts`](../../mobile/src/features/orders/stores/use-booking-draft-store.ts) quản lý thông tin đơn đặt lịch xuyên suốt các màn hình, có cơ chế tự động dọn sạch dữ liệu cũ khi tạo đơn mới.
 
 ### 4.2. Luồng Trải nghiệm Khách hàng (Customer Booking & Order Tracking)
-1. **Màn hình Đặt việc:** [`customer-booking-screen.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/customer/screens/customer-booking-screen.tsx)
+1. **Màn hình Đặt việc:** [`customer-booking-screen.tsx`](../../mobile/src/features/orders/customer/screens/customer-booking-screen.tsx)
    - Nhập mô tả sự cố, chọn danh mục, đính kèm ảnh hiện trường.
    - Giao diện chuẩn Vua Thợ (đã loại bỏ các nút Undo/Redo thừa ở góc trên).
 2. **Màn hình Chọn Địa chỉ & Lịch hẹn:**
-   - [`select-address.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/app/customer/booking/select-address.tsx): Lấy tọa độ GPS thiết bị, nhập địa chỉ chi tiết.
-   - [`select-time.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/app/customer/booking/select-time.tsx): Tùy chọn "Làm ngay" hoặc chọn ngày/giờ khảo sát cụ thể.
-3. **Màn hình Tóm tắt đơn:** [`summary.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/app/customer/booking/summary.tsx)
+   - [`select-address.tsx`](../../mobile/src/app/customer/booking/select-address.tsx): Lấy tọa độ GPS thiết bị, nhập địa chỉ chi tiết.
+   - [`select-time.tsx`](../../mobile/src/app/customer/booking/select-time.tsx): Tùy chọn "Làm ngay" hoặc chọn ngày/giờ khảo sát cụ thể.
+3. **Màn hình Tóm tắt đơn:** [`summary.tsx`](../../mobile/src/app/customer/booking/summary.tsx)
    - Xem tổng quan chi phí ước tính từ AI, gọi API `createRequest` và `publishRequest`.
-4. **Màn hình Radar & Cầu nối chọn Thợ:** [`radar.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/app/customer/booking/radar.tsx)
+4. **Màn hình Radar & Cầu nối chọn Thợ:** [`radar.tsx`](../../mobile/src/app/customer/booking/radar.tsx)
    - Hiệu ứng sóng quét Radar quét thợ theo GPS.
    - Nút **"Chọn thợ & Gửi đề xuất"**: Gọi API thật `createProposal` chuyển sang máy Thợ.
    - **Modal "Service order details (Chi tiết đơn đặt việc)":** Kích hoạt từ nút tài liệu cạnh nút CSKH, hiển thị chuẩn 100% theo mẫu:
@@ -147,14 +147,14 @@ sequenceDiagram
      - Card `Appointment time` & `Location`: Ngày giờ hẹn và địa chỉ làm việc chi tiết.
      - Action `Cancel order`: Nút hủy đơn hiển thị xác nhận và gọi API hủy.
 5. **Màn hình Danh sách & Chi tiết Đơn hàng:**
-   - [`customer-orders-screen.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/customer/screens/customer-orders-screen.tsx): 4 tab quản lý đơn (Đang tìm thợ, Đang làm, Hoàn thành, Đã hủy).
-   - [`customer-order-detail-screen.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/customer/screens/customer-order-detail-screen.tsx): Hiển thị timeline tiến độ thi công, ảnh bằng chứng Thợ nộp, nút **"Nghiệm thu hoàn tất"**, nút **"Yêu cầu sửa lại"**, nút **"Khiếu nại tranh chấp"**.
+   - [`customer-orders-screen.tsx`](../../mobile/src/features/orders/customer/screens/customer-orders-screen.tsx): 4 tab quản lý đơn (Đang tìm thợ, Đang làm, Hoàn thành, Đã hủy).
+   - [`customer-order-detail-screen.tsx`](../../mobile/src/features/orders/customer/screens/customer-order-detail-screen.tsx): Hiển thị timeline tiến độ thi công, ảnh bằng chứng Thợ nộp, nút **"Nghiệm thu hoàn tất"**, nút **"Yêu cầu sửa lại"**, nút **"Khiếu nại tranh chấp"**.
 
 ### 4.3. Luồng Trải nghiệm Thợ thi công (Worker Jobs & Execution)
-1. **Màn hình Nhận việc:** [`worker-jobs-screen.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/worker/screens/worker-jobs-screen.tsx)
+1. **Màn hình Nhận việc:** [`worker-jobs-screen.tsx`](../../mobile/src/features/orders/worker/screens/worker-jobs-screen.tsx)
    - Tab "Lời mời nhận việc": Đọc đề xuất khách gửi $\to$ Thợ bấm **"Nhận việc ngay"** $\to$ kích hoạt API `acceptProposal` chốt đơn nguyên tử.
    - Tab "Đang thi công": Danh sách các đơn hàng thợ đang đảm nhận.
-2. **Màn hình Thi công & Nộp bằng chứng:** [`worker-job-detail-screen.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/worker/screens/worker-job-detail-screen.tsx)
+2. **Màn hình Thi công & Nộp bằng chứng:** [`worker-job-detail-screen.tsx`](../../mobile/src/features/orders/worker/screens/worker-job-detail-screen.tsx)
    - Bấm **"Xác nhận sẵn sàng"** (`confirmReadiness`).
    - Bấm **"Bắt đầu thi công"** (`startOrder`).
    - Bấm **"Chụp ảnh bằng chứng nghiệm thu"** (`uploadEvidence` lên Cloudinary).
@@ -182,7 +182,7 @@ Toàn bộ hệ thống Backend và Mobile Frontend đã vượt qua 100% các t
   - `service-request-dto.spec.ts` & `code-generator.util.spec.ts` (20 tests)
 
 ### 5.2. Live E2E Integration Tests (Kiểm thử thực tế trên CSDL Supabase)
-- **Kịch bản:** [`test-order-service-e2e.mjs`](file:///d:/SCHOOL/PBL6/backend/scripts/test-order-service-e2e.mjs)
+- **Kịch bản:** [`test-order-service-e2e.mjs`](../../backend/scripts/test-order-service-e2e.mjs)
 - **Kết quả:** **17/17 kịch bản thành công 100% (0 lỗi)**:
   1. Tạo tài khoản mẫu Khách và Thợ.
   2. Tạo nháp Service Request.

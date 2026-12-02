@@ -1,16 +1,28 @@
-# [HG-82] Đặc Tả Kỹ Thuật: Khiếu Nại Đơn Hàng Trong Vòng 7 Ngày & Admin Xử Lý Khiếu Nại
+# Order Disputes and Admin Resolution (HG-82)
+
+This folder records the design for disputes after order completion and their resolution in the admin interface.
+
+## Reference documents
+
+- [Admin resolution design](TASK-3-ADMIN-RESOLVE-DISPUTE.md) and [integration verification](TASK-4-TESTING-AND-VERIFICATION.md)
+- [Implementation and commit details](COMMIT-DETAILS.md) and [review findings](review-fixes/README.md)
+- [Order Service documentation](../order-service/README.md) and [business workflow](../business-workflow.md)
+
+## Original design context
+
+The original technical specification follows.
 
 - **Mã công việc:** HG-82
 - **Tiêu đề:** `[BE] Khiếu nại đơn hàng trong vòng 7 ngày + admin xử lý đơn khiếu nại`
 - **Nhánh phát triển:** `feature/HG-82-order-dispute-7-days-admin-resolution`
 - **Base Branch:** `main` (`origin/main`)
 - **Dịch vụ liên quan:** `order-service`, `user-trust-service`, `payment-service`, `notification-service`, `api-gateway`
-- **Tài liệu tham chiếu:** `docs/order-service/PLAN_ORDER_SERVICE.md`, `docs/HG-82/TASK-3-ADMIN-RESOLVE-DISPUTE.md`
-  > **Lưu ý đồng bộ thiết kế:** Đặc tả triển khai chi tiết (bao gồm máy trạng thái `disputed → completed` khi hoàn tiền, `refundAmountVnd` dạng chuỗi VND, `order.dispute.decision.recorded`, cơ chế override an toàn, bảng đối soát `inbound_event_reconciliations` và chính sách chặn mở khiếu nại mới sau hoàn tiền 100% `paymentState = 'refunded'`) được chuẩn hóa tại `docs/HG-82/TASK-3-ADMIN-RESOLVE-DISPUTE.md`.
+- **Tài liệu tham chiếu:** `docs/order-service/PLAN_ORDER_SERVICE.md`, `docs/hg-82/TASK-3-ADMIN-RESOLVE-DISPUTE.md`
+  > **Lưu ý đồng bộ thiết kế:** Đặc tả triển khai chi tiết (bao gồm máy trạng thái `disputed → completed` khi hoàn tiền, `refundAmountVnd` dạng chuỗi VND, `order.dispute.decision.recorded`, cơ chế override an toàn, bảng đối soát `inbound_event_reconciliations` và chính sách chặn mở khiếu nại mới sau hoàn tiền 100% `paymentState = 'refunded'`) được chuẩn hóa tại `docs/hg-82/TASK-3-ADMIN-RESOLVE-DISPUTE.md`.
 
 ---
 
-## 1. Ý Nghĩa & Bối Cảnh Nghiệp Vụ (Business Meaning)
+### 1. Ý Nghĩa & Bối Cảnh Nghiệp Vụ (Business Meaning)
 
 Tính năng này là cơ chế **bảo vệ quyền lợi người dùng và chính sách bảo hành sau dịch vụ (Post-service Dispute / Warranty Policy)** của nền tảng HandyGo:
 
@@ -24,7 +36,7 @@ flowchart LR
     F --> G["Hoàn tiền (Refund) / Yêu cầu làm lại (Rework) / Bác bỏ (Dismiss)"]
 ```
 
-### 1.1. "Khiếu nại đơn hàng trong vòng 7 ngày" là gì?
+#### 1.1. "Khiếu nại đơn hàng trong vòng 7 ngày" là gì?
 - **Đối tượng:** Khách hàng (`Customer`) đã nghiệm thu hoàn tất đơn hàng (`order.status = 'completed'`).
 - **Thời hạn bảo hành / khiếu nại (Dispute Window):** Trong vòng **7 ngày** tính từ mốc `completedAt`.
   - *Ví dụ:* Đơn hoàn tất lúc `10:00 ngày 01/11`, khách có quyền khiếu nại đến hết `10:00 ngày 08/11`.
@@ -40,7 +52,7 @@ flowchart LR
 
 ---
 
-### 1.2. "Admin xử lý đơn khiếu nại" là gì?
+#### 1.2. "Admin xử lý đơn khiếu nại" là gì?
 Khi phát sinh khiếu nại, đây là tranh chấp giữa 2 bên mà họ không tự giải quyết được. **Admin đóng vai trò trọng tài** độc lập của sàn:
 
 1. **Tiếp nhận & Điều tra:**
@@ -60,7 +72,7 @@ Khi phát sinh khiếu nại, đây là tranh chấp giữa 2 bên mà họ khô
 
 ---
 
-## 2. Máy Trạng Thái Đơn Hàng (State Machine) Mở Rộng
+### 2. Máy Trạng Thái Đơn Hàng (State Machine) Mở Rộng
 
 Hiện tại trong `order-service`, trạng thái `disputed` chỉ hỗ trợ mở khi đơn đang ở `in_progress` hoặc `awaiting_customer_confirmation`. 
 
@@ -93,9 +105,9 @@ stateDiagram-v2
 
 ---
 
-## 3. Đặc Tả Chi Tiết API Backend (Endpoints Contract)
+### 3. Đặc Tả Chi Tiết API Backend (Endpoints Contract)
 
-### 3.1. API dành cho Khách hàng: Mở khiếu nại đơn hàng
+#### 3.1. API dành cho Khách hàng: Mở khiếu nại đơn hàng
 - **Method:** `POST`
 - **Path:** `/api/v1/orders/:id/dispute` (hoặc `/api/v1/orders/:id/complaints`)
 - **Quyền:** `CUSTOMER` (Phải là chủ sở hữu của đơn hàng)
@@ -138,7 +150,7 @@ stateDiagram-v2
 
 ---
 
-### 3.2. API dành cho Admin: Quản lý danh sách khiếu nại
+#### 3.2. API dành cho Admin: Quản lý danh sách khiếu nại
 - **Method:** `GET`
 - **Path:** `/api/v1/admin/orders/disputes`
 - **Quyền:** `ADMIN`
@@ -183,7 +195,7 @@ stateDiagram-v2
 
 ---
 
-### 3.3. API dành cho Admin: Ra phán quyết giải quyết khiếu nại
+#### 3.3. API dành cho Admin: Ra phán quyết giải quyết khiếu nại
 - **Method:** `POST`
 - **Path:** `/api/v1/admin/orders/:id/resolve-dispute`
 - **Quyền:** `ADMIN`
@@ -202,7 +214,7 @@ stateDiagram-v2
 
 ---
 
-## 4. Tác Động Dữ Liệu & Giao Tiếp Liên Dịch Vụ (Inter-Service Events)
+### 4. Tác Động Dữ Liệu & Giao Tiếp Liên Dịch Vụ (Inter-Service Events)
 
 ```mermaid
 sequenceDiagram
@@ -230,7 +242,7 @@ sequenceDiagram
 
 ---
 
-## 5. Tiêu Chí Nghiệm Thu (Acceptance Criteria / DoD)
+### 5. Tiêu Chí Nghiệm Thu (Acceptance Criteria / DoD)
 
 - [ ] **Ràng buộc 7 ngày:**
   - Khách khiếu nại trong vòng $\le 7$ ngày kể từ `completedAt` $\rightarrow$ Thành công (HTTP 200).

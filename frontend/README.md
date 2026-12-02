@@ -1,36 +1,32 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Handy Go Web Application
 
-## Getting Started
+The Next.js web application provides public service pages and an administration workspace for the catalog, accounts, orders, disputes, and payment operations. Web API routes call the backend API Gateway.
 
-First, run the development server:
+## Run locally
+
+Use Node.js 20, as configured in [PR CI](../.github/workflows/pr-ci.yml). From `frontend/`, install dependencies and create the local configuration.
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm ci
+cp .env.example .env.local
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Set `NEXT_PUBLIC_API_ENDPOINT` in `.env.local` to the demo gateway's API base URL. A full backend running locally uses `http://localhost:3000/api/v1` by default. Set `NEXT_PUBLIC_URL` to `http://localhost:3100`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+npm run dev -- --port 3100
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Open `http://localhost:3100`. The administration workspace at `/manager/dashboard` requires an authorized account in the configured backend environment.
 
-## Learn More
+## Verify
 
-To learn more about Next.js, take a look at the following resources:
+The production build downloads the Be Vietnam Pro font through `next/font`. Ensure the build environment can reach Google Fonts.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```bash
+npm run lint
+npm test
+npm run build
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+See the [demonstration guide](../docs/demo.md) for the backend scenario and demo account requirements.

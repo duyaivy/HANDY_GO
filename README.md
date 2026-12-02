@@ -1,19 +1,17 @@
-# HANDY GO — PBL6
+# Handy Go · PBL6
 
-Ứng dụng dịch vụ tiện ích, gồm backend NestJS, mobile React Native / Expo và frontend Next.js.
+Handy Go is a platform for booking local home services. Customers publish service requests, review offers, and track the work. Workers manage jobs from the mobile app. Administrators use the web application to manage the catalog and review operational cases such as disputes and refunds.
 
-## Bắt đầu cho đồng nghiệp
+## Start here
 
-Đọc **[Chạy HANDY GO trên điện thoại bằng Metro](docs/HUONG_DAN_CHAY_TEST.md)**. Máy đã cài đặt làm phần 1; máy mới làm phần 2 trước.
+Follow the [demonstration guide](docs/demo.md) to run a local Order-to-Tracking scenario with test data. The [documentation index](docs/README.md) links to the architecture, business workflow, and verification commands.
 
-Quy trình: bật hạ tầng Docker → chạy ba service backend → nối điện thoại USB → mở Metro → đăng nhập hoặc nhận OTP qua email.
+## Repository layout
 
-## Các ứng dụng
-
-| Thư mục | Vai trò |
+| Directory | Purpose |
 | --- | --- |
-| [backend](backend/) | API Gateway, Auth, User & Trust, các service khác và hạ tầng Docker |
-| [mobile](mobile/) | Android/iOS bằng React Native và Expo Development Build |
-| [frontend](frontend/) | Web Next.js; chưa thuộc phạm vi xác nhận E2E Auth/mobile |
-
-Các README chuyên môn vẫn hữu ích để đọc cấu trúc source. Khi chạy luồng Login/Register hiện tại, ưu tiên hướng dẫn bàn giao ở trên; một số tài liệu cũ còn mô tả scaffold/mock.
+| [Backend](backend/) | NestJS API Gateway and domain services, PostgreSQL migrations, and deployment automation |
+| [Mobile](mobile/) | React Native and Expo application for customers and workers |
+| [Web](frontend/README.md) | Next.js public pages and administration workspace |
+| [AI](ai/) | FastAPI service for identity checks, worker ranking, and reference price estimation |
+| [Documentation](docs/README.md) | Architecture, business workflows, demonstration, and verification |

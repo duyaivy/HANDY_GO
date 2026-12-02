@@ -97,9 +97,9 @@ Khi hoàn tất cả 5 giai đoạn, thực hiện cập nhật các tài liệu
    - Đánh dấu hoàn tất việc tích hợp dòng thời gian SSE của Tracking Service với Order Service.
 2. **Cập nhật [`docs/order-service/SMART_INTEROP_INTEGRATION_GUIDE.md`](../order-service/SMART_INTEROP_INTEGRATION_GUIDE.md):**
    - Đổi trạng thái mục `Tracking / Map Service` từ "Smart Interop Fallback" thành "Live Production SSE".
-3. **Cập nhật [`docs/HG-64/README.md`](README.md):**
+3. **Cập nhật [`docs/hg-64/README.md`](README.md):**
    - Chuyển trạng thái Ticket HG-64 từ `In Progress` sang `✅ COMPLETED 100%`.
-4. **Cập nhật [`docs/HG-64/TRACKING_TIEN_DO_HG-64.md`](TRACKING_TIEN_DO_HG-64.md):**
+4. **Cập nhật [`docs/hg-64/TRACKING_TIEN_DO_HG-64.md`](TRACKING_TIEN_DO_HG-64.md):**
    - Đánh dấu 100% các tiêu chí Definition of Done và toàn bộ 5/5 giai đoạn.
 
 ---

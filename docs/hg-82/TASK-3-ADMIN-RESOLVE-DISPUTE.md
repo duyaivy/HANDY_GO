@@ -4,7 +4,7 @@
 - **Phân hệ:** `order-service`, `payment-service`, `wallet-service`, `notification-service`, `tracking-service`
 - **Trạng thái:** Đã triển khai và xác minh tích hợp local (PostgreSQL, RabbitMQ, Wallet HTTP thật qua `pnpm run test:payment:docker`); chưa kiểm chứng trên môi trường deploy
 - **Nhánh phát triển:** `feature/HG-82-order-dispute-7-days-admin-resolution`
-- **Tài liệu liên quan:** `docs/HG-82/README.md`, Task 1 và Task 2 trong cùng thư mục
+- **Tài liệu liên quan:** `docs/hg-82/README.md`, Task 1 và Task 2 trong cùng thư mục
 
 ## 1. Phạm vi và hiện trạng
 
