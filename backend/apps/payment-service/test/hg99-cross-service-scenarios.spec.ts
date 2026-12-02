@@ -1276,6 +1276,7 @@ describe('HG-99 Cross-Service E2E Scenarios (Real NestJS HTTP + Stateful Ledger 
       orderStore.prisma as unknown as OrderPrismaService,
       orderOutbox,
       refundPreflightClient,
+      { verifyProposalSource: async () => undefined } as never,
     );
     orderPaymentConsumer = new PaymentEventsConsumer(
       orderStore.prisma as unknown as OrderPrismaService,

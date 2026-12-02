@@ -79,17 +79,47 @@ export async function checkEnv(
       }
     }
 
-    const overrides = {
-      vps1: ['AUTH', 'USER_TRUST', 'NOTIFICATION'],
-      vps2: ['ORDER', 'BIDDING', 'MATCHING', 'TRACKING'],
-      vps3: ['WALLET', 'CATALOG', 'PAYMENT'],
-      vps4: ['MESSAGE'],
+    const hostServices = {
+      vps1: [
+        ['AUTH', 'auth_service'],
+        ['USER_TRUST', 'user_trust_service'],
+        ['NOTIFICATION', 'notification_service'],
+      ],
+      vps2: [
+        ['ORDER', 'order_service'],
+        ['BIDDING', 'bidding_service'],
+        ['MATCHING', 'matching_service'],
+        ['TRACKING', 'tracking_service'],
+      ],
+      vps3: [
+        ['WALLET', 'wallet_service'],
+        ['CATALOG', 'catalog_service'],
+        ['PAYMENT', 'payment_service'],
+      ],
+      vps4: [['MESSAGE', 'message']],
     }[role];
-    if (!overrides) throw new Error('Unknown host role');
+    if (!hostServices) throw new Error('Unknown host role');
+    probe = 'database configuration';
     const { default: pg } = await load('pg');
-    const databaseUrls = role === 'vps4'
-      ? [env.DATABASE_URL_MESSAGE]
-      : [env.DATABASE_URL, ...overrides.map((name) => env[`DATABASE_URL_${name}`]).filter(Boolean)];
+    const databaseUrls = [];
+    for (const [name, expectedSchema] of hostServices) {
+      const envKey = `DATABASE_URL_${name}`;
+      const raw = env[envKey]?.trim();
+      if (!raw) throw new Error(`Missing ${envKey}`);
+      const parsed = new URL(raw);
+      if (
+        !['postgres:', 'postgresql:'].includes(parsed.protocol) ||
+        !parsed.hostname ||
+        !parsed.pathname.slice(1)
+      ) {
+        throw new Error(`Invalid ${envKey}`);
+      }
+      const configuredSchema = parsed.searchParams.get('schema')?.trim();
+      if (configuredSchema && configuredSchema !== expectedSchema) {
+        throw new Error(`Invalid schema for ${envKey}`);
+      }
+      databaseUrls.push(raw);
+    }
     for (const connectionString of new Set(databaseUrls)) {
       probe = 'PostgreSQL authentication';
       const client = new pg.Client({

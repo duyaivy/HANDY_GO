@@ -1,3 +1,4 @@
+import { isolatedPaymentTestDatabase } from './isolated-payment-test-database.js';
 import { randomUUID } from 'node:crypto';
 import { type INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
@@ -47,7 +48,9 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
   const ruleId = randomUUID();
   const adminId = randomUUID();
 
-  let pgClient: Client;
+  let paymentPg: Client;
+  let walletPg: Client;
+  let orderPg: Client;
   let paymentDb: PaymentPrismaService;
   let walletDb: WalletPrismaService;
   let orderDb: OrderPrismaService;
@@ -161,16 +164,26 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
       throw new Error('Isolated handygo_hg51_payment_test DB required');
     }
 
+    isolatedPaymentTestDatabase('WALLET');
+    isolatedPaymentTestDatabase('ORDER');
+
     setEnv('DATABASE_URL_PAYMENT', raw);
-    setEnv('DATABASE_URL_WALLET', raw);
-    setEnv('DATABASE_URL_ORDER', raw);
     setEnv('SETTLEMENT_HOLD_MS', String(HOLD_MS));
     setEnv('INTERNAL_SERVICE_SECRET', SECRET);
 
-    const cleanUrl = new URL(raw);
-    cleanUrl.searchParams.delete('schema');
-    pgClient = new Client({ connectionString: cleanUrl.toString() });
-    await pgClient.connect();
+    const cleanConnectionString = (urlStr: string) => {
+      const u = new URL(urlStr);
+      u.searchParams.delete('schema');
+      return u.toString();
+    };
+    paymentPg = new Client({ connectionString: cleanConnectionString(raw) });
+    walletPg = new Client({
+      connectionString: cleanConnectionString(process.env.DATABASE_URL_WALLET!),
+    });
+    orderPg = new Client({
+      connectionString: cleanConnectionString(process.env.DATABASE_URL_ORDER!),
+    });
+    await Promise.all([paymentPg.connect(), walletPg.connect(), orderPg.connect()]);
 
     paymentDb = new PaymentPrismaService();
     walletDb = new WalletPrismaService();
@@ -311,7 +324,9 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
       await orderDb.$disconnect();
     }
     if (walletDb) await walletDb.$disconnect();
-    if (pgClient) await pgClient.end();
+    if (paymentPg) await paymentPg.end();
+    if (walletPg) await walletPg.end();
+    if (orderPg) await orderPg.end();
     for (const [k, v] of savedEnv) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
@@ -319,7 +334,7 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
   });
 
   it('verifies DATABASE_CHANGES.md SQL schema checks and executes end-to-end upfront escrow + extra cost + 36h settlement on PostgreSQL', async () => {
-    const orderCols = await pgClient.query(
+    const orderCols = await orderPg.query(
       `SELECT column_name FROM information_schema.columns
        WHERE table_schema = 'order_service'
          AND table_name IN ('orders', 'order_extra_costs')
@@ -327,7 +342,7 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
     );
     expect(orderCols.rowCount).toBeGreaterThanOrEqual(4);
 
-    const enumLabels = await pgClient.query(
+    const enumLabels = await paymentPg.query(
       `SELECT enumlabel FROM pg_enum e
        JOIN pg_type t ON e.enumtypid = t.oid
        JOIN pg_namespace n ON t.typnamespace = n.oid
@@ -335,19 +350,19 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
     );
     expect(enumLabels.rows.map((r) => r.enumlabel)).toContain('cancelled');
 
-    const nullBase = await pgClient.query(
+    const nullBase = await paymentPg.query(
       `SELECT COUNT(*)::int AS c FROM "payment_service"."payments" WHERE "base_amount" IS NULL`,
     );
     expect(nullBase.rows[0].c).toBe(0);
 
-    const legacyRelease = await pgClient.query(
+    const legacyRelease = await paymentPg.query(
       `SELECT COUNT(*)::int AS c FROM "payment_service"."payment_settlements"
        WHERE "status" IN ('settled', 'receivable') AND "release_at" IS NOT NULL
          AND "settled_at" < '2026-11-29T00:00:00Z'`,
     );
     expect(legacyRelease.rows[0].c).toBe(0);
 
-    const sysWallets = await pgClient.query(
+    const sysWallets = await walletPg.query(
       `SELECT system_key FROM "wallet_service"."wallets" WHERE system_key IN ('PLATFORM_FEES', 'ORDER_ESCROW')`,
     );
     expect(sysWallets.rows.map((r) => r.system_key).sort()).toEqual([

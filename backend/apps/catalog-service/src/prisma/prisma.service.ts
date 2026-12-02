@@ -1,11 +1,16 @@
-import { databasePoolConfig, databasePoolError, runtimeDatabaseUrl } from '@app/database';
+import {
+  databasePoolConfig,
+  databasePoolError,
+  resolveServiceDatabaseConfig,
+  sanitizeDatabaseErrorMessage,
+} from '@app/database';
 import {
   Injectable,
   OnModuleInit,
   OnModuleDestroy,
   Logger,
 } from '@nestjs/common';
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient } from '@prisma/catalog-client';
 import { PrismaPg } from '@prisma/adapter-pg';
 
 @Injectable()
@@ -14,26 +19,36 @@ export class PrismaService
   implements OnModuleInit, OnModuleDestroy
 {
   private readonly logger = new Logger(PrismaService.name);
+  public readonly schema: string;
 
   constructor() {
-    const connectionString = runtimeDatabaseUrl('catalog', 'postgresql://postgres:postgres@localhost:5432/postgres');
-    const adapter = new PrismaPg(databasePoolConfig(connectionString, 'catalog'), { onPoolError: databasePoolError('catalog') });
+    const { connectionString, schema } = resolveServiceDatabaseConfig(
+      'catalog',
+      'catalog_service',
+    );
+    const adapter = new PrismaPg(databasePoolConfig(connectionString, 'catalog'), {
+      schema,
+      onPoolError: databasePoolError('catalog'),
+    });
     super({ adapter });
+    this.schema = schema;
   }
 
   async onModuleInit() {
-    try {
-      await this.$connect();
-      this.logger.log('Connected to PostgreSQL successfully');
-    } catch (error) {
-      this.logger.warn(
-        `Could not connect to PostgreSQL on startup: ${(error as Error).message}`,
-      );
+    if (process.env.NODE_ENV !== 'test') {
+      try {
+        await this.$connect();
+        this.logger.log('Connected to PostgreSQL (catalog_service) successfully');
+      } catch (error) {
+        const message = sanitizeDatabaseErrorMessage(error);
+        this.logger.error(`Could not connect to PostgreSQL on startup: ${message}`);
+        throw new Error(`Catalog PrismaService failed to connect to database: ${message}`);
+      }
     }
   }
 
   async onModuleDestroy() {
     await this.$disconnect();
-    this.logger.log('Disconnected from PostgreSQL');
+    this.logger.log('Disconnected from PostgreSQL (catalog_service)');
   }
 }

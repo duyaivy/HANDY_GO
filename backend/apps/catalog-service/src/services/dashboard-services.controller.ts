@@ -1,4 +1,4 @@
-import { Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Param, ParseUUIDPipe, Query, UseGuards } from '@nestjs/common';
 import { Public } from '@app/auth';
 import { buildSuccessResponse } from '@app/common';
 import { DashboardServiceSummariesQueryDto } from './dto/dashboard-service-summaries-query.dto.js';
@@ -19,5 +19,10 @@ export class DashboardServicesController {
       await this.services.getDashboardSummaries(query.ids),
       'Dashboard service summaries retrieved',
     );
+  }
+
+  @Get(':id/pricing')
+  async getServicePricing(@Param('id', ParseUUIDPipe) id: string) {
+    return buildSuccessResponse(await this.services.getServicePricing(id));
   }
 }

@@ -1,6 +1,9 @@
 export const ORDER_ERROR_CODES = {
   // 400 Bad Request
   INVALID_STATE_TRANSITION: 'INVALID_STATE_TRANSITION',
+  CATALOG_PRICE_UNAVAILABLE: 'CATALOG_PRICE_UNAVAILABLE',
+  PROPOSAL_PRICE_BELOW_MINIMUM: 'PROPOSAL_PRICE_BELOW_MINIMUM',
+  BID_PRICE_BELOW_MINIMUM: 'BID_PRICE_BELOW_MINIMUM',
   DEADLINE_EXPIRED: 'DEADLINE_EXPIRED',
   MISSING_EVIDENCE: 'MISSING_EVIDENCE',
   DISPUTE_REASON_REQUIRED: 'DISPUTE_REASON_REQUIRED',
@@ -59,6 +62,9 @@ export type OrderErrorCode =
 export const ORDER_ERROR_MESSAGES: Record<OrderErrorCode, string> = {
   INVALID_STATE_TRANSITION:
     'Invalid state transition requested for this resource',
+  CATALOG_PRICE_UNAVAILABLE: 'This service is unavailable for publication until it has a valid Catalog price range',
+  PROPOSAL_PRICE_BELOW_MINIMUM: 'Giá thỏa thuận không được thấp hơn giá tối thiểu của dịch vụ.',
+  BID_PRICE_BELOW_MINIMUM: 'Mức báo giá không được thấp hơn giá tối thiểu của dịch vụ.',
   DEADLINE_EXPIRED:
     'The operational deadline has passed for this resource',
   MISSING_EVIDENCE:

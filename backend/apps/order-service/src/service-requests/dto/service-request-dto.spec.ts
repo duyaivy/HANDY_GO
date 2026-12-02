@@ -1,10 +1,16 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
+import { ValidationPipe } from '@nestjs/common';
 import { CreateServiceRequestDto, ServiceRequestMediaDto } from './create-service-request.dto.js';
 import { UpdateServiceRequestDto } from './update-service-request.dto.js';
 
 describe('ServiceRequest DTO GPS Validation', () => {
+  it.each([CreateServiceRequestDto, UpdateServiceRequestDto])('strips client-supplied snapshots from %s', async (metatype) => {
+    const pipe = new ValidationPipe({ transform: true, whitelist: true });
+    const dto = await pipe.transform({ minimumBidPriceSnapshot: 1 }, { type: 'body', metatype });
+    expect(dto).not.toHaveProperty('minimumBidPriceSnapshot');
+  });
   describe('CreateServiceRequestDto GPS validation', () => {
     it('should validate successfully when latitude and longitude are within standard GPS boundaries', async () => {
       const dto = plainToInstance(CreateServiceRequestDto, {

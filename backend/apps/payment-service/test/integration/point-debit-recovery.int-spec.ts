@@ -1,3 +1,4 @@
+import { isolatedPaymentTestDatabase } from './isolated-payment-test-database.js';
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { ValidationPipe } from '@nestjs/common';
@@ -51,7 +52,7 @@ beforeAll(async () => {
     url.pathname !== '/handygo_hg51_payment_test'
   )
     throw new Error('Isolated Payment test DB required');
-  process.env.DATABASE_URL_WALLET = raw;
+  isolatedPaymentTestDatabase('WALLET');
   db = new PaymentPrismaService();
   walletDb = new WalletPrismaService();
   ledger = new WalletLedgerService(walletDb);

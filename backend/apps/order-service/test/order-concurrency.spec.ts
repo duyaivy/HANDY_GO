@@ -321,6 +321,8 @@ describe('D2 Concurrency & Transaction Regression Suite (BE-08, BE-09)', () => {
     serviceRequestsService = new ServiceRequestsService(
       prismaMock as unknown as PrismaService,
       outboxRepoMock,
+      undefined,
+      { getMinimumPrice: vi.fn().mockResolvedValue(150000) } as any,
     );
 
     bookingProposalsService = new BookingProposalsService(

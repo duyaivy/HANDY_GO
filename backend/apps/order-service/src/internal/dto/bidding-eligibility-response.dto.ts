@@ -22,6 +22,9 @@ export class BiddingEligibilityResponseDto {
   @ApiPropertyOptional({ description: 'Catalog service UUID' })
   serviceId?: string | null;
 
+  @ApiProperty({ description: 'Frozen minimum in whole VND. Null for legacy requests.', type: Number, nullable: true })
+  minimumBidPriceSnapshot: number | null;
+
   @ApiPropertyOptional({ description: 'Customer user UUID' })
   customerUserId?: string | null;
 

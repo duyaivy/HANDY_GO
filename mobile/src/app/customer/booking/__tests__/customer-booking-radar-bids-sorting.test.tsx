@@ -25,7 +25,11 @@ jest.mock('@/components/map/handy-map', () => ({
 }));
 
 beforeEach(() => {
-  jest.spyOn(OrdersApi, 'getRequestDetail').mockResolvedValue({ statusCode: 200, message: 'OK', data: null } as any);
+  jest.spyOn(OrdersApi, 'getRequestDetail').mockImplementation(async id => ({
+    statusCode: 200,
+    message: 'OK',
+    data: { id, requestCode: 'REQ', customerUserId: 'customer', status: 'open_for_bidding', createdAt: '2026-11-16T10:00:00Z', minimumBidPriceSnapshot: null },
+  }));
   jest.spyOn(OrdersApi, 'getProposalsForRequest').mockResolvedValue({ statusCode: 200, message: 'OK', data: [] });
   jest.spyOn(Alert, 'alert').mockImplementation(() => {});
 });

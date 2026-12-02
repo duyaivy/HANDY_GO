@@ -6,6 +6,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpStatus,
   ServiceUnavailableException,
   Logger,
   Optional,
@@ -30,7 +31,7 @@ import { WorkerProfileEnricherService } from './services/worker-profile-enricher
 import { RequestEligibilityVerifierService } from './services/request-eligibility-verifier.service.js';
 import { ConfigService } from '@app/config';
 import { isTrustedGateway } from '../common/utils/security.util.js';
-import { EVENT_PATTERNS, OutboxPublisherService } from '@app/common';
+import { AppException, EVENT_PATTERNS, isWholeVndAmount, LEGACY_MINIMUM_BID, OutboxPublisherService } from '@app/common';
 import { SseEventBridgeService } from '../sse/sse-event-bridge.service.js';
 import type { Bid, BidRevision, Prisma } from '@prisma/bidding-client';
 
@@ -44,6 +45,14 @@ export const MIN_REVISION_INTERVAL_MS =
     : process.env.NODE_ENV === 'test'
       ? 0
       : 2 * 60 * 1000; // 2 phút
+
+function assertValidUntil(validUntil: Date | null, now: Date): void {
+  if (validUntil && !(validUntil > now)) {
+    throw new BadRequestException(
+      'Thời hạn báo giá (validUntil) phải lớn hơn thời điểm hiện tại',
+    );
+  }
+}
 
 @Injectable()
 export class BidsService {
@@ -107,26 +116,49 @@ export class BidsService {
     };
   }
 
-  /**
-   * Worker submits a price quote for an open service request.
-   */
+  private async verifyBidPrice(
+    serviceRequestId: string,
+    workerId: string,
+    amount: number,
+    revision = false,
+  ) {
+    if (!this.requestEligibilityVerifier) {
+      throw new ServiceUnavailableException('Không thể xác minh giá báo tối thiểu từ dịch vụ Order.');
+    }
+    const eligibility = await this.requestEligibilityVerifier.verifyEligibility(
+      serviceRequestId, workerId, revision,
+    );
+    const snapshot = eligibility.minimumBidPriceSnapshot;
+    if (snapshot !== null && !isWholeVndAmount(snapshot)) {
+      throw new ServiceUnavailableException('Không thể xác minh giá báo tối thiểu từ dịch vụ Order.');
+    }
+    const minimumAllowedPrice = snapshot ?? LEGACY_MINIMUM_BID;
+    if (amount < minimumAllowedPrice) {
+      throw new AppException(
+        HttpStatus.BAD_REQUEST,
+        'BID_PRICE_BELOW_MINIMUM',
+        'Mức báo giá không được thấp hơn giá tối thiểu của dịch vụ.',
+        { data: { minimumAllowedPrice } },
+      );
+    }
+    if (!isWholeVndAmount(amount)) {
+      throw new BadRequestException('Mức báo giá không hợp lệ.');
+    }
+    return eligibility;
+  }
+
+  /** Worker submits a price quote for an open service request. */
   async submitBid(
     workerId: string,
     serviceRequestId: string,
     dto: SubmitBidDto,
   ): Promise<BidResponseDto> {
     // 1. Authoritative Request & Worker Eligibility Check (BID-03 / F04 / PR42-06 / FIX-01)
+    const eligibility = await this.verifyBidPrice(serviceRequestId, workerId, dto.amount);
+    if (!eligibility.serviceId) {
+      throw new ServiceUnavailableException('Không thể xác minh ngành nghề dịch vụ cho yêu cầu này.');
+    }
     if (this.requestEligibilityVerifier) {
-      const eligibility =
-        await this.requestEligibilityVerifier.verifyEligibility(
-          serviceRequestId,
-          workerId,
-        );
-      if (!eligibility.serviceId) {
-        throw new ServiceUnavailableException(
-          'Không thể xác minh ngành nghề dịch vụ cho yêu cầu này.',
-        );
-      }
       if (
         typeof this.requestEligibilityVerifier.verifyWorkerHardEligibility ===
         'function'
@@ -185,14 +217,8 @@ export class BidsService {
       );
     }
 
-    if (dto.validUntil) {
-      const validUntilDate = new Date(dto.validUntil);
-      if (validUntilDate <= now) {
-        throw new BadRequestException(
-          'Thời hạn báo giá (validUntil) phải lớn hơn thời điểm hiện tại',
-        );
-      }
-    }
+    const validUntil = dto.validUntil ? new Date(dto.validUntil) : null;
+    assertValidUntil(validUntil, now);
 
     // Check for existing bid by worker in this round before transaction
     const existingBid = await this.prisma.bid.findUnique({
@@ -219,19 +245,14 @@ export class BidsService {
             ? await tx.biddingRound.findUnique({ where: { id: round.id } })
             : round;
         let currentRound = roundInTx || round;
+        const activationTime = new Date();
 
-        if (currentRound.status === 'pending' && now >= currentRound.opensAt) {
+        if (currentRound.status === 'pending' && activationTime >= currentRound.opensAt) {
           const activated = await this.roundsService.activateRoundIfNeeded(
             currentRound,
-            now,
+            activationTime,
           );
           if (activated) currentRound = activated;
-        }
-
-        if (currentRound.status !== 'open' || now >= currentRound.closesAt) {
-          throw new BadRequestException(
-            'Phiên báo giá đã đóng hoặc đã kết thúc, không thể nộp báo giá',
-          );
         }
 
         // Re-verify worker unique bid under transaction
@@ -256,6 +277,14 @@ export class BidsService {
             'Bạn đã gửi báo giá cho yêu cầu này rồi. Vui lòng sử dụng chức năng điều chỉnh báo giá.',
           );
         }
+
+        const now = new Date();
+        if (currentRound.status !== 'open' || now < currentRound.opensAt || now >= currentRound.closesAt) {
+          throw new BadRequestException(
+            'Phiên báo giá đã đóng hoặc đã kết thúc, không thể nộp báo giá',
+          );
+        }
+        assertValidUntil(validUntil, now);
 
         // Anti-sniping: Nếu gửi báo giá trong 30 giây cuối cùng, tự động gia hạn thêm 2 phút (tối đa MAX_ANTI_SNIPING_EXTENSIONS lần)
         let currentClosesAt = currentRound.closesAt;
@@ -317,7 +346,7 @@ export class BidsService {
             where: {
               id: round.id,
               status: 'open',
-              closesAt: { gt: now },
+              closesAt: { gt: new Date() },
             },
             data: {
               bidCount: { increment: 1 },
@@ -339,6 +368,13 @@ export class BidsService {
         }
 
         // Now create bid under the acquired round lock
+        const submittedAt = new Date();
+        if (submittedAt >= currentClosesAt) {
+          throw new BadRequestException(
+            'Phiên báo giá đã đóng hoặc đã kết thúc, không thể nộp báo giá',
+          );
+        }
+        assertValidUntil(validUntil, submittedAt);
         const createdBid = await tx.bid.create({
           data: {
             biddingRoundId: round.id,
@@ -346,10 +382,10 @@ export class BidsService {
             workerId,
             amount: dto.amount,
             message: dto.message || null,
-            validUntil: dto.validUntil ? new Date(dto.validUntil) : null,
+            validUntil,
             status: 'active',
             version: 1,
-            submittedAt: now,
+            submittedAt,
           },
         });
 
@@ -443,14 +479,8 @@ export class BidsService {
       );
     }
 
-    if (dto.validUntil) {
-      const validUntilDate = new Date(dto.validUntil);
-      if (validUntilDate <= now) {
-        throw new BadRequestException(
-          'Thời hạn báo giá (validUntil) phải lớn hơn thời điểm hiện tại',
-        );
-      }
-    }
+    const validUntil = dto.validUntil ? new Date(dto.validUntil) : null;
+    assertValidUntil(validUntil, now);
 
     // Anti-Abuse: Giới hạn tối đa 5 lần điều chỉnh báo giá cho mỗi phiên
     if (bid.revisions.length >= MAX_BID_REVISIONS) {
@@ -477,10 +507,9 @@ export class BidsService {
 
     const newAmount =
       dto.amount !== undefined ? dto.amount : Number(bid.amount);
+    await this.verifyBidPrice(bid.serviceRequestId, workerId, newAmount, true);
     const newMessage = dto.message !== undefined ? dto.message : bid.message;
-    const newValidUntil = dto.validUntil
-      ? new Date(dto.validUntil)
-      : bid.validUntil;
+    const newValidUntil = validUntil ?? bid.validUntil;
 
     // Atomic CAS Transaction (F05 & F06)
     const response = await this.prisma.$transaction(
@@ -491,15 +520,17 @@ export class BidsService {
             ? await tx.biddingRound.findUnique({ where: { id: round.id } })
             : round;
         const currentRound = roundInTx || round;
+        const revisedAt = new Date();
 
-        if (currentRound.status !== 'open' || now >= currentRound.closesAt) {
+        if (currentRound.status !== 'open' || revisedAt >= currentRound.closesAt) {
           throw new BadRequestException(
             'Phiên báo giá đã kết thúc hoặc đã đóng, không thể điều chỉnh',
           );
         }
+        assertValidUntil(newValidUntil, revisedAt);
 
         // Anti-sniping (tối đa MAX_ANTI_SNIPING_EXTENSIONS lần)
-        const remainingMs = currentRound.closesAt.getTime() - now.getTime();
+        const remainingMs = currentRound.closesAt.getTime() - revisedAt.getTime();
         if (remainingMs > 0 && remainingMs <= ANTI_SNIPING_TRIGGER_WINDOW_MS) {
           const extensionCount =
             typeof tx.outboxEvent.count === 'function'
@@ -562,7 +593,7 @@ export class BidsService {
             newAmount,
             previousMessage: bid.message,
             newMessage,
-            revisedAt: now,
+            revisedAt,
           },
         });
 
@@ -581,7 +612,7 @@ export class BidsService {
               message: newMessage,
               validUntil: newValidUntil,
               version: { increment: 1 },
-              updatedAt: now,
+              updatedAt: revisedAt,
             },
           });
 
@@ -614,7 +645,7 @@ export class BidsService {
               message: newMessage,
               validUntil: newValidUntil,
               version: { increment: 1 },
-              updatedAt: now,
+              updatedAt: revisedAt,
             },
             include: {
               revisions: {
@@ -624,6 +655,7 @@ export class BidsService {
           });
         }
 
+        assertValidUntil(newValidUntil, new Date());
         // Write Outbox Event: bid.revised
         await tx.outboxEvent.create({
           data: {
@@ -645,7 +677,7 @@ export class BidsService {
               newMessage,
               version: updatedBid.version,
               validUntil: newValidUntil ? newValidUntil.toISOString() : null,
-              revisedAt: now.toISOString(),
+              revisedAt: revisedAt.toISOString(),
             },
           },
         });
@@ -1181,8 +1213,7 @@ export class BidsService {
   }
 
   /**
-   * Internal API: Checks whether a specific bid is eligible for Order creation.
-   * Called by Order Service during booking proposal/order creation.
+   * Verifies bids for proposal creation or acceptance by Order Service.
    */
   async checkEligibility(
     bidId: string,
@@ -1216,15 +1247,15 @@ export class BidsService {
       };
     }
 
-    if (bid.status !== 'active') {
+    const acceptingProposal = query.purpose === 'accept-proposal';
+    if (bid.status !== 'active' && !(acceptingProposal && bid.status === 'expired')) {
       return {
         eligible: false,
         reason: `Báo giá không còn ở trạng thái khả dụng (trạng thái: ${bid.status})`,
       };
     }
 
-    const now = new Date();
-    if (bid.validUntil && bid.validUntil <= now) {
+    if (!acceptingProposal && bid.validUntil && bid.validUntil <= new Date()) {
       return {
         eligible: false,
         reason: 'Báo giá đã hết hạn hiệu lực',
