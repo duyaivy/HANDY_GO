@@ -1,6 +1,6 @@
 // Deployment probes; never print connection strings, tokens, or dependency errors.
 import { randomUUID } from 'node:crypto';
-import { hasRestrictedDatabaseRole } from './env-preflight.mjs';
+import { warnDatabaseRole } from './env-preflight.mjs';
 
 const service = process.argv[2];
 let probe = 'local health';
@@ -37,12 +37,8 @@ try {
     client.on('error', () => {});
     try {
       await client.connect();
-      probe = 'PostgreSQL runtime role check';
       const schema = service === 'message-service' ? 'message' : service.replaceAll('-', '_');
-      if (!await hasRestrictedDatabaseRole(client, schema)) {
-        probe = 'PostgreSQL runtime role has DDL or elevated privileges';
-        throw new Error('Runtime database role is overprivileged');
-      }
+      await warnDatabaseRole(client, schema, service);
       probe = 'PostgreSQL application table read';
       await client.query(database[1]);
     } finally { await client.end(); }

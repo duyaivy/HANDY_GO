@@ -299,6 +299,11 @@ def run(argv, env=None, label=None):
         for output in (result.stdout, result.stderr):
             emit('host', '\n'.join(output.splitlines()[-40:]))
         raise RuntimeError(f'Command failed: {label} (exit {result.returncode})')
+    # Surface advisory probe warnings without dumping successful command output (such as Compose ENV).
+    for output in (result.stdout, result.stderr):
+        for line in output.splitlines():
+            if line.startswith('Security warning: PostgreSQL runtime role for '):
+                emit('host', line)
     emit('host', f'Complete: {label}')
     return result.stdout.strip()
 

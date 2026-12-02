@@ -41,12 +41,14 @@ Tạo Environment `production` cho nhánh `release`. Khai báo các secret sau c
 
 | Biến | Cách cấu hình |
 | --- | --- |
-| `DATABASE_URL_<SERVICE>` | Bắt buộc cho 11 service sở hữu DB. Dùng đúng schema, role runtime có `USAGE` và quyền thao tác dữ liệu cần thiết. Preflight từ chối role có `CREATE` trên database/schema của service hoặc có đặc quyền cấp hệ thống. |
-| `DIRECT_URL_<SERVICE>` | URL migration ưu tiên, trỏ vào cùng database. Khi migration cần DDL, dùng role riêng qua direct endpoint hoặc session pooler. Khi biến này trống, Prisma dùng `DATABASE_URL_<SERVICE>` và role đó vẫn phải qua kiểm tra quyền runtime. |
+| `DATABASE_URL_<SERVICE>` | Bắt buộc cho 11 service sở hữu DB. Dùng đúng schema, role runtime có `USAGE` và quyền thao tác dữ liệu cần thiết. Khuyến nghị dùng role có quyền tối thiểu. |
+| `DIRECT_URL_<SERVICE>` | URL migration ưu tiên, trỏ vào cùng database. Khuyến nghị dùng role DDL riêng. Khi biến này trống, Prisma dùng `DATABASE_URL_<SERVICE>`. Endpoint được dùng để chạy migration phải hỗ trợ DDL qua kết nối trực tiếp hoặc session pooler. |
 | `DB_DDL_VERIFIED_<SERVICE>` | Đặt `true` cho các migration được chạy sau khi xác minh database đích, loại endpoint và quyền DDL. |
 | `DB_POOL_*` | Đặt giới hạn pool và số replica theo quota đã xác minh, có phần dự phòng. |
 
 Release mới dùng URL theo service. Khi đổi từ cấu hình cũ, đối chiếu database của release stable và giữ credentials còn cần cho rollback. Preflight xác minh database đích khi đổi URL hoặc dùng URL migration khác. Chuyển dữ liệu sang database khác cần kế hoạch riêng.
+
+Preflight và verifier ghi cảnh báo bảo mật khi role runtime có quyền `CREATE` trên database/schema của service, có đặc quyền cấp hệ thống hoặc không kiểm tra được quyền. Cảnh báo này cho phép rollout tiếp tục. ENV bắt buộc, định dạng URL, schema, kết nối, danh tính database, truy vấn bảng ứng dụng và các điều kiện migration vẫn phải qua kiểm tra.
 
 ## Triển khai và kiểm tra
 
@@ -78,7 +80,7 @@ Trong **Backend production transaction recovery**, chạy `mode=inspect` với `
 | Log hoặc triệu chứng | Kiểm tra |
 | --- | --- |
 | `database SQL` ở release cũ | Container có thể đã healthy. Kiểm tra kết nối, quyền role runtime và quyền đọc bảng ứng dụng. Với Message, bảng probe là `message.conversations`. |
-| `PostgreSQL runtime role` | Kiểm tra quyền của role trong `DATABASE_URL_<SERVICE>`. Dùng role runtime giới hạn và role DDL riêng trong `DIRECT_URL_<SERVICE>` nếu cần. |
+| `Security warning: PostgreSQL runtime role` | Cảnh báo không chặn deploy. Kiểm tra quyền của role trong `DATABASE_URL_<SERVICE>` khi rà soát bảo mật. |
 | `PostgreSQL application table read` | Kiểm tra schema, migration đã áp dụng và quyền `USAGE` trên schema, `SELECT` trên bảng mà verifier đọc. |
 | Lỗi Nginx trong prepare | Kiểm tra domain, ngày hết hạn certificate và quyền đọc TLS của user Nginx. |
 | Lỗi SSH hoặc gọi service khác VPS | Đọc lỗi theo host trong `deploy.log`. Kiểm tra SSH key, WireGuard, IP đích và firewall từ đúng máy gọi. |
