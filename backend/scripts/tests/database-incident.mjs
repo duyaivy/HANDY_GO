@@ -8,6 +8,7 @@ import { Client } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '@prisma/order-client';
 import { databasePoolConfig } from '../../libs/database/src/pool.config.ts';
+import { sameDatabase } from '../../deploy/production/database-identity.mjs';
 
 const url = new URL(process.env.INCIDENT_DATABASE_TEST_URL);
 assert(['127.0.0.1', 'localhost'].includes(url.hostname), 'Only loopback test databases allowed');
@@ -87,6 +88,12 @@ try {
     finally { await client.end(); }
   }
   console.log('All runtime roles can read their own models and are denied DDL and foreign database access');
+
+  const alias = new URL(runtimeTargets[0]);
+  alias.hostname = alias.hostname === 'localhost' ? '127.0.0.1' : 'localhost';
+  assert.equal(await sameDatabase(runtimeTargets[0].href, alias.href), true);
+  assert.equal(await sameDatabase(runtimeTargets[0].href, runtimeTargets[1].href), false);
+  console.log('Database identity accepts hostname aliases and rejects different databases in the same PostgreSQL cluster');
 
   const target = new URL(url); target.pathname = '/handygo_incident_order';
   process.env.DB_POOL_MAX_ORDER = '1';

@@ -27,6 +27,7 @@ class NginxPreflightTests(unittest.TestCase):
         self.obj.role, self.obj.release_id = 'vps1', RELEASE
         self.obj.bundle = self.root / 'releases' / RELEASE
         (self.obj.bundle / 'nginx').mkdir(parents=True)
+        (self.obj.bundle / 'compose.production.yml').write_text('services: {}\n')
         for filename in ('nginx.conf', 'handygo.conf'):
             path = self.obj.bundle / 'nginx' / filename
             path.write_text('fixture')
@@ -124,7 +125,7 @@ class NginxPreflightTests(unittest.TestCase):
                 self.assertEqual(self.obj.compose.call_count, 1)
 
     def test_failed_container_validation_aborts_prepare_after_pull(self):
-        self.obj.owner, self.obj.validate_bundle = Mock(), Mock()
+        self.obj.owner, self.obj.validate_bundle = Mock(return_value={}), Mock()
         self.obj.metadata = {'private_ip': '10.77.0.1'}
         self.obj.names = ['nginx']
         self.obj.check_memory = Mock(return_value={})
@@ -144,11 +145,12 @@ class NginxPreflightTests(unittest.TestCase):
         self.assertNotIn('up', actions)
         self.assertFalse((self.root / 'pending.json').exists())
 
-    def test_non_edge_hosts_skip_nginx_checks_and_vps4_runs_candidate_env_preflight(self):
-        self.obj.owner, self.obj.validate_bundle = Mock(), Mock()
+    def test_non_edge_hosts_check_candidate_env_without_running_nginx_checks(self):
+        self.obj.owner, self.obj.validate_bundle = Mock(return_value={}), Mock()
         self.obj.check_memory = Mock(return_value={})
         self.obj.prepare_nginx_files, self.obj.check_nginx = Mock(), Mock()
         self.obj.check_env_dependencies = Mock()
+        (self.obj.bundle / 'compose.production.yml').write_bytes((PROD / 'compose.production.yml').read_bytes())
         for role, ip in (('vps2', '10.77.0.2'), ('vps3', '10.77.0.3'), ('vps4', '10.77.0.4')):
             self.obj.role, self.obj.metadata, self.obj.names = role, {'private_ip': ip}, ['fixture-service']
             with patch.object(host, 'run', side_effect=['2.30.0', f'inet {ip}/24', 'x86_64']), \
@@ -156,7 +158,7 @@ class NginxPreflightTests(unittest.TestCase):
                 self.assertTrue(self.obj.prepare(RELEASE)['prepared'])
         self.obj.prepare_nginx_files.assert_not_called()
         self.obj.check_nginx.assert_not_called()
-        self.assertEqual(self.obj.check_env_dependencies.call_count, 1)
+        self.assertEqual(self.obj.check_env_dependencies.call_count, 3)
 
 
 @unittest.skipUnless(os.environ.get('HANDYGO_TEST_NGINX_IMAGE'),
@@ -199,9 +201,13 @@ class NginxContainerTests(unittest.TestCase):
                       'chown 0:101 /fixture/*.pem; chmod 640 /fixture/*.pem')
             obj = host.Host.__new__(host.Host)
             obj.role, obj.bundle = 'vps1', bundle
-            obj.manifest = {'nginx_image': image}
+            registry = json.loads((PROD / 'services.json').read_text())['services']
+            obj.names = [name for name, item in registry.items() if item['host'] == 'vps1' and item['deploy']]
+            obj.manifest = {'nginx_image': image, 'services': registry}
+            shutil.copy(PROD / 'env/production.env.example', bundle / 'shared.env')
+            obj._prepare_isolated_env_files()
             obj.env = {**os.environ, 'APP_IMAGE': image, 'NGINX_IMAGE': image, 'COMPOSE_PROFILES': '',
-                       'APP_ENV_FILE': str(PROD / 'env/production.env.example'), 'PRIVATE_IP': '10.77.0.1'}
+                       'SERVICE_ENV_DIR': str(bundle / 'service-envs'), 'PRIVATE_IP': '10.77.0.1'}
             obj.command = ['docker', 'compose', '--project-name', root.name,
                            '--env-file', '/dev/null', '-f', str(bundle / 'compose.production.yml'), '--profile', 'vps1']
             occupied = None

@@ -120,7 +120,7 @@ describe('Bidding Service Compose Configuration & Startup Validation', () => {
     });
 
     it('fails startup validation when DATABASE_URL_BIDDING is missing', async () => {
-      vi.stubEnv('DATABASE_URL_BIDDING', '');
+      vi.stubEnv('DATABASE_URL_BIDDING', ' ');
       vi.stubEnv('ORDER_SERVICE_URL', 'http://order-service:3004');
       vi.stubEnv('USER_TRUST_SERVICE_URL', 'http://user-trust-service:3002');
 
