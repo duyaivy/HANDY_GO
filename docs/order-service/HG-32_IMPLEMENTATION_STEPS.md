@@ -1,9 +1,9 @@
 # Lộ Trình Triển Khai Chi Tiết: Order Service (HG-32)
 
 > **Ticket:** `[HG-32] Order SERVICE` (Sprint 4)  
-> **Tài liệu nguồn:** [`HG-32-Order_Service.pdf`](file:///d:/SCHOOL/PBL6/docs/order-service/HG-32-Order_Service.pdf)  
-> **Đặc tả kỹ thuật:** [`PLAN_ORDER_SERVICE.md`](file:///d:/SCHOOL/PBL6/docs/order-service/PLAN_ORDER_SERVICE.md)  
-> **Tóm tắt kế hoạch:** [`order_service_implementation_plan.md`](file:///d:/SCHOOL/PBL6/docs/order-service/order_service_implementation_plan.md)  
+> **Tài liệu nguồn:** [`HG-32-Order_Service.pdf`](HG-32-Order_Service.pdf)<br>
+> **Đặc tả kỹ thuật:** [`PLAN_ORDER_SERVICE.md`](PLAN_ORDER_SERVICE.md)<br>
+> **Tóm tắt kế hoạch:** [`order_service_implementation_plan.md`](order_service_implementation_plan.md)<br>
 > **Ngày lập:** 23/10/2026  
 
 ---

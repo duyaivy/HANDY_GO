@@ -23,7 +23,8 @@ export function migrationUrl(service: string, schema: string): string {
     }
     const schemas = url.searchParams.getAll('schema');
     if (schemas.length > 1 || (schemas.length === 1 && schemas[0] !== schema)) throw new Error();
-    if (migrating && url.hostname.toLowerCase().endsWith('.pooler.supabase.com') && url.port === '6543') {
+    const host = url.hostname.toLowerCase().replace(/\.$/, '');
+    if (migrating && url.port === '6543' && (host.endsWith('.pooler.supabase.com') || host.endsWith('.supabase.co'))) {
       throw new Error();
     }
     url.searchParams.set('schema', schema);

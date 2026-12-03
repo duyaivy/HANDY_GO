@@ -80,7 +80,7 @@ The Service Request detail route `GET /api/v1/service-requests/{id}` returns `da
 
 ## Local scripts
 
-Run these from `backend/` with Node 24, the repository’s dependencies, and a local PostgreSQL database migrated for Catalog, Order, and Bidding. The scripts use the relevant `DATABASE_URL_CATALOG`, `DATABASE_URL_ORDER`, or `DATABASE_URL_BIDDING`, falling back to `DATABASE_URL`. Catalog apply also needs `REDIS_URL`. The commands load `.env` if present.
+Run these from `backend/` with Node 24, the repository’s dependencies, and local PostgreSQL databases migrated for Catalog, Order, and Bidding. Set `DATABASE_URL_CATALOG`, `DATABASE_URL_ORDER`, and `DATABASE_URL_BIDDING` for the relevant scripts. Catalog apply also needs `REDIS_URL`. The commands load `.env` if present.
 
 ```sh
 pnpm run prisma:migrate:catalog

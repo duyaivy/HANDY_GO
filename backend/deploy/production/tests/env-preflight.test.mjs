@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { checkEnv } from '../env-preflight.mjs';
 
 const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -22,8 +24,18 @@ const env = {
   NODE_ENV: 'production', USER_TRUST_SERVICE_URL: 'http://10.77.0.1:3002',
   SMTP_USER: 'fixture@example.com', SMTP_PASS: 'private-value',
 };
+const messageEnv = {
+  ...env,
+  DATABASE_URL_MESSAGE: 'postgresql://message:private-value@message-db/message',
+  MESSAGE_CURSOR_SECRET: 'c'.repeat(48),
+  INTERNAL_SERVICE_SECRET: 'i'.repeat(48),
+  BIDDING_SERVICE_URL: 'http://10.77.0.2:3005',
+  ORDER_SERVICE_URL: 'http://10.77.0.2:3004',
+  AUTH_SERVICE_URL: 'http://10.77.0.1:3001',
+  MEDIA_SERVICE_URL: 'http://10.77.0.1:3000',
+};
 
-function fixture(failing) {
+function fixture(failing, overprivilegedSchema) {
   const calls = [];
   const check = name => {
     calls.push(name);
@@ -34,7 +46,13 @@ function fixture(failing) {
       constructor(options) { calls.push(['database', options.connectionString]); }
       on() {}
       async connect() { check('postgres-connect'); }
-      async query(sql) { assert.equal(sql, 'SELECT 1'); check('postgres-query'); }
+      async query(sql, [schema] = []) {
+        if (sql === 'SELECT 1') return check('postgres-query');
+        assert.match(sql, /COALESCE\(has_schema_privilege\(current_user, to_regnamespace\(\$1\)::oid, 'CREATE'\), false\)/);
+        check('role-query');
+        calls.push(['postgres-role-check', schema]);
+        return { rows: [{ restricted: schema !== overprivilegedSchema }] };
+      }
       async end() { calls.push('postgres-close'); }
     } },
     ioredis: class {
@@ -69,16 +87,6 @@ test('valid candidate authenticates dependencies without business writes or emai
 
 test('VPS4 validates its explicit Message database and shared dependencies', async () => {
   const { calls, load } = fixture();
-  const messageEnv = {
-    ...env,
-    DATABASE_URL_MESSAGE: 'postgresql://message:private-value@message-db/message',
-    MESSAGE_CURSOR_SECRET: 'c'.repeat(48),
-    INTERNAL_SERVICE_SECRET: 'i'.repeat(48),
-    BIDDING_SERVICE_URL: 'http://10.77.0.2:3005',
-    ORDER_SERVICE_URL: 'http://10.77.0.2:3004',
-    AUTH_SERVICE_URL: 'http://10.77.0.1:3001',
-    MEDIA_SERVICE_URL: 'http://10.77.0.1:3002',
-  };
   await checkEnv('vps4', messageEnv, load, () => {});
   assert.deepEqual(calls.filter(call => Array.isArray(call) && call[0] === 'database'), [
     ['database', messageEnv.DATABASE_URL_MESSAGE],
@@ -88,33 +96,41 @@ test('VPS4 validates its explicit Message database and shared dependencies', asy
   assert.ok(!calls.includes('smtp-verify'));
 });
 
+for (const [failure, finding] of [[undefined, 'has CREATE or elevated privileges'], ['role-query', 'could not be assessed']]) {
+  test(`VPS4 warns and continues when the Message runtime role ${finding}`, async () => {
+    const { calls, load } = fixture(failure, 'message');
+    const messages = [];
+    await checkEnv('vps4', messageEnv, load, line => messages.push(line));
+    assert.deepEqual(messages, [
+      `Security warning: PostgreSQL runtime role for DATABASE_URL_MESSAGE ${finding}. Use a least-privilege runtime role where possible.`,
+      'Candidate ENV dependency checks passed for vps4',
+    ]);
+    for (const probe of ['postgres-query', 'postgres-close', 'redis-ping', 'rabbit-close']) {
+      assert.ok(calls.includes(probe), probe);
+    }
+  });
+}
+
+for (const [invalid, url] of [
+  ['PostgreSQL URL', 'https://message-db/message'],
+  ['service schema', `${messageEnv.DATABASE_URL_MESSAGE}?schema=auth_service`],
+]) {
+  test(`VPS4 rejects an invalid ${invalid} before connecting`, async () => {
+    const { calls, load } = fixture();
+    await assert.rejects(checkEnv('vps4', { ...messageEnv, DATABASE_URL_MESSAGE: url }, load, () => {}));
+    assert.equal(calls.length, 0);
+  });
+}
+
 test('VPS4 does not fall back to the shared database URL', async () => {
   const { calls, load } = fixture();
-  const { DATABASE_URL_MESSAGE, ...withoutMessageDatabase } = {
-    ...env,
-    MESSAGE_CURSOR_SECRET: 'c'.repeat(48),
-    INTERNAL_SERVICE_SECRET: 'i'.repeat(48),
-    BIDDING_SERVICE_URL: 'http://10.77.0.2:3005',
-    ORDER_SERVICE_URL: 'http://10.77.0.2:3004',
-    AUTH_SERVICE_URL: 'http://10.77.0.1:3001',
-    MEDIA_SERVICE_URL: 'http://10.77.0.1:3002',
-  };
+  const { DATABASE_URL_MESSAGE, ...withoutMessageDatabase } = messageEnv;
   await assert.rejects(checkEnv('vps4', withoutMessageDatabase, load, () => {}), /Message Service configuration/);
   assert.equal(calls.length, 0);
 });
 
 test('VPS4 rejects missing Message Service configuration without revealing values', async () => {
   const { load } = fixture();
-  const messageEnv = {
-    ...env,
-    DATABASE_URL_MESSAGE: 'postgresql://message:private-value@message-db/message',
-    MESSAGE_CURSOR_SECRET: 'c'.repeat(48),
-    INTERNAL_SERVICE_SECRET: 'i'.repeat(48),
-    BIDDING_SERVICE_URL: 'http://10.77.0.2:3005',
-    ORDER_SERVICE_URL: 'http://10.77.0.2:3004',
-    AUTH_SERVICE_URL: 'http://10.77.0.1:3001',
-    MEDIA_SERVICE_URL: 'http://10.77.0.1:3002',
-  };
   for (const key of ['MESSAGE_CURSOR_SECRET', 'INTERNAL_SERVICE_SECRET', 'JWT_PUBLIC_KEY',
     'RABBITMQ_URL', 'BIDDING_SERVICE_URL', 'ORDER_SERVICE_URL', 'AUTH_SERVICE_URL', 'MEDIA_SERVICE_URL']) {
     const invalid = { ...messageEnv };
@@ -134,17 +150,7 @@ for (const [failure, expected] of [
   ['redis-ping', 'Redis'],
 ]) {
   test(`VPS4 ${failure} failure rejects before release with sanitized diagnostics`, async () => {
-    const { calls, load } = fixture(failure);
-    const messageEnv = {
-      ...env,
-      DATABASE_URL_MESSAGE: 'postgresql://message:private-value@message-db/message',
-      MESSAGE_CURSOR_SECRET: 'c'.repeat(48),
-      INTERNAL_SERVICE_SECRET: 'i'.repeat(48),
-      BIDDING_SERVICE_URL: 'http://10.77.0.2:3005',
-      ORDER_SERVICE_URL: 'http://10.77.0.2:3004',
-      AUTH_SERVICE_URL: 'http://10.77.0.1:3001',
-      MEDIA_SERVICE_URL: 'http://10.77.0.1:3000',
-    };
+    const { calls, load } = fixture(failure, 'message');
     await assert.rejects(checkEnv('vps4', messageEnv, load, () => {}), error => {
       assert.match(error.message, new RegExp(expected));
       assert.ok(!error.message.includes('private-value'));
@@ -193,11 +199,12 @@ test('mismatched signing keys fail before dependency connections', async () => {
 
 test('host database overrides are checked once and SMTP runs only on VPS1', async () => {
   const { calls, load } = fixture();
-  await checkEnv('vps2', {
+  await assert.rejects(checkEnv('vps2', {
     ...env,
     DATABASE_URL_ORDER: 'postgresql://order/app?schema=order_service',
-    DATABASE_URL_BIDDING: 'postgresql://order/app?schema=order_service', // wrong schema rejected unless matching
-  }, load, () => {}).catch(() => {});
+    DATABASE_URL_BIDDING: 'postgresql://order/app?schema=order_service',
+  }, load, () => {}), /database configuration/);
+  assert.equal(calls.length, 0);
 
   const calls2 = fixture();
   await checkEnv('vps2', {
@@ -211,6 +218,12 @@ test('host database overrides are checked once and SMTP runs only on VPS1', asyn
     ['database', 'postgresql://order:private-value@order-db/app'],
     ['database', 'postgresql://matching:private-value@matching-db/app'],
     ['database', 'postgresql://tracking:private-value@tracking-db/app'],
+  ]);
+  assert.deepEqual(calls2.calls.filter(call => Array.isArray(call) && call[0] === 'postgres-role-check'), [
+    ['postgres-role-check', 'order_service'],
+    ['postgres-role-check', 'bidding_service'],
+    ['postgres-role-check', 'matching_service'],
+    ['postgres-role-check', 'tracking_service'],
   ]);
   assert.ok(!calls2.calls.includes('smtp-verify'));
 });
@@ -253,5 +266,55 @@ for (const role of ['vps2', 'vps3']) {
       await assert.rejects(checkEnv(role, env, failing.load, () => {}));
     }
     assert.ok(!healthy.calls.includes('smtp-verify'));
+  });
+}
+
+const pgFixtureUrl = `data:text/javascript,${encodeURIComponent(`
+  export default { Client: class {
+    on() {}
+    async connect() {
+      if (process.env.DB_PROBE_FIXTURE === 'connect') throw new Error('private-value');
+    }
+    async query(sql, params) {
+      if (params?.[0] === 'message' && sql.includes('pg_catalog.pg_roles')) {
+        if (process.env.DB_PROBE_FIXTURE === 'catalog') throw new Error('private-value');
+        return { rows: [{ restricted: process.env.DB_PROBE_FIXTURE === 'restricted' }] };
+      }
+      if (sql !== 'SELECT 1 FROM message.conversations LIMIT 1') throw new Error('Unexpected query');
+      if (process.env.DB_PROBE_FIXTURE === 'table') throw new Error('private-value');
+      console.log('Application table was read');
+    }
+    async end() {}
+  } };
+`)}`;
+const verifySetupUrl = `data:text/javascript,${encodeURIComponent(`
+  import { registerHooks } from 'node:module';
+  registerHooks({ resolve(specifier, context, next) {
+    return specifier === 'pg' ? { url: ${JSON.stringify(pgFixtureUrl)}, shortCircuit: true } : next(specifier, context);
+  } });
+  globalThis.fetch = async () => new Response(null, { status: 200 });
+`)}`;
+
+for (const [scenario, warning, failure] of [
+  ['restricted'],
+  ['elevated', 'has CREATE or elevated privileges'],
+  ['catalog', 'could not be assessed'],
+  ['connect', undefined, 'PostgreSQL connection'],
+  ['table', 'has CREATE or elevated privileges', 'PostgreSQL application table read'],
+]) {
+  test(`Message post-recreate verifier handles ${scenario} database probe`, () => {
+    const result = spawnSync(process.execPath, [
+      '--import', verifySetupUrl, fileURLToPath(new URL('../verify.mjs', import.meta.url)), 'message-service',
+    ], {
+      env: { PORT: '3009', DATABASE_URL_MESSAGE: messageEnv.DATABASE_URL_MESSAGE, DB_PROBE_FIXTURE: scenario },
+      encoding: 'utf8', timeout: 5000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, failure ? 1 : 0, result.stderr);
+    if (warning) assert.ok(result.stderr.includes(`Security warning: PostgreSQL runtime role for message-service ${warning}`));
+    else assert.doesNotMatch(result.stderr, /Security warning/);
+    assert.doesNotMatch(result.stdout + result.stderr, /private-value|postgresql:\/\//);
+    if (failure) assert.ok(result.stderr.includes(`Verification failed for message-service: ${failure}`));
+    else assert.match(result.stdout, /Application table was read\nVerified message-service/);
   });
 }

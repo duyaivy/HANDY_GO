@@ -74,9 +74,8 @@ export default function OrdersTable({
           event.stopPropagation();
           onViewDetail(order.id);
         }}
-        aria-label={`${
-          isDisputed ? "Xem tranh chấp" : "Xem chi tiết"
-        } đơn hàng ${order.orderCode}`}
+        aria-label={`${isDisputed ? "Xem tranh chấp" : "Xem chi tiết"
+          } đơn hàng ${order.orderCode}`}
         className={`
           inline-flex items-center justify-center
           whitespace-nowrap border font-semibold
@@ -84,19 +83,17 @@ export default function OrdersTable({
           transition-colors duration-200
           hover:border-orange-200 hover:bg-orange-50
           hover:text-[#FF5E14]
-          ${
-            fullWidthOnMobile
-              ? "h-9 gap-1 rounded-lg px-3.5 text-[13px]"
-              : "h-7 gap-0.5 rounded-md px-2 text-[11px] lg:px-2.5 lg:text-[12px]"
+          ${fullWidthOnMobile
+            ? "h-9 gap-1 rounded-lg px-3.5 text-[13px]"
+            : "h-7 gap-0.5 rounded-md px-2 text-[11px] lg:px-2.5 lg:text-[12px]"
           }
           ${FOCUS_RING}
         `}
       >
         <span>{isDisputed ? "Tranh chấp" : "Chi tiết"}</span>
         <ChevronRight
-          className={`shrink-0 ${
-            fullWidthOnMobile ? "h-3.5 w-3.5" : "h-3 w-3"
-          }`}
+          className={`shrink-0 ${fullWidthOnMobile ? "h-3.5 w-3.5" : "h-3 w-3"
+            }`}
           strokeWidth={2}
         />
       </button>

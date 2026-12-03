@@ -1,7 +1,6 @@
 import queryString from "query-string";
 import http from "@/shared/api/http";
 import type {
-  DisputeAction,
   OrderDetail,
   OrderEvidence,
   OrderListResponse,
@@ -41,17 +40,6 @@ const ordersApiRequest = {
     http.post<SuccessResponse<OrderDetail>>(
       `${BASE_PATH}/${encodeURIComponent(id)}/cancel`,
       { reason },
-      { baseUrl: "" },
-    ),
-
-  resolveDispute: (
-    id: string,
-    action: DisputeAction,
-    resolutionNote: string,
-  ) =>
-    http.post<SuccessResponse<OrderDetail>>(
-      `${BASE_PATH}/${encodeURIComponent(id)}/resolve-dispute`,
-      { action, resolutionNote },
       { baseUrl: "" },
     ),
 };

@@ -291,16 +291,13 @@ describe('ServiceRequestProjectionService (FIX-01 Matching Tombstones & Event Or
   });
 
   describe('7. Anti-sniping extendBiddingDeadline handling (FIX-02)', () => {
-    const baseCloseMs = () => new Date(samplePublishData.biddingClosesAt).getTime();
+    const publishedDeadline = Date.parse(samplePublishData.biddingClosesAt);
+    const extendByMinutes = (minutes: number) => new Date(publishedDeadline + minutes * 60_000);
 
-    it('extends round deadline from 20:00 to 20:02 when anti-sniping triggers', async () => {
-      const originalDeadline = new Date(baseCloseMs());
-      const extendedDeadline = new Date(baseCloseMs() + 2 * 60_000);
+    it('extends the round deadline when anti-sniping triggers', async () => {
+      const extendedDeadline = extendByMinutes(2);
 
-      await service.upsertPublishedRequest({
-        ...samplePublishData,
-        biddingClosesAt: originalDeadline.toISOString(),
-      });
+      await service.upsertPublishedRequest(samplePublishData);
 
       await service.extendBiddingDeadline('req-001', extendedDeadline.toISOString());
 
@@ -308,9 +305,7 @@ describe('ServiceRequestProjectionService (FIX-01 Matching Tombstones & Event Or
       expect(projection?.biddingClosesAt).toEqual(extendedDeadline);
     });
 
-    it('Worker Discovery: request remains visible after original deadline (20:00) but disappears after extended deadline (20:02)', async () => {
-      // Setup: original deadline was 20:00, extended to 20:02.
-      // We simulate clock at 20:01 (between original and extended).
+    it('treats a request as open again after extending its elapsed deadline', async () => {
       const baseTime = Date.now();
       const originalDeadline = new Date(baseTime - 10000); // 10s ago (already passed original)
       const extendedDeadline = new Date(baseTime + 60000); // 60s in future (extended active)
@@ -334,7 +329,7 @@ describe('ServiceRequestProjectionService (FIX-01 Matching Tombstones & Event Or
     });
 
     it('handles duplicate bidding.round.extended events idempotently', async () => {
-      const extendedDeadline = new Date(baseCloseMs() + 2 * 60_000);
+      const extendedDeadline = extendByMinutes(2);
 
       await service.upsertPublishedRequest(samplePublishData);
 
@@ -348,25 +343,20 @@ describe('ServiceRequestProjectionService (FIX-01 Matching Tombstones & Event Or
     });
 
     it('out-of-order extension events: monotonic update prevents older event from decreasing deadline', async () => {
-      const deadline1 = new Date(baseCloseMs() + 2 * 60_000);
-      const deadline2 = new Date(baseCloseMs() + 4 * 60_000);
+      const earlierDeadline = extendByMinutes(2);
+      const laterDeadline = extendByMinutes(4);
 
       await service.upsertPublishedRequest(samplePublishData);
 
-      // Newer extension event (+4m) arrives first
-      await service.extendBiddingDeadline('req-001', deadline2);
+      await service.extendBiddingDeadline('req-001', laterDeadline);
+      await service.extendBiddingDeadline('req-001', earlierDeadline);
 
-      // Older extension event (+2m) arrives second (delayed queue)
-      await service.extendBiddingDeadline('req-001', deadline1);
-
-      // Deadline must remain +4m (monotonic update)
       const projection = await service.getProjection('req-001');
-      expect(projection?.biddingClosesAt).toEqual(deadline2);
+      expect(projection?.biddingClosesAt).toEqual(laterDeadline);
     });
 
     it('handles extension arriving before service_request.published without regressing deadline', async () => {
-      const originalPublishedDeadline = new Date(baseCloseMs());
-      const extendedDeadline = new Date(baseCloseMs() + 2 * 60_000);
+      const extendedDeadline = extendByMinutes(2);
 
       // 1. Extension event arrives BEFORE published event
       await service.extendBiddingDeadline('req-early-ext', extendedDeadline);
@@ -379,13 +369,11 @@ describe('ServiceRequestProjectionService (FIX-01 Matching Tombstones & Event Or
       await service.upsertPublishedRequest({
         ...samplePublishData,
         id: 'req-early-ext',
-        biddingClosesAt: originalPublishedDeadline.toISOString(),
       });
 
       const hydrated = await service.getProjection('req-early-ext');
       expect(hydrated?.requestCode).toBe('REQ-A1B2C3D4');
       expect(hydrated?.customerUserId).toBe('user-cust-1');
-      // Must preserve the extended deadline, NOT revert to original
       expect(hydrated?.biddingClosesAt).toEqual(extendedDeadline);
     });
 
@@ -395,21 +383,21 @@ describe('ServiceRequestProjectionService (FIX-01 Matching Tombstones & Event Or
         await service.upsertPublishedRequest(samplePublishData);
         await service.updateRequestStatus('req-001', terminalStatus);
 
-        const newDeadline = new Date(baseCloseMs() + 10 * 60_000);
+        const newDeadline = extendByMinutes(10);
         await service.extendBiddingDeadline('req-001', newDeadline);
 
         const projection = await service.getProjection('req-001');
         expect(projection?.status).toBe(terminalStatus);
-        expect(projection?.biddingClosesAt).not.toEqual(newDeadline);
+        expect(projection?.biddingClosesAt).toEqual(new Date(publishedDeadline));
       },
     );
 
     it('multiple sequential extensions up to maximum', async () => {
       await service.upsertPublishedRequest(samplePublishData);
 
-      const ext1 = new Date(baseCloseMs() + 2 * 60_000);
-      const ext2 = new Date(baseCloseMs() + 4 * 60_000);
-      const ext3 = new Date(baseCloseMs() + 6 * 60_000);
+      const ext1 = extendByMinutes(2);
+      const ext2 = extendByMinutes(4);
+      const ext3 = extendByMinutes(6);
 
       await service.extendBiddingDeadline('req-001', ext1);
       expect((await service.getProjection('req-001'))?.biddingClosesAt).toEqual(ext1);

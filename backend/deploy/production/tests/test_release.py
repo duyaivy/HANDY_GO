@@ -1,14 +1,17 @@
 """Failure-path tests: multi-host deployments are compensating operations, not atomic."""
 import argparse
+import base64
 import contextlib
 import importlib.util
 import io
 import json
 from pathlib import Path
+import shlex
 import tempfile
 import sys
 import tarfile
 import unittest
+import zlib
 from unittest.mock import Mock, patch
 
 PROD = Path(__file__).resolve().parents[1]
@@ -98,7 +101,7 @@ class ReleaseTests(unittest.TestCase):
         shared = (PROD / 'env/production.env.example').read_text().replace('REPLACE_', 'fixture-secret-at-least-thirty-two-characters-')
         shared += '\nDIRECT_URL_AUTH=postgresql://auth_ddl:ddl_pw@direct-auth/handygo_auth?schema=auth_service\n'
         (bundle / 'shared.env').write_text(shared)
-        (bundle / 'compose.production.yml').write_text('services: {}\n')
+        (bundle / 'compose.production.yml').write_bytes((PROD / 'compose.production.yml').read_bytes())
         host.write(self.root / 'host.json', {'role': 'vps1', 'private_ip': '10.77.0.1'})
         host.write(bundle / 'manifest.json', {
             'schema_version': 1,
@@ -124,6 +127,9 @@ class ReleaseTests(unittest.TestCase):
             self.assertNotIn('DATABASE_URL_AUTH=', mig_env)
             self.assertNotIn('DATABASE_URL_ORDER=', mig_env)
             self.assertNotIn('SMTP_PASS=', mig_env)
+            user_trust_mig_env = obj._migration_env_file('user-trust').read_text().splitlines()
+            self.assertEqual([line.partition('=')[0] for line in user_trust_mig_env],
+                             ['NODE_ENV', 'DATABASE_URL_USER_TRUST'])
 
     def make_coordinator(self, failure=None, unreachable=False, bootstrap=False):
         obj = coordinator.Coordinator.__new__(coordinator.Coordinator)
@@ -247,7 +253,7 @@ class ReleaseTests(unittest.TestCase):
                                       app_image='ghcr.io/example/backend@sha256:' + 'c' * 64,
                                       migration_image='ghcr.io/example/backend@sha256:' + 'd' * 64,
                                       nginx_image='nginx@sha256:' + 'e' * 64,
-                                      run_id=100, attempt=1, run_migrations=False)
+                                      run_id=100, attempt=1, run_migrations=True)
         manifest, data = coordinator.Coordinator.bundle(obj)
         with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as archive:
             self.assertIn('release_log.py', archive.getnames())
@@ -340,6 +346,18 @@ class ReleaseTests(unittest.TestCase):
             self.assertNotIn('stderr', run.call_args.kwargs)
             self.assertEqual(run.call_args.args[0], ['ssh', '-i', f'/tmp/handygo_{role}', obj.targets[role], 'remote'])
 
+    def test_remote_command_fits_linux_argument_limit_and_transports_reviewed_sources(self):
+        obj = coordinator.Coordinator.__new__(coordinator.Coordinator)
+        obj.target = obj.transaction = RELEASE
+        obj.ssh_run = Mock(return_value=b'{}')
+        obj.executor('vps3', 'inspect')
+        command = obj.ssh_run.call_args.args[1]
+        self.assertLess(len(command.encode()), 128 * 1024)
+        payload = shlex.split(command)[4]
+        sources = json.loads(zlib.decompress(base64.b64decode(payload)))
+        self.assertEqual(sources, {name: (PROD / name).read_text()
+                                  for name in ('host.py', 'release_log.py', 'services.json', 'database-identity.mjs')})
+
     def test_missing_role_key_blocks_before_ssh(self):
         args = argparse.Namespace(run_id=100, attempt=1, rollback_release='', env_file=None,
                                   output=str(self.root / 'output'))
@@ -375,8 +393,9 @@ class ReleaseTests(unittest.TestCase):
     def test_preflight_rejects_old_compose_and_wrong_wireguard_address(self):
         obj = host.Host.__new__(host.Host)
         obj._prepare_isolated_env_files = Mock()
-        obj.owner, obj.validate_bundle = Mock(), Mock()
+        obj.owner, obj.validate_bundle = Mock(return_value={}), Mock()
         obj.metadata = {'private_ip': '10.77.0.1'}
+        obj.manifest = {'run_migrations': False}
         for replies, message in ((['2.29.0'], 'Compose >= 2.30'),
                                  (['v2.30.0', '7: wg0 inet 10.77.0.10/24 scope global wg0'], 'WireGuard IP')):
             with self.subTest(replies=replies), patch.object(host, 'run', side_effect=replies):
@@ -420,7 +439,8 @@ class ReleaseTests(unittest.TestCase):
         obj.role, obj.names = 'vps2', ['order-service']
         obj.metadata = {'private_ip': '10.77.0.2'}
         obj.manifest = {'memory_mib': {'vps2': 528}, 'run_migrations': False}
-        obj.owner, obj.validate_bundle, obj.compose = Mock(), Mock(), Mock()
+        obj.owner, obj.validate_bundle, obj.compose = Mock(return_value={}), Mock(), Mock()
+        obj.uses_isolated_env = Mock(return_value=False)
         meminfo = 'MemTotal: 716800 kB\nSwapTotal: 1048576 kB\n'
         with patch.object(Path, 'read_text', return_value=meminfo), \
                 patch.object(host, 'run', side_effect=['2.30.0', 'inet 10.77.0.2/24', 'x86_64', 'true']), \
@@ -459,6 +479,25 @@ class ReleaseTests(unittest.TestCase):
         run.assert_not_called()
         obj.compose.assert_any_call('up', '-d', '--no-build', '--no-deps', '--wait', '--wait-timeout', '240', 'order-service')
         self.assertFalse(any(c.args[0] == 'stop' for c in obj.compose.call_args_list))
+
+    def test_migration_rollout_recreates_a_stopped_container_with_the_same_digest(self):
+        obj = host.Host.__new__(host.Host)
+        obj.role, obj.release_id, obj.names = 'vps4', RELEASE, ['message-service']
+        obj.manifest = {'run_migrations': True, 'migration_image': 'test-image',
+                        'container_verification_version': 1, 'app_image': 'same-image'}
+        obj._prepare_isolated_env_files = Mock()
+        obj._migration_env_file = Mock(return_value=self.root / 'message.env')
+        before = {'id': 'original', 'image': 'same-image', 'restart_count': 0, 'created': '2026-10-01T00:00:00Z',
+                  'started_at': '2026-10-01T00:00:01Z', 'running': True, 'oom_killed': False, 'health': 'healthy'}
+        after = dict(before, id='replacement', created='2026-10-16T00:00:01Z', started_at='2026-10-16T00:00:02Z')
+        obj._now = Mock(return_value='2026-10-16T00:00:00Z')
+        obj._container_snapshot = Mock(side_effect=[before, before, after])
+        obj.owner = Mock(return_value={'previous': None, 'container_evidence': {'baseline': {'message-service': before}}})
+        obj.compose, obj.verify = Mock(), Mock()
+        with patch.object(host, 'ROOT', self.root), patch.object(host, 'run', return_value='same-image'):
+            self.assertTrue(obj.apply(RELEASE)['verified'])
+        self.assertEqual(obj.compose.call_args_list[0].args, ('stop', 'message-service'))
+        self.assertIn('--force-recreate', obj.compose.call_args.args)
 
     def test_wallet_migrates_once_on_vps3_before_any_service_starts(self):
         calls = Mock()

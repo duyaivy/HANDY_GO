@@ -28,6 +28,7 @@ FILES = (
 )
 RELEASE_ID = re.compile(r'prod-[0-9]{8}-[0-9]+-a[0-9]+')
 PREFLIGHT = 'env-preflight.mjs'
+DATABASE_IDENTITY = 'database-identity.mjs'
 
 
 class EnvRefreshCoordinator(Coordinator):
@@ -57,7 +58,7 @@ class EnvRefreshCoordinator(Coordinator):
             raise RuntimeError('Unsupported stable release manifest')
         if not previous.get('rollback_compatible'):
             raise RuntimeError('Stable release cannot be safely rolled back')
-        if set(previous.get('files', {})) not in (set(FILES), set(FILES) | {PREFLIGHT}):
+        if set(previous.get('files', {})) - {PREFLIGHT, DATABASE_IDENTITY} != set(FILES):
             raise RuntimeError('Unexpected stable release file set; review configuration changes first')
 
         # Use exactly the deployed Compose, Nginx configuration, service registry and
@@ -75,12 +76,13 @@ class EnvRefreshCoordinator(Coordinator):
             files[name] = content
         if b'SERVICE_ENV_DIR:' not in files['compose.production.yml']:
             raise ValueError('ENV-only refresh requires the database-per-service Compose release')
-        files[PREFLIGHT] = Path(__file__).with_name(PREFLIGHT).read_bytes()
+        for name in (PREFLIGHT, DATABASE_IDENTITY):
+            files[name] = Path(__file__).with_name(name).read_bytes()
 
         from host import validate_env, validate_service_endpoints
         env_path = Path(self.args.env_file)
-        values = validate_env(env_path)
         deployed_registry = json.loads(files['services.json'])['services']
+        values = validate_env(env_path, registry=deployed_registry)
         current_registry = json.loads(Path(__file__).with_name('services.json').read_text())['services']
         # Legacy bundles lack HTTP caller metadata. Keep their actual host/port
         # while supplying reviewed caller metadata from the current coordinator.
@@ -90,15 +92,7 @@ class EnvRefreshCoordinator(Coordinator):
             if 'http_callers' in item:
                 item['http_callers'] = [name for name in item['http_callers'] if name in endpoint_registry]
         validate_service_endpoints(values, endpoint_registry)
-        # Older images do not honor DB_POOL_*: never claim their budgets are enforced.
-        # For budget-aware releases, ENV-only refresh must revalidate the new limits.
         from database_plan import database_targets, validate_database_plan
-        database_budget = None
-        if 'database_budget' in previous:
-            database_budget = validate_database_plan(values, deployed_registry)
-        if ('database_targets' in previous
-                and database_targets(values, deployed_registry) != previous['database_targets']):
-            raise ValueError('ENV-only refresh cannot change database destinations')
         shared_env = env_path.read_bytes()
 
         manifest = copy.deepcopy(previous)
@@ -110,12 +104,12 @@ class EnvRefreshCoordinator(Coordinator):
             'run_attempt': self.args.attempt,
             'run_migrations': False,
             'config_sha256': digest(shared_env),
+            'database_budget': validate_database_plan(values, deployed_registry),
+            'database_targets': database_targets(values, deployed_registry),
             'env_refresh': True,
             'env_refresh_from': previous_id,
             'files': {name: digest(content) for name, content in files.items()},
         })
-        if database_budget is not None:
-            manifest['database_budget'] = database_budget
         save(self.output / 'manifest.json', manifest)
         files['manifest.json'] = (json.dumps(manifest, indent=2) + '\n').encode()
         files['shared.env'] = shared_env
