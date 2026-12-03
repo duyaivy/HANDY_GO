@@ -1,20 +1,19 @@
-export type OrderStatus =
-  | "created"
-  | "confirmed"
-  | "in_progress"
-  | "awaiting_customer_confirmation"
-  | "completed"
-  | "cancelled"
-  | "disputed";
+import type {
+  AdminDisputeDecisionResponse,
+  DisputeAction,
+  OrderPaymentState,
+  OrderStatus,
+  ResolveDisputePayload,
+} from "@/feature/dispute/types";
 
-export type PaymentState =
-  | "unpaid"
-  | "pending"
-  | "paid"
-  | "refunded"
-  | "failed";
+export type {
+  AdminDisputeDecisionResponse,
+  DisputeAction,
+  OrderStatus,
+  ResolveDisputePayload,
+};
 
-export type DisputeAction = "resume_previous_state" | "cancel" | "complete";
+export type PaymentState = OrderPaymentState;
 
 export interface Order {
   id: string;
@@ -36,6 +35,10 @@ export interface Order {
   createdAt: string;
   address: string;
   disputeReason?: string;
+  disputeCategory?: string;
+  disputedAt?: string;
+  completedAt?: string;
+  firstCompletedAt?: string;
   previousStatus?: OrderStatus;
   evidenceCount: number;
   resolutionNote?: string;
@@ -71,6 +74,10 @@ export interface OrderResponse {
   status: OrderStatus;
   paymentState: PaymentState;
   disputeReason?: string | null;
+  disputeCategory?: string | null;
+  disputedAt?: string | null;
+  completedAt?: string | null;
+  firstCompletedAt?: string | null;
   disputePreviousStatus?: OrderStatus | null;
   disputeResolutionNote?: string | null;
   createdAt: string;
@@ -89,10 +96,8 @@ export interface OrderDetail extends OrderResponse {
   confirmedAt?: string | null;
   startedAt?: string | null;
   workerFinishedAt?: string | null;
-  completedAt?: string | null;
   cancelledAt?: string | null;
   cancelReason?: string | null;
-  disputedAt?: string | null;
   disputeResolvedAt?: string | null;
   updatedAt: string;
 }
