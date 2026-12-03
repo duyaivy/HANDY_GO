@@ -2,11 +2,30 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { useAuthUser } from "@/feature/auth/component/auth-session";
 import { HttpError } from "@/shared/api/http";
 
 import {
+  clearAllPendingDisputeStorage,
+  type DisputeSyncMessage,
+  getDisputePendingStorageKey,
+  getDisputeSyncChannelName,
+  parsePendingDecision,
+  type PendingDecision,
+  postDisputeSyncMessage,
+  readInitialPendingDecision,
+  readPendingDecision,
+  removePendingDecision,
+  STORAGE_READ_ERROR_MESSAGE,
+  toDisputedAtMs,
+  withDisputeSubmitLock,
+  writePendingDecision,
+} from "../dispute-pending-storage";
+import {
   compareDecimalAmounts,
   createIdempotencyKey,
+  getDefaultDisputeAction,
+  isAllowedDisputeAction,
   isCompletedOrderDispute,
   isPositiveDecimalAmount,
   MAX_RESOLUTION_NOTE_LENGTH,
@@ -25,55 +44,28 @@ import type {
 
 import { useDisputeResolutionQuery } from "./use-disputes";
 
-// Giữ yêu cầu chưa rõ kết quả khi đóng/mở lại modal trong cùng phiên SPA.
-export type PendingDecision = {
-  disputedAtMs: number | null;
-  baseResolutionId: string | null;
-  fingerprint: string;
-  payload: ResolveDisputePayload;
-};
+export { clearAllPendingDisputeStorage as clearPendingDisputeDecisions };
+export type { PendingDecision };
 
 type SubmittedResolutionFallback = DisputeResolutionSummary & {
   disputedAtMs: number | null;
   replacesResolutionId: string | null;
 };
 
-const pendingDecisions = new Map<string, PendingDecision>();
-
-function toDisputedAtMs(disputedAt?: string | null): number | null {
-  const parsed = Date.parse(disputedAt ?? "");
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-function getPendingDecision(
-  orderId: string,
-  disputedAt?: string | null,
-): PendingDecision | null {
-  const saved = pendingDecisions.get(orderId);
-  if (!saved) return null;
-
-  const currentMs = toDisputedAtMs(disputedAt);
-  if (
-    saved.disputedAtMs !== null &&
-    currentMs !== null &&
-    saved.disputedAtMs !== currentMs
-  ) {
-    pendingDecisions.delete(orderId);
-    return null;
-  }
-
-  return saved;
-}
-
-function isDeterministicRejection(error: unknown): boolean {
+function isDeterministicValidationRejection(error: unknown): boolean {
   return (
     error instanceof HttpError &&
-    (error.status === 400 || error.status === 404 || error.status === 422)
+    (error.status === 400 || error.status === 422)
   );
 }
 
-export function clearPendingDisputeDecisions() {
-  pendingDecisions.clear();
+function buildCycleKey(
+  orderId: string | undefined,
+  disputedAtMs: number | null,
+  isCompleted: boolean,
+): string {
+  if (!orderId) return "closed";
+  return `${orderId}:${disputedAtMs ?? "none"}:${isCompleted ? "completed" : "pre"}`;
 }
 
 export interface UseDisputeResolveControllerParams {
@@ -100,47 +92,97 @@ export function useDisputeResolveController({
   onRetry,
   onResolveDispute,
 }: UseDisputeResolveControllerParams) {
-  const initialCompleted = isCompletedOrderDispute(
-    dispute?.disputePreviousStatus,
-  );
-
-  const [pendingDecisionState, setPendingDecision] =
-    useState<PendingDecision | null>(() =>
-      dispute ? getPendingDecision(dispute.orderId, dispute.disputedAt) : null,
-    );
-  const inFlightRef = useRef(false);
-  const [action, setAction] = useState<DisputeAction>(
-    pendingDecisionState?.payload.action ??
-      (initialCompleted ? "dismiss" : "resume_previous_state"),
-  );
-  const [refundAmountVnd, setRefundAmountVnd] = useState(
-    pendingDecisionState?.payload.refundAmountVnd ?? "",
-  );
-  const [note, setNote] = useState(
-    pendingDecisionState?.payload.resolutionNote ?? "",
-  );
-  const [confirming, setConfirming] = useState(false);
-  const [success, setSuccess] = useState("");
-  const [actionError, setActionError] = useState("");
-  const [submittedResolution, setSubmittedResolution] =
-    useState<SubmittedResolutionFallback | null>(null);
-
-  const autoRefetchedSupersededIdRef = useRef<string | null>(null);
-  const previousResolutionStateRef = useRef<{
-    resolutionId?: string;
-    state?: string;
-  }>({});
+  const user = useAuthUser();
+  const userId = user?.id?.trim() ?? "";
 
   const disputeOrderId = dispute?.orderId;
   const currentStatus = detail?.status ?? dispute?.status;
   const previousStatus =
     detail?.disputePreviousStatus ?? dispute?.disputePreviousStatus;
   const disputedAt = detail?.disputedAt ?? dispute?.disputedAt;
+  const currentDisputedAtMs = toDisputedAtMs(disputedAt);
+  const isCompletedDispute = isCompletedOrderDispute(previousStatus);
   const isDisputed = currentStatus === "disputed";
   const isDetailReady = Boolean(
     dispute && detail?.id === dispute.orderId && !isLoading && !error,
   );
-  const currentDisputedAtMs = toDisputedAtMs(disputedAt);
+  const cycleKey = buildCycleKey(
+    disputeOrderId,
+    currentDisputedAtMs,
+    isCompletedDispute,
+  );
+
+  const [initialRead] = useState(() =>
+    readInitialPendingDecision({
+      hasDispute: Boolean(dispute),
+      userId,
+      orderId: disputeOrderId,
+      disputedAtMs: currentDisputedAtMs,
+    }),
+  );
+
+  const [trackedCycleKey, setTrackedCycleKey] = useState(cycleKey);
+  const [trackedUserId, setTrackedUserId] = useState(userId);
+  const [pendingDecisionState, setPendingDecisionState] =
+    useState<PendingDecision | null>(initialRead.pending);
+  const [storageError, setStorageError] = useState(initialRead.storageError);
+  const [action, setAction] = useState<DisputeAction>(
+    initialRead.pending?.payload.action ??
+      getDefaultDisputeAction(previousStatus),
+  );
+  const [refundAmountVnd, setRefundAmountVnd] = useState(
+    initialRead.pending?.payload.refundAmountVnd ?? "",
+  );
+  const [note, setNote] = useState(
+    initialRead.pending?.payload.resolutionNote ?? "",
+  );
+  const [confirming, setConfirming] = useState(false);
+  const [success, setSuccess] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [externalNotice, setExternalNotice] = useState("");
+  const [submittedResolution, setSubmittedResolution] =
+    useState<SubmittedResolutionFallback | null>(null);
+  const [isLocalSubmitting, setIsLocalSubmitting] = useState(false);
+
+  // Đồng bộ reset form & state khi chuyển dispute cycle hoặc userId ngay trong render.
+  if (trackedCycleKey !== cycleKey || trackedUserId !== userId) {
+    setTrackedCycleKey(cycleKey);
+    setTrackedUserId(userId);
+    const nextRead = readInitialPendingDecision({
+      hasDispute: Boolean(dispute),
+      userId,
+      orderId: disputeOrderId,
+      disputedAtMs: currentDisputedAtMs,
+    });
+    setPendingDecisionState(nextRead.pending);
+    setStorageError(nextRead.storageError);
+    setAction(
+      nextRead.pending?.payload.action ??
+        getDefaultDisputeAction(previousStatus),
+    );
+    setRefundAmountVnd(nextRead.pending?.payload.refundAmountVnd ?? "");
+    setNote(nextRead.pending?.payload.resolutionNote ?? "");
+    setConfirming(false);
+    setSuccess("");
+    setActionError("");
+    setExternalNotice("");
+    setSubmittedResolution(null);
+  }
+
+  const activeCycleKeyRef = useRef(cycleKey);
+  const [tabId] = useState(() => createIdempotencyKey());
+
+  const autoRefetchedSupersededIdRef = useRef<string | null>(null);
+  const previousResolutionStateRef = useRef<{
+    resolutionId?: string;
+    state?: string;
+  }>({});
+  const onRetryRef = useRef(onRetry);
+
+  useEffect(() => {
+    activeCycleKeyRef.current = cycleKey;
+    onRetryRef.current = onRetry;
+  }, [cycleKey, onRetry]);
 
   const serverResolution = dispute?.resolution ?? null;
   const serverResolutionId = serverResolution?.resolutionId ?? null;
@@ -201,12 +243,6 @@ export function useDisputeResolveController({
             resolutionQuery.data.state !== "superseded",
         );
 
-  const isNewPendingCycle = Boolean(
-    pendingDecisionState &&
-      pendingDecisionState.disputedAtMs !== null &&
-      currentDisputedAtMs !== null &&
-      pendingDecisionState.disputedAtMs !== currentDisputedAtMs,
-  );
   const isCommittedOrderTransition = Boolean(
     pendingDecisionState && isDetailReady && !isDisputed,
   );
@@ -215,7 +251,8 @@ export function useDisputeResolveController({
     | string
     | undefined;
   const resolvedActiveResolutionId = activeResolution?.resolutionId ?? null;
-  const isCommittedResolution = Boolean(
+  // BE GET không trả idempotencyKey hay adminUserId nên chỉ đánh dấu đã phát hiện thay đổi hệ thống.
+  const hasServerResolutionChanged = Boolean(
     pendingDecisionState &&
       isCurrentDisputeReady &&
       isResolutionReady &&
@@ -223,9 +260,119 @@ export function useDisputeResolveController({
       (activeResolutionState === "refund_pending" ||
         resolvedActiveResolutionId !== pendingDecisionState.baseResolutionId),
   );
-  const isPendingDecisionStale =
-    isNewPendingCycle || isCommittedOrderTransition || isCommittedResolution;
-  const pendingDecision = isPendingDecisionStale ? null : pendingDecisionState;
+  const isPendingDecisionSupersededOnServer =
+    isCommittedOrderTransition || hasServerResolutionChanged;
+  const pendingDecision = isPendingDecisionSupersededOnServer
+    ? null
+    : pendingDecisionState;
+  const serverUpdateNotice = isPendingDecisionSupersededOnServer
+    ? "Hệ thống đã ghi nhận quyết định hoặc thay đổi trạng thái mới cho khiếu nại này (có thể từ yêu cầu trước hoặc quản trị viên khác). Vui lòng kiểm tra trạng thái hiện hành."
+    : externalNotice;
+
+  // Đồng bộ pending state qua storage event và BroadcastChannel giữa nhiều tab.
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      !disputeOrderId ||
+      !userId ||
+      currentDisputedAtMs === null
+    ) {
+      return;
+    }
+
+    const storageKey = getDisputePendingStorageKey(
+      userId,
+      disputeOrderId,
+      currentDisputedAtMs,
+    );
+    const senderTabId = tabId;
+
+    const handleStorage = (event: StorageEvent) => {
+      if (event.storageArea !== window.localStorage || event.key !== storageKey) {
+        return;
+      }
+
+      if (event.newValue === null) {
+        setPendingDecisionState(null);
+        setStorageError("");
+        if (event.oldValue !== null) {
+          setExternalNotice(
+            "Yêu cầu đang chờ ở tab khác đã hoàn tất hoặc được xử lý. Đang làm mới trạng thái hiện hành.",
+          );
+          onRetryRef.current();
+        }
+        return;
+      }
+
+      try {
+        const parsed = parsePendingDecision(event.newValue, {
+          userId,
+          orderId: disputeOrderId,
+          disputedAtMs: currentDisputedAtMs,
+        });
+        setPendingDecisionState(parsed);
+        setAction(parsed.payload.action);
+        setNote(parsed.payload.resolutionNote);
+        setRefundAmountVnd(parsed.payload.refundAmountVnd ?? "");
+        setStorageError("");
+        setActionError("");
+      } catch {
+        setPendingDecisionState(null);
+        setStorageError(STORAGE_READ_ERROR_MESSAGE);
+      }
+    };
+
+    window.addEventListener("storage", handleStorage);
+
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        channel = new BroadcastChannel(
+          getDisputeSyncChannelName(userId, disputeOrderId, currentDisputedAtMs),
+        );
+        channel.onmessage = (event: MessageEvent<DisputeSyncMessage>) => {
+          if (!event.data || event.data.senderTabId === senderTabId) return;
+
+          if (event.data.type === "pending-updated") {
+            try {
+              const latest = readPendingDecision(
+                userId,
+                disputeOrderId,
+                currentDisputedAtMs,
+              );
+              setPendingDecisionState(latest);
+              if (latest) {
+                setAction(latest.payload.action);
+                setNote(latest.payload.resolutionNote);
+                setRefundAmountVnd(latest.payload.refundAmountVnd ?? "");
+              }
+              setStorageError("");
+            } catch {
+              setPendingDecisionState(null);
+              setStorageError(STORAGE_READ_ERROR_MESSAGE);
+            }
+          } else if (
+            event.data.type === "decision-recorded" ||
+            event.data.type === "pending-cleared"
+          ) {
+            setPendingDecisionState(null);
+            setStorageError("");
+            setExternalNotice(
+              "Một tab khác vừa xử lý khiếu nại cho đơn hàng này. Đang làm mới trạng thái hiện hành.",
+            );
+            onRetryRef.current();
+          }
+        };
+      } catch {
+        channel = null;
+      }
+    }
+
+    return () => {
+      window.removeEventListener("storage", handleStorage);
+      channel?.close();
+    };
+  }, [userId, disputeOrderId, currentDisputedAtMs, tabId]);
 
   // Tự refetch khi phát hiện bản ghi resolution đã bị superseded ở phiên khác.
   useEffect(() => {
@@ -283,23 +430,47 @@ export function useDisputeResolveController({
     onRetry,
   ]);
 
-  // Đồng bộ xóa entry trong Map ngoài React khi pendingDecision hết hiệu lực.
+  // Dọn pending trên storage khi server xác nhận cycle đã đóng hoặc có resolution mới.
   useEffect(() => {
-    if (disputeOrderId && isPendingDecisionStale && !isSubmitting) {
-      pendingDecisions.delete(disputeOrderId);
+    if (
+      disputeOrderId &&
+      userId &&
+      currentDisputedAtMs !== null &&
+      isPendingDecisionSupersededOnServer &&
+      !isSubmitting &&
+      !isLocalSubmitting
+    ) {
+      removePendingDecision(userId, disputeOrderId, currentDisputedAtMs);
+      postDisputeSyncMessage(userId, disputeOrderId, currentDisputedAtMs, {
+        type: "pending-cleared",
+        senderTabId: tabId,
+      });
     }
-  }, [disputeOrderId, isPendingDecisionStale, isSubmitting]);
+  }, [
+    disputeOrderId,
+    userId,
+    currentDisputedAtMs,
+    isPendingDecisionSupersededOnServer,
+    isSubmitting,
+    isLocalSubmitting,
+    tabId,
+  ]);
 
-  const isCompletedDispute = isCompletedOrderDispute(previousStatus);
   const isWarrantyCycle = Boolean(detail?.firstCompletedAt);
   const rawAgreedPrice = detail?.agreedPrice ?? dispute?.agreedPrice ?? "0";
   const isPositiveAgreedPrice = isPositiveDecimalAmount(rawAgreedPrice);
+  const isBusy = isSubmitting || isLocalSubmitting;
+  const hasValidIdentityAndCycle = Boolean(
+    userId && disputeOrderId && currentDisputedAtMs !== null,
+  );
 
   const canResolve =
     isDisputed &&
     isDetailReady &&
     isCurrentDisputeReady &&
     isResolutionReady &&
+    hasValidIdentityAndCycle &&
+    !storageError &&
     dispute?.resolution?.state !== "refund_pending" &&
     activeResolution?.state !== "refund_pending";
 
@@ -313,7 +484,7 @@ export function useDisputeResolveController({
   const refundAmountError =
     action === "refund" && trimmedRefund.length > 0
       ? !isRefundPatternValid
-        ? "Số tiền hoàn phải là số nguyên dương (không bắt đầu bằng 0)."
+        ? "Số tiền hoàn phải là số nguyên dương (chỉ gồm chữ số, không âm, không thập phân và không bắt đầu bằng 0)."
         : exceedsAgreedPrice
           ? "Số tiền hoàn không được vượt quá giá trị đơn hàng."
           : null
@@ -328,9 +499,14 @@ export function useDisputeResolveController({
     trimmedNoteLength >= MIN_RESOLUTION_NOTE_LENGTH &&
     trimmedNoteLength <= MAX_RESOLUTION_NOTE_LENGTH;
 
+  const isActionAllowed = isAllowedDisputeAction(action, {
+    previousStatus,
+    isWarrantyCycle,
+  });
+
   const decisionFingerprint = JSON.stringify({
     orderId: dispute?.orderId ?? "",
-    disputedAt: Date.parse(disputedAt ?? ""),
+    disputedAt: currentDisputedAtMs,
     action,
     resolutionNote: note.trim(),
     refundAmountVnd: action === "refund" ? trimmedRefund : null,
@@ -338,24 +514,14 @@ export function useDisputeResolveController({
   const hasChangedPendingDecision = Boolean(
     pendingDecision && pendingDecision.fingerprint !== decisionFingerprint,
   );
-  const canDiscardPendingDecision = Boolean(
-    pendingDecision &&
-      canResolve &&
-      !isSubmitting &&
-      (activeResolution?.resolutionId ?? null) ===
-        pendingDecision.baseResolutionId,
-  );
 
   const canSubmit =
     !hasChangedPendingDecision &&
     canResolve &&
+    isActionAllowed &&
     isNoteValid &&
-    !isSubmitting &&
-    isRefundValid &&
-    !(action === "cancel" && isWarrantyCycle) &&
-    (isCompletedDispute ||
-      action !== "resume_previous_state" ||
-      Boolean(previousStatus));
+    !isBusy &&
+    isRefundValid;
 
   const resetAction = () => {
     setConfirming(false);
@@ -368,7 +534,7 @@ export function useDisputeResolveController({
     }
     setNote("");
     setRefundAmountVnd("");
-    setAction(isCompletedDispute ? "dismiss" : "resume_previous_state");
+    setAction(getDefaultDisputeAction(previousStatus));
   };
 
   const restorePendingDecision = () => {
@@ -376,13 +542,6 @@ export function useDisputeResolveController({
     setAction(pendingDecision.payload.action);
     setNote(pendingDecision.payload.resolutionNote);
     setRefundAmountVnd(pendingDecision.payload.refundAmountVnd ?? "");
-    setConfirming(false);
-  };
-
-  const discardPendingDecision = () => {
-    if (!disputeOrderId || !canDiscardPendingDecision) return;
-    pendingDecisions.delete(disputeOrderId);
-    setPendingDecision(null);
     setConfirming(false);
     setActionError("");
   };
@@ -393,81 +552,240 @@ export function useDisputeResolveController({
   };
 
   const handleConfirm = async () => {
-    if (!dispute || !canSubmit || !confirming || inFlightRef.current) return;
-    const existing = getPendingDecision(dispute.orderId, disputedAt);
-    if (existing && existing.fingerprint !== decisionFingerprint) {
-      setActionError(
-        "Yêu cầu trước chưa được xác minh. Không thể thay đổi nội dung.",
-      );
+    if (
+      !dispute ||
+      !userId ||
+      currentDisputedAtMs === null ||
+      storageError ||
+      !canSubmit ||
+      !confirming ||
+      isLocalSubmitting
+    ) {
       return;
     }
-    setActionError("");
-    const payload: ResolveDisputePayload = existing?.payload ?? {
-      action,
-      resolutionNote: note.trim(),
-      ...(action === "refund" ? { refundAmountVnd: trimmedRefund } : {}),
-      ...(isCompletedDispute ? { idempotencyKey: createIdempotencyKey() } : {}),
-    };
-    if (isCompletedDispute) {
-      const saved: PendingDecision = {
-        disputedAtMs: toDisputedAtMs(disputedAt),
-        baseResolutionId: activeResolutionId ?? null,
-        fingerprint: decisionFingerprint,
-        payload,
-      };
-      pendingDecisions.set(dispute.orderId, saved);
-      setPendingDecision(saved);
+
+    const requestCycleKey = cycleKey;
+    const requestUserId = userId;
+    const requestOrderId = dispute.orderId;
+    const requestDisputedAtMs = currentDisputedAtMs;
+    const requestBaseResolutionId = activeResolutionId ?? null;
+    const requestServerResolutionId = serverResolutionId;
+    const requestAction = action;
+    const requestPreviousStatus = previousStatus;
+    const requestIsWarrantyCycle = isWarrantyCycle;
+    const requestIsCompletedDispute = isCompletedDispute;
+    const requestNote = note.trim();
+    const requestRefundAmount = trimmedRefund;
+    const requestFingerprint = decisionFingerprint;
+    const senderTabId = tabId;
+    const hadPendingBeforeLock = Boolean(pendingDecision);
+
+    if (
+      !isAllowedDisputeAction(requestAction, {
+        previousStatus: requestPreviousStatus,
+        isWarrantyCycle: requestIsWarrantyCycle,
+      })
+    ) {
+      setActionError("Phương án xử lý không hợp lệ với trạng thái hiện tại.");
+      setConfirming(false);
+      return;
     }
-    inFlightRef.current = true;
+
+    setActionError("");
+    setIsLocalSubmitting(true);
 
     try {
-      const response = await onResolveDispute(dispute.orderId, payload);
+      const lockOutcome = await withDisputeSubmitLock(
+        requestUserId,
+        requestOrderId,
+        requestDisputedAtMs,
+        async () => {
+          let existingOnDisk: PendingDecision | null = null;
+          try {
+            existingOnDisk = readPendingDecision(
+              requestUserId,
+              requestOrderId,
+              requestDisputedAtMs,
+            );
+          } catch {
+            if (activeCycleKeyRef.current === requestCycleKey) {
+              setStorageError(STORAGE_READ_ERROR_MESSAGE);
+              setPendingDecisionState(null);
+              setConfirming(false);
+            }
+            return;
+          }
 
-      if (response.resolutionId) {
-        setSubmittedResolution({
-          resolutionId: response.resolutionId,
-          orderId: response.id,
-          action,
-          state: response.state,
-          resolutionNote: payload.resolutionNote,
-          refundAmountVnd: response.refundAmountVnd ?? payload.refundAmountVnd,
-          disputedAtMs: currentDisputedAtMs,
-          replacesResolutionId: serverResolutionId,
-        });
-      }
+          if (existingOnDisk) {
+            if (activeCycleKeyRef.current === requestCycleKey) {
+              setPendingDecisionState(existingOnDisk);
+            }
+            if (existingOnDisk.fingerprint !== requestFingerprint) {
+              if (activeCycleKeyRef.current === requestCycleKey) {
+                setAction(existingOnDisk.payload.action);
+                setNote(existingOnDisk.payload.resolutionNote);
+                setRefundAmountVnd(
+                  existingOnDisk.payload.refundAmountVnd ?? "",
+                );
+                setConfirming(false);
+                setActionError(
+                  "Yêu cầu trước chưa được xác minh. Không thể thay đổi nội dung.",
+                );
+              }
+              return;
+            }
+          } else if (hadPendingBeforeLock) {
+            if (activeCycleKeyRef.current === requestCycleKey) {
+              setPendingDecisionState(null);
+              setConfirming(false);
+              setExternalNotice(
+                "Yêu cầu đang chờ trước đó đã được xử lý ở tab khác. Vui lòng kiểm tra lại trạng thái hiện hành.",
+              );
+              onRetryRef.current();
+            }
+            return;
+          }
 
-      if (response.state === "refund_pending") {
-        setSuccess(
-          "Đã ghi nhận quyết định hoàn tiền. Đang chờ dịch vụ Thanh toán xác nhận.",
-        );
-      } else {
-        setSuccess("Khiếu nại đã được giải quyết.");
-      }
+          const operation: PendingDecision = existingOnDisk ?? {
+            userId: requestUserId,
+            orderId: requestOrderId,
+            disputedAtMs: requestDisputedAtMs,
+            baseResolutionId: requestBaseResolutionId,
+            fingerprint: requestFingerprint,
+            payload: {
+              action: requestAction,
+              resolutionNote: requestNote,
+              ...(requestAction === "refund"
+                ? { refundAmountVnd: requestRefundAmount }
+                : {}),
+              ...(requestIsCompletedDispute
+                ? { idempotencyKey: createIdempotencyKey() }
+                : {}),
+            },
+          };
 
-      setConfirming(false);
-      setNote("");
-      setRefundAmountVnd("");
-      pendingDecisions.delete(dispute.orderId);
-      setPendingDecision(null);
-    } catch (submitError) {
-      setConfirming(false);
-      if (isDeterministicRejection(submitError)) {
-        pendingDecisions.delete(dispute.orderId);
-        setPendingDecision(null);
-      }
-      setActionError(
-        submitError instanceof Error
-          ? submitError.message
-          : "Không thể giải quyết khiếu nại. Vui lòng thử lại.",
+          try {
+            writePendingDecision(operation);
+            postDisputeSyncMessage(
+              requestUserId,
+              requestOrderId,
+              requestDisputedAtMs,
+              { type: "pending-updated", senderTabId },
+            );
+          } catch {
+            if (activeCycleKeyRef.current === requestCycleKey) {
+              setConfirming(false);
+              setStorageError(
+                "Không thể lưu trạng thái yêu cầu vào bộ nhớ trình duyệt. Đã hủy gửi để tránh trùng lặp.",
+              );
+            }
+            return;
+          }
+
+          if (activeCycleKeyRef.current === requestCycleKey) {
+            setPendingDecisionState(operation);
+          }
+
+          try {
+            const response = await onResolveDispute(
+              requestOrderId,
+              operation.payload,
+            );
+
+            removePendingDecision(
+              requestUserId,
+              requestOrderId,
+              requestDisputedAtMs,
+            );
+            postDisputeSyncMessage(
+              requestUserId,
+              requestOrderId,
+              requestDisputedAtMs,
+              { type: "decision-recorded", senderTabId },
+            );
+
+            // Chống race condition: nếu UI đã chuyển sang dispute cycle khác, không đụng state UI mới.
+            if (activeCycleKeyRef.current !== requestCycleKey) {
+              return;
+            }
+
+            if (response.resolutionId) {
+              setSubmittedResolution({
+                resolutionId: response.resolutionId,
+                orderId: response.id,
+                action: requestAction,
+                state: response.state,
+                resolutionNote: operation.payload.resolutionNote,
+                refundAmountVnd:
+                  response.refundAmountVnd ?? operation.payload.refundAmountVnd,
+                disputedAtMs: requestDisputedAtMs,
+                replacesResolutionId: requestServerResolutionId,
+              });
+            }
+
+            if (response.state === "refund_pending") {
+              setSuccess(
+                "Đã ghi nhận quyết định hoàn tiền. Đang chờ dịch vụ Thanh toán xác nhận.",
+              );
+            } else {
+              setSuccess("Khiếu nại đã được giải quyết.");
+            }
+
+            setConfirming(false);
+            setNote("");
+            setRefundAmountVnd("");
+            setPendingDecisionState(null);
+            setExternalNotice("");
+          } catch (submitError) {
+            if (isDeterministicValidationRejection(submitError)) {
+              removePendingDecision(
+                requestUserId,
+                requestOrderId,
+                requestDisputedAtMs,
+              );
+              postDisputeSyncMessage(
+                requestUserId,
+                requestOrderId,
+                requestDisputedAtMs,
+                { type: "pending-cleared", senderTabId },
+              );
+            }
+
+            if (activeCycleKeyRef.current !== requestCycleKey) {
+              return;
+            }
+
+            setConfirming(false);
+            if (isDeterministicValidationRejection(submitError)) {
+              setPendingDecisionState(null);
+            }
+            setActionError(
+              submitError instanceof Error
+                ? submitError.message
+                : "Không thể giải quyết khiếu nại. Vui lòng thử lại.",
+            );
+            // Parent đã refetch khiếu nại và chi tiết sau lỗi.
+            if (requestBaseResolutionId) void resolutionQuery.refetch();
+          }
+        },
       );
-      // Parent đã refetch khiếu nại và chi tiết sau lỗi.
-      if (activeResolutionId) void resolutionQuery.refetch();
+
+      if (
+        !lockOutcome.acquired &&
+        activeCycleKeyRef.current === requestCycleKey
+      ) {
+        setConfirming(false);
+        setActionError(
+          "Đang có thao tác xử lý khiếu nại cho đơn hàng này ở tab khác. Vui lòng chờ.",
+        );
+      }
     } finally {
-      inFlightRef.current = false;
+      setIsLocalSubmitting(false);
     }
   };
 
   return {
+    cycleKey,
     action,
     setAction,
     refundAmountVnd,
@@ -480,6 +798,8 @@ export function useDisputeResolveController({
     setSuccess,
     actionError,
     setActionError,
+    storageError,
+    serverUpdateNotice,
     activeResolution,
     activeResolutionId,
     resolutionQuery,
@@ -490,7 +810,6 @@ export function useDisputeResolveController({
     isSubmittedFallbackValid,
     pendingDecision,
     hasChangedPendingDecision,
-    canDiscardPendingDecision,
     isCompletedDispute,
     isWarrantyCycle,
     rawAgreedPrice,
@@ -498,9 +817,9 @@ export function useDisputeResolveController({
     refundAmountError,
     trimmedNoteLength,
     canSubmit,
+    isBusy,
     resetAction,
     restorePendingDecision,
-    discardPendingDecision,
     refreshDecisionStatus,
     handleConfirm,
   };

@@ -12,12 +12,14 @@ import {
   DISPUTE_RESOLUTION_STATE_LABELS,
   formatDisputeDateTime,
   formatVndAmount,
+  getAllowedDisputeActions,
   getDisputeCategoryColor,
   getDisputeCategoryLabel,
   getOrderStatusColor,
   getOrderStatusLabel,
+  isAllowedDisputeAction,
   isCompletedOrderDispute,
-  isPositiveDecimalAmount,
+  REFUND_AMOUNT_VND_PATTERN,
 } from "../dispute-utils";
 import type {
   DisputeAction,
@@ -119,6 +121,9 @@ export default function DisputeActionTab({
   actionForm,
 }: Props) {
   const isCompletedDispute = isCompletedOrderDispute(previousStatus);
+  const allowedActions = new Set(
+    getAllowedDisputeActions({ previousStatus, isWarrantyCycle }),
+  );
   const options = isCompletedDispute
     ? COMPLETED_DISPUTE_OPTIONS
     : LEGACY_DISPUTE_OPTIONS;
@@ -135,8 +140,8 @@ export default function DisputeActionTab({
       "bg-slate-100 text-slate-700")
     : "bg-slate-100 text-slate-700";
 
-  const cleanedRefund = refundAmountVnd.replace(/[^\d]/g, "");
-  const hasPositiveRefund = isPositiveDecimalAmount(cleanedRefund);
+  const trimmedRefundInput = refundAmountVnd.trim();
+  const hasPositiveRefund = REFUND_AMOUNT_VND_PATTERN.test(trimmedRefundInput);
 
 
   return (
@@ -328,11 +333,17 @@ export default function DisputeActionTab({
               const selected = action === option.value;
               const isCancelBlocked =
                 option.value === "cancel" && isWarrantyCycle;
+              const isOptionDisabled =
+                !allowedActions.has(option.value) ||
+                !isAllowedDisputeAction(option.value, {
+                  previousStatus,
+                  isWarrantyCycle,
+                });
 
               return (
                 <label
                   key={option.value}
-                  className={`flex min-w-0 items-start gap-3 rounded-xl border p-3.5 transition-[border-color,background-color,box-shadow] duration-150 has-[:focus-visible]:ring-4 has-[:focus-visible]:ring-orange-100 sm:p-4 ${isCancelBlocked
+                  className={`flex min-w-0 items-start gap-3 rounded-xl border p-3.5 transition-[border-color,background-color,box-shadow] duration-150 has-[:focus-visible]:ring-4 has-[:focus-visible]:ring-orange-100 sm:p-4 ${isOptionDisabled
                     ? "cursor-not-allowed border-slate-200 bg-slate-50/70 opacity-65"
                     : selected
                       ? "cursor-pointer border-[#FF5E14] bg-orange-50/40"
@@ -344,9 +355,9 @@ export default function DisputeActionTab({
                     name="dispute-action"
                     value={option.value}
                     checked={selected}
-                    disabled={isCancelBlocked}
+                    disabled={isOptionDisabled}
                     onChange={() => {
-                      if (isCancelBlocked) return;
+                      if (isOptionDisabled) return;
                       onActionChange(option.value);
                       onResetConfirmation();
                     }}
@@ -409,11 +420,7 @@ export default function DisputeActionTab({
                           inputMode="numeric"
                           value={refundAmountVnd}
                           onChange={(event) => {
-                            const digitsOnly = event.target.value.replace(
-                              /[^\d]/g,
-                              "",
-                            );
-                            onRefundAmountChange(digitsOnly);
+                            onRefundAmountChange(event.target.value);
                           }}
                           placeholder="Nhập số tiền VND nguyên (ví dụ: 150000)"
                           className="w-full min-w-0 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[14px] tabular-nums text-slate-900 placeholder:text-slate-400 outline-none focus:border-[#FF5E14] focus:ring-2 focus:ring-orange-100"
@@ -423,7 +430,7 @@ export default function DisputeActionTab({
                           <p className="text-[11.5px] text-slate-500">
                             Số tiền dự kiến hoàn:{" "}
                             <span className="font-semibold text-slate-900">
-                              {formatVndAmount(cleanedRefund)}
+                              {formatVndAmount(trimmedRefundInput)}
                             </span>
 
                           </p>

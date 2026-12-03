@@ -157,10 +157,57 @@ export function getOrderStatusColor(status?: OrderStatus | string | null): strin
   return STATUS_COLORS[status as OrderStatus] ?? "bg-slate-100 text-slate-600";
 }
 
+export const COMPLETED_DISPUTE_ACTIONS: readonly DisputeAction[] = [
+  "dismiss",
+  "rework",
+  "refund",
+];
+
+export const LEGACY_DISPUTE_ACTIONS: readonly DisputeAction[] = [
+  "resume_previous_state",
+  "cancel",
+  "complete",
+];
+
 export function isCompletedOrderDispute(
   previousStatus?: OrderStatus | string | null,
 ): boolean {
   return previousStatus === "completed";
+}
+
+export function getDefaultDisputeAction(
+  previousStatus?: OrderStatus | string | null,
+): DisputeAction {
+  return isCompletedOrderDispute(previousStatus)
+    ? "dismiss"
+    : "resume_previous_state";
+}
+
+export function getAllowedDisputeActions(options: {
+  previousStatus?: OrderStatus | string | null;
+  isWarrantyCycle?: boolean;
+}): DisputeAction[] {
+  if (isCompletedOrderDispute(options.previousStatus)) {
+    return [...COMPLETED_DISPUTE_ACTIONS];
+  }
+
+  return LEGACY_DISPUTE_ACTIONS.filter((action) => {
+    if (action === "cancel" && options.isWarrantyCycle) return false;
+    if (action === "resume_previous_state" && !options.previousStatus) {
+      return false;
+    }
+    return true;
+  });
+}
+
+export function isAllowedDisputeAction(
+  action: DisputeAction,
+  options: {
+    previousStatus?: OrderStatus | string | null;
+    isWarrantyCycle?: boolean;
+  },
+): boolean {
+  return getAllowedDisputeActions(options).includes(action);
 }
 
 export function formatDisputeDateTime(value?: string | null): string {

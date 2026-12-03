@@ -66,6 +66,10 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
+vi.mock("@/feature/auth/component/auth-session", () => ({
+  useAuthUser: () => ({ id: "admin-test-1" }),
+}));
+
 vi.mock("../hooks/use-disputes", () => ({
   useDisputeByOrderQuery: () => ({
     data: null,

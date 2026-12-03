@@ -146,4 +146,109 @@ describe("Order dispute integration", () => {
     );
     expect(onViewDispute).toHaveBeenCalledWith(order.id, order.orderCode);
   });
+
+  it("resets cancel form on order status change and ignores stale cancel resolution", async () => {
+    let resolveCancel!: () => void;
+    const onCancelOrder = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveCancel = resolve;
+        }),
+    );
+    const onViewDispute = vi.fn();
+
+    const confirmedOrder: Order = {
+      id: "11111111-1111-4111-8111-111111111111",
+      orderCode: "ORD-20261130-RACE",
+      service: "Sửa ống nước",
+      customer: "22222222-2222-4222-8222-222222222222",
+      worker: "33333333-3333-4333-8333-333333333333",
+      price: 250000,
+      status: "confirmed",
+      paymentState: "paid",
+      createdAt: "2026-11-30T08:00:00.000Z",
+      address: "Đà Nẵng",
+      evidenceCount: 0,
+    };
+
+    const baseDetail = {
+      id: confirmedOrder.id,
+      orderCode: confirmedOrder.orderCode,
+      serviceRequestId: "55555555-5555-4555-8555-555555555555",
+      bookingProposalId: "66666666-6666-4666-8666-666666666666",
+      customerUserId: confirmedOrder.customer,
+      workerUserId: confirmedOrder.worker,
+      serviceId: "44444444-4444-4444-8444-444444444444",
+      selectionSource: "bid",
+      agreedPrice: "250000",
+      agreedScope: confirmedOrder.service,
+      addressText: confirmedOrder.address,
+      latitude: 16.0544,
+      longitude: 108.2022,
+      status: "confirmed" as const,
+      paymentState: "paid" as const,
+      createdAt: confirmedOrder.createdAt,
+      updatedAt: confirmedOrder.createdAt,
+    };
+
+    const { rerender } = render(
+      <OrderDetailModal
+        order={confirmedOrder}
+        detail={baseDetail}
+        history={[]}
+        evidences={[]}
+        isLoading={false}
+        error={null}
+        isSubmitting={false}
+        onRetry={vi.fn()}
+        onClose={vi.fn()}
+        onViewUser={vi.fn()}
+        onCancelOrder={onCancelOrder}
+        onViewDispute={onViewDispute}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Hủy đơn hàng" }));
+    fireEvent.change(screen.getByLabelText(/Lý do hủy đơn hàng/i), {
+      target: { value: "Khách yêu cầu hủy đơn hàng này" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Xác nhận hủy đơn" }));
+    fireEvent.click(screen.getByRole("button", { name: "Xác nhận" }));
+
+    // While cancel request is in flight, order transitions to disputed.
+    rerender(
+      <OrderDetailModal
+        order={{
+          ...confirmedOrder,
+          status: "disputed",
+          disputeReason: "Phát sinh tranh chấp mới",
+        }}
+        detail={{
+          ...baseDetail,
+          status: "disputed",
+          disputeReason: "Phát sinh tranh chấp mới",
+        }}
+        history={[]}
+        evidences={[]}
+        isLoading={false}
+        error={null}
+        isSubmitting={false}
+        onRetry={vi.fn()}
+        onClose={vi.fn()}
+        onViewUser={vi.fn()}
+        onCancelOrder={onCancelOrder}
+        onViewDispute={onViewDispute}
+      />,
+    );
+
+    resolveCancel();
+    await Promise.resolve();
+
+    expect(
+      screen.queryByText("Đơn hàng đã được hủy."),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Chuyển đến quản lý khiếu nại/i }),
+    ).toBeInTheDocument();
+  });
 });

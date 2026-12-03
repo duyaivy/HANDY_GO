@@ -22,6 +22,7 @@ import {
   DISPUTE_SORT_BY_OPTIONS,
   getVisiblePages,
 } from "../dispute-utils";
+import { toDisputedAtMs } from "../dispute-pending-storage";
 import {
   useDisputeByOrderQuery,
   useDisputeListQuery,
@@ -764,7 +765,11 @@ export default function DisputeManagement() {
       />
 
       <DisputeDetailModal
-        key={selectedDispute?.orderId ?? "closed"}
+        key={
+          selectedDispute
+            ? `${selectedDispute.orderId}:${toDisputedAtMs(selectedDispute.disputedAt) ?? "none"}`
+            : "closed"
+        }
         hasNestedModalOpen={Boolean(selectedCustomerId || selectedWorkerId)}
         dispute={selectedDispute}
         detail={detailQuery.data ?? null}

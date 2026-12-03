@@ -91,6 +91,7 @@ export default function DisputeDetailModal({
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const {
+    cycleKey,
     action,
     setAction,
     refundAmountVnd,
@@ -103,6 +104,8 @@ export default function DisputeDetailModal({
     setSuccess,
     actionError,
     setActionError,
+    storageError,
+    serverUpdateNotice,
     activeResolution,
     resolutionQuery,
     isDisputed,
@@ -111,16 +114,15 @@ export default function DisputeDetailModal({
     isSubmittedFallbackValid,
     pendingDecision,
     hasChangedPendingDecision,
-    canDiscardPendingDecision,
     isWarrantyCycle,
     rawAgreedPrice,
     canResolve,
     refundAmountError,
     trimmedNoteLength,
     canSubmit,
+    isBusy,
     resetAction,
     restorePendingDecision,
-    discardPendingDecision,
     refreshDecisionStatus,
     handleConfirm,
   } = useDisputeResolveController({
@@ -133,6 +135,13 @@ export default function DisputeDetailModal({
     onRetry,
     onResolveDispute,
   });
+
+  const [trackedModalCycleKey, setTrackedModalCycleKey] = useState(cycleKey);
+  if (trackedModalCycleKey !== cycleKey) {
+    setTrackedModalCycleKey(cycleKey);
+    setTab("dispute");
+    setPreviewIndex(null);
+  }
 
   const currentStatus = detail?.status ?? dispute?.status;
   const disputedAt = detail?.disputedAt ?? dispute?.disputedAt;
@@ -282,11 +291,11 @@ export default function DisputeDetailModal({
       }
 
       if (confirming) {
-        if (!isSubmitting) setConfirming(false);
+        if (!isBusy) setConfirming(false);
         return;
       }
 
-      if (!isSubmitting) onClose();
+      if (!isBusy) onClose();
     };
 
     window.addEventListener("keydown", handleEscape);
@@ -299,7 +308,7 @@ export default function DisputeDetailModal({
     previewIndex,
     confirming,
     setConfirming,
-    isSubmitting,
+    isBusy,
     hasNestedModalOpen,
   ]);
 
@@ -363,7 +372,7 @@ export default function DisputeDetailModal({
   const showFooter = tab === "dispute" && canResolve;
 
   const closeModal = () => {
-    if (isSubmitting) return;
+    if (isBusy) return;
     resetAction();
     setSuccess("");
     setPreviewIndex(null);
@@ -508,7 +517,7 @@ export default function DisputeDetailModal({
           <button
             type="button"
             onClick={closeModal}
-            disabled={isSubmitting}
+            disabled={isBusy}
             aria-label="Đóng"
             className={`-mr-1 -mt-1 inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 sm:h-9 sm:w-9 ${FOCUS_RING}`}
           >
@@ -635,8 +644,33 @@ export default function DisputeDetailModal({
                 </div>
               )}
 
+            {storageError && (
+              <div
+                role="alert"
+                className="mb-5 rounded-xl border border-rose-200 bg-rose-50 p-3 text-[13px] text-rose-700"
+              >
+                {storageError}
+                <button
+                  type="button"
+                  className="ml-2 font-semibold underline"
+                  onClick={refreshDecisionStatus}
+                >
+                  Kiểm tra lại quyết định
+                </button>
+              </div>
+            )}
+
+            {serverUpdateNotice && !pendingDecision && (
+              <div
+                role="status"
+                className="mb-5 rounded-xl border border-amber-200 bg-amber-50 p-3 text-[13px] text-amber-800"
+              >
+                {serverUpdateNotice}
+              </div>
+            )}
+
             {pendingDecision &&
-              !isSubmitting &&
+              !isBusy &&
               isDisputed &&
               !isSubmittedFallbackValid &&
               activeResolution?.state !== "refund_pending" && (
@@ -660,15 +694,6 @@ export default function DisputeDetailModal({
                     >
                       Kiểm tra lại quyết định
                     </button>
-                    {canDiscardPendingDecision && (
-                      <button
-                        type="button"
-                        className="font-semibold underline"
-                        onClick={discardPendingDecision}
-                      >
-                        Hủy yêu cầu cũ, nhập quyết định mới
-                      </button>
-                    )}
                   </div>
                 </div>
               )}
@@ -823,7 +848,7 @@ export default function DisputeDetailModal({
           role="presentation"
           className="fixed inset-0 z-[120] flex items-center justify-center overflow-hidden bg-slate-950/50 p-3 backdrop-blur-[2px] sm:p-4"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !isSubmitting) {
+            if (event.target === event.currentTarget && !isBusy) {
               setConfirming(false);
             }
           }}
@@ -845,7 +870,7 @@ export default function DisputeDetailModal({
               <button
                 type="button"
                 onClick={() => setConfirming(false)}
-                disabled={isSubmitting}
+                disabled={isBusy}
                 aria-label="Đóng xác nhận"
                 className={`-mr-2 -mt-2 rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50 ${FOCUS_RING}`}
               >
@@ -876,7 +901,7 @@ export default function DisputeDetailModal({
                 disabled={!canSubmit}
                 className={`inline-flex h-11 w-full items-center justify-center rounded-lg bg-[#FF5E14] px-5 text-[13px] font-medium text-white transition-colors hover:bg-[#E65310] disabled:cursor-not-allowed disabled:opacity-60 sm:h-10 sm:w-auto ${FOCUS_RING}`}
               >
-                {isSubmitting ? "Đang xử lý..." : "Xác nhận"}
+                {isBusy ? "Đang xử lý..." : "Xác nhận"}
               </button>
             </div>
           </div>

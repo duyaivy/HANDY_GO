@@ -1,12 +1,22 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { HttpError } from "@/shared/api/http";
 
 import DisputeDetailModal, {
   clearPendingDisputeDecisions,
 } from "../components/dispute-detail-modal";
+import {
+  getDisputePendingStorageKey,
+  toDisputedAtMs,
+} from "../dispute-pending-storage";
 import type { AdminDisputeItem, DisputeOrderDetail } from "../types";
+
+let currentAuthUserId = "admin-1";
+
+vi.mock("@/feature/auth/component/auth-session", () => ({
+  useAuthUser: () => ({ id: currentAuthUserId }),
+}));
 
 const mockResolutionQuery = {
   data: undefined as
@@ -122,6 +132,7 @@ const baseDetail: DisputeOrderDetail = {
 
 describe("DisputeDetailModal", () => {
   beforeEach(() => {
+    currentAuthUserId = "admin-1";
     clearPendingDisputeDecisions();
     mockResolutionById.clear();
     mockUseDisputeResolutionQuery.mockClear();
@@ -130,6 +141,11 @@ describe("DisputeDetailModal", () => {
     mockResolutionQuery.isError = false;
     mockResolutionQuery.isFetching = false;
     mockResolutionQuery.refetch.mockReset();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearPendingDisputeDecisions();
   });
 
   it("shows completed-order dispute options and submits refund with idempotencyKey", async () => {
@@ -346,7 +362,31 @@ describe("DisputeDetailModal", () => {
       await screen.findByText(/Yêu cầu trước chưa nhận được kết quả xác nhận/i),
     ).toBeInTheDocument();
 
-    // Parent refetch completes and reveals the dispute was already resolved on BE.
+    // First GET after timeout still sees resolution: null (in-flight on BE); pending stays locked.
+    rerender(
+      <DisputeDetailModal
+        dispute={baseDispute}
+        detail={baseDetail}
+        isLoading={false}
+        error={null}
+        isSubmitting={false}
+        isCurrentDisputeReady={true}
+        onRetry={vi.fn()}
+        onClose={vi.fn()}
+        onViewUser={vi.fn()}
+        onResolveDispute={onResolve}
+      />,
+    );
+    expect(
+      screen.getByText(/Yêu cầu trước chưa nhận được kết quả xác nhận/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", {
+        name: "Hủy yêu cầu cũ, nhập quyết định mới",
+      }),
+    ).not.toBeInTheDocument();
+
+    // Late commit appears on a subsequent refetch and clears pending honestly.
     rerender(
       <DisputeDetailModal
         dispute={baseDispute}
@@ -371,11 +411,14 @@ describe("DisputeDetailModal", () => {
       ).not.toBeInTheDocument();
     });
     expect(
+      screen.getByText(/Hệ thống đã ghi nhận quyết định hoặc thay đổi trạng thái mới/i),
+    ).toBeInTheDocument();
+    expect(
       screen.queryByRole("button", { name: "Xác nhận giải quyết" }),
     ).not.toBeInTheDocument();
   });
 
-  it("clears pending lock on deterministic 400 error and allows discarding after verified non-commit", async () => {
+  it("clears pending lock on deterministic 400 error and never allows discarding after ambiguous timeout when GET sees null", async () => {
     const onResolve = vi
       .fn()
       .mockRejectedValueOnce(
@@ -384,11 +427,7 @@ describe("DisputeDetailModal", () => {
           payload: { message: "Số tiền hoàn vượt mức cho phép" },
         }),
       )
-      .mockRejectedValueOnce(new Error("Temporary network failure"))
-      .mockResolvedValueOnce({
-        ...baseDetail,
-        status: "completed",
-      });
+      .mockRejectedValueOnce(new Error("Temporary network failure"));
 
     const { rerender } = render(
       <DisputeDetailModal
@@ -420,7 +459,7 @@ describe("DisputeDetailModal", () => {
     expect(
       await screen.findByText("Số tiền hoàn vượt mức cho phép"),
     ).toBeInTheDocument();
-    // Deterministic 400 error unlocks editing immediately.
+    // Deterministic 400 validation error unlocks editing immediately.
     expect(
       screen.queryByText(/Yêu cầu trước chưa nhận được kết quả xác nhận/i),
     ).not.toBeInTheDocument();
@@ -436,30 +475,8 @@ describe("DisputeDetailModal", () => {
     expect(
       await screen.findByText("Temporary network failure"),
     ).toBeInTheDocument();
-    const secondKey = onResolve.mock.calls[1][1].idempotencyKey;
 
-    // While refetch failed (unverified), discard button must stay hidden.
-    rerender(
-      <DisputeDetailModal
-        dispute={baseDispute}
-        detail={baseDetail}
-        isLoading={false}
-        error="Không thể tải chi tiết"
-        isSubmitting={false}
-        isCurrentDisputeReady={false}
-        onRetry={vi.fn()}
-        onClose={vi.fn()}
-        onViewUser={vi.fn()}
-        onResolveDispute={onResolve}
-      />,
-    );
-    expect(
-      screen.queryByRole("button", {
-        name: "Hủy yêu cầu cũ, nhập quyết định mới",
-      }),
-    ).not.toBeInTheDocument();
-
-    // Once refetch succeeds and confirms no resolution committed, admin can discard & switch action.
+    // Even when GET returns resolution: null + ready, pending decision must NOT be discardable.
     rerender(
       <DisputeDetailModal
         dispute={baseDispute}
@@ -475,23 +492,20 @@ describe("DisputeDetailModal", () => {
       />,
     );
 
-    fireEvent.click(
-      screen.getByRole("button", {
+    expect(
+      screen.queryByRole("button", {
         name: "Hủy yêu cầu cũ, nhập quyết định mới",
       }),
-    );
-
+    ).not.toBeInTheDocument();
     fireEvent.click(screen.getByLabelText(/Bác bỏ khiếu nại/i));
-    fireEvent.click(
+    expect(
+      screen.getByText(
+        "Không thể gửi nội dung khác khi yêu cầu trước chưa được xác nhận.",
+      ),
+    ).toBeInTheDocument();
+    expect(
       screen.getByRole("button", { name: "Xác nhận giải quyết" }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Xác nhận" }));
-
-    await waitFor(() => {
-      expect(onResolve).toHaveBeenCalledTimes(3);
-    });
-    expect(onResolve.mock.calls[2][1].action).toBe("dismiss");
-    expect(onResolve.mock.calls[2][1].idempotencyKey).not.toBe(secondKey);
+    ).toBeDisabled();
   });
 
   it("ignores stale pending decision from a previous dispute cycle with different disputedAt", async () => {
@@ -994,6 +1008,367 @@ describe("DisputeDetailModal", () => {
     expect(
       screen.getByRole("button", { name: "Xác nhận giải quyết" }),
     ).toBeEnabled();
+  });
+
+  it("persists pending decision across reload, isolates by user/order/cycle, and retries with exact key", async () => {
+    const onResolve = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Request timeout"))
+      .mockResolvedValueOnce({
+        ...baseDetail,
+        resolutionId: "res-reloaded-1",
+        state: "refund_pending",
+        refundAmountVnd: "180000",
+      });
+
+    const firstRender = render(
+      <DisputeDetailModal
+        dispute={baseDispute}
+        detail={baseDetail}
+        isLoading={false}
+        error={null}
+        isSubmitting={false}
+        isCurrentDisputeReady={true}
+        onRetry={vi.fn()}
+        onClose={vi.fn()}
+        onViewUser={vi.fn()}
+        onResolveDispute={onResolve}
+      />,
+    );
+
+    fireEvent.click(screen.getByLabelText(/Hoàn tiền cho khách hàng/i));
+    fireEvent.change(screen.getByRole("textbox", { name: /Số tiền hoàn/i }), {
+      target: { value: "180000" },
+    });
+    fireEvent.change(screen.getByLabelText(/Lý do đưa ra quyết định/i), {
+      target: { value: "Lưu nháp bền vững qua reload" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Xác nhận giải quyết" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Xác nhận" }));
+
+    expect(await screen.findByText("Request timeout")).toBeInTheDocument();
+    const originalKey = onResolve.mock.calls[0][1].idempotencyKey;
+    firstRender.unmount();
+
+    // Another user must NOT see admin-1's pending decision.
+    currentAuthUserId = "admin-2";
+    const otherUserRender = render(
+      <DisputeDetailModal
+        dispute={baseDispute}
+        detail={baseDetail}
+        isLoading={false}
+        error={null}
+        isSubmitting={false}
+        isCurrentDisputeReady={true}
+        onRetry={vi.fn()}
+        onClose={vi.fn()}
+        onViewUser={vi.fn()}
+        onResolveDispute={onResolve}
+      />,
+    );
+    expect(
+      screen.queryByText(/Yêu cầu trước chưa nhận được kết quả xác nhận/i),
+    ).not.toBeInTheDocument();
+    otherUserRender.unmount();
+
+    // Switching back to admin-1 restores pending decision & key after simulated reload.
+    currentAuthUserId = "admin-1";
+    render(
+      <DisputeDetailModal
+        dispute={baseDispute}
+        detail={baseDetail}
+        isLoading={false}
+        error={null}
+        isSubmitting={false}
+        isCurrentDisputeReady={true}
+        onRetry={vi.fn()}
+        onClose={vi.fn()}
+        onViewUser={vi.fn()}
+        onResolveDispute={onResolve}
+      />,
+    );
+
+    expect(
+      screen.getByText(/Yêu cầu trước chưa nhận được kết quả xác nhận/i),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: /Số tiền hoàn/i })).toHaveValue(
+      "180000",
+    );
+    expect(screen.getByLabelText(/Lý do đưa ra quyết định/i)).toHaveValue(
+      "Lưu nháp bền vững qua reload",
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Xác nhận giải quyết" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Xác nhận" }));
+
+    await waitFor(() => {
+      expect(onResolve).toHaveBeenCalledTimes(2);
+    });
+    expect(onResolve.mock.calls[1][1].idempotencyKey).toBe(originalKey);
+  });
+
+  it("blocks concurrent multi-tab submit when Web Lock is held by another tab", async () => {
+    const requestMock = vi.fn(
+      async (
+        _name: string,
+        _options: unknown,
+        callback: (lock: unknown) => Promise<unknown>,
+      ) => callback(null),
+    );
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: { request: requestMock },
+    });
+
+    const onResolve = vi.fn();
+
+    render(
+      <DisputeDetailModal
+        dispute={baseDispute}
+        detail={baseDetail}
+        isLoading={false}
+        error={null}
+        isSubmitting={false}
+        isCurrentDisputeReady={true}
+        onRetry={vi.fn()}
+        onClose={vi.fn()}
+        onViewUser={vi.fn()}
+        onResolveDispute={onResolve}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText(/Lý do đưa ra quyết định/i), {
+      target: { value: "Thử gửi song song từ hai tab" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Xác nhận giải quyết" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Xác nhận" }));
+
+    expect(
+      await screen.findByText(
+        "Đang có thao tác xử lý khiếu nại cho đơn hàng này ở tab khác. Vui lòng chờ.",
+      ),
+    ).toBeInTheDocument();
+    expect(onResolve).not.toHaveBeenCalled();
+
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: undefined,
+    });
+  });
+
+  it("fails closed on corrupted storage without deleting it and when setItem throws", async () => {
+    const disputedAtMs = toDisputedAtMs(baseDispute.disputedAt)!;
+    const storageKey = getDisputePendingStorageKey(
+      "admin-1",
+      baseDispute.orderId,
+      disputedAtMs,
+    );
+    const corruptedValue = "{corrupted-json";
+    window.localStorage.setItem(storageKey, corruptedValue);
+
+    const onResolve = vi.fn();
+    const firstRender = render(
+      <DisputeDetailModal
+        dispute={baseDispute}
+        detail={baseDetail}
+        isLoading={false}
+        error={null}
+        isSubmitting={false}
+        isCurrentDisputeReady={true}
+        onRetry={vi.fn()}
+        onClose={vi.fn()}
+        onViewUser={vi.fn()}
+        onResolveDispute={onResolve}
+      />,
+    );
+
+    expect(
+      screen.getByText(/Không thể đọc trạng thái yêu cầu đang chờ/i),
+    ).toBeInTheDocument();
+    expect(window.localStorage.getItem(storageKey)).toBe(corruptedValue);
+    expect(
+      screen.queryByRole("button", { name: "Xác nhận giải quyết" }),
+    ).not.toBeInTheDocument();
+    firstRender.unmount();
+
+    // Now test setItem failure: must NOT call onResolveDispute.
+    clearPendingDisputeDecisions();
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+
+    render(
+      <DisputeDetailModal
+        dispute={baseDispute}
+        detail={baseDetail}
+        isLoading={false}
+        error={null}
+        isSubmitting={false}
+        isCurrentDisputeReady={true}
+        onRetry={vi.fn()}
+        onClose={vi.fn()}
+        onViewUser={vi.fn()}
+        onResolveDispute={onResolve}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText(/Lý do đưa ra quyết định/i), {
+      target: { value: "Thử gửi khi localStorage lỗi ghi" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Xác nhận giải quyết" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Xác nhận" }));
+
+    expect(
+      await screen.findByText(/Không thể lưu trạng thái yêu cầu/i),
+    ).toBeInTheDocument();
+    expect(onResolve).not.toHaveBeenCalled();
+  });
+
+  it("resets form, confirmation dialog, and ignores stale in-flight response on dispute cycle change", async () => {
+    let resolveSlowRequest!: (value: DisputeOrderDetail) => void;
+    const onResolve = vi.fn(
+      () =>
+        new Promise<DisputeOrderDetail>((resolve) => {
+          resolveSlowRequest = resolve;
+        }),
+    );
+
+    const preCompletionDispute: AdminDisputeItem = {
+      ...baseDispute,
+      disputePreviousStatus: "in_progress",
+      disputedAt: "2026-11-30T09:00:00.000Z",
+    };
+    const preCompletionDetail: DisputeOrderDetail = {
+      ...baseDetail,
+      disputePreviousStatus: "in_progress",
+      disputedAt: "2026-11-30T09:00:00.000Z",
+    };
+
+    const { rerender } = render(
+      <DisputeDetailModal
+        dispute={preCompletionDispute}
+        detail={preCompletionDetail}
+        isLoading={false}
+        error={null}
+        isSubmitting={false}
+        isCurrentDisputeReady={true}
+        onRetry={vi.fn()}
+        onClose={vi.fn()}
+        onViewUser={vi.fn()}
+        onResolveDispute={onResolve}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText(/Lý do đưa ra quyết định/i), {
+      target: { value: "Lý do chu kỳ pre-completion cũ" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Xác nhận giải quyết" }),
+    );
+    expect(
+      screen.getByRole("alertdialog"),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Xác nhận" }));
+    await waitFor(() => {
+      expect(onResolve).toHaveBeenCalledTimes(1);
+    });
+
+    // Switch to a new post-completion dispute cycle while old request is still in-flight.
+    const nextCycleDisputedAt = "2026-12-02T11:00:00.000Z";
+    rerender(
+      <DisputeDetailModal
+        dispute={{
+          ...baseDispute,
+          disputePreviousStatus: "completed",
+          disputedAt: nextCycleDisputedAt,
+        }}
+        detail={{
+          ...baseDetail,
+          disputePreviousStatus: "completed",
+          disputedAt: nextCycleDisputedAt,
+        }}
+        isLoading={false}
+        error={null}
+        isSubmitting={false}
+        isCurrentDisputeReady={true}
+        onRetry={vi.fn()}
+        onClose={vi.fn()}
+        onViewUser={vi.fn()}
+        onResolveDispute={onResolve}
+      />,
+    );
+
+    // Form and confirmation must reset cleanly for the new cycle.
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Lý do đưa ra quyết định/i)).toHaveValue("");
+    expect(screen.getByRole("radio", { name: /Bác bỏ khiếu nại/i })).toBeChecked();
+
+    // Old cycle response arriving late must NOT flash stale success onto the new cycle.
+    resolveSlowRequest({
+      ...preCompletionDetail,
+      status: "in_progress",
+    });
+    await Promise.resolve();
+    expect(
+      screen.queryByText("Khiếu nại đã được giải quyết."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps negative and decimal refund inputs verbatim, shows error, hides preview, and disables submit", () => {
+    render(
+      <DisputeDetailModal
+        dispute={baseDispute}
+        detail={baseDetail}
+        isLoading={false}
+        error={null}
+        isSubmitting={false}
+        isCurrentDisputeReady={true}
+        onRetry={vi.fn()}
+        onClose={vi.fn()}
+        onViewUser={vi.fn()}
+        onResolveDispute={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByLabelText(/Hoàn tiền cho khách hàng/i));
+    fireEvent.change(screen.getByLabelText(/Lý do đưa ra quyết định/i), {
+      target: { value: "Kiểm tra nhập số tiền sai định dạng" },
+    });
+
+    const amountInput = screen.getByRole("textbox", { name: /Số tiền hoàn/i });
+
+    fireEvent.change(amountInput, { target: { value: "-150000" } });
+    expect(amountInput).toHaveValue("-150000");
+    expect(
+      screen.getByText(/Số tiền hoàn phải là số nguyên dương/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Số tiền dự kiến hoàn/i),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Xác nhận giải quyết" }),
+    ).toBeDisabled();
+
+    fireEvent.change(amountInput, { target: { value: "150000.50" } });
+    expect(amountInput).toHaveValue("150000.50");
+    expect(
+      screen.getByText(/Số tiền hoàn phải là số nguyên dương/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Số tiền dự kiến hoàn/i),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Xác nhận giải quyết" }),
+    ).toBeDisabled();
   });
 });
 

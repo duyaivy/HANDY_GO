@@ -96,6 +96,23 @@ export default function OrderDetailModal({
   const isDisputed = currentStatus === "disputed";
 
   const orderId = order?.id;
+  const orderStateKey = order ? `${order.id}:${currentStatus}` : "closed";
+  const [trackedOrderStateKey, setTrackedOrderStateKey] =
+    useState(orderStateKey);
+  if (trackedOrderStateKey !== orderStateKey) {
+    setTrackedOrderStateKey(orderStateKey);
+    setTab(currentStatus === "disputed" ? "dispute" : "overview");
+    setIsCancelling(false);
+    setNote("");
+    setConfirming(false);
+    setActionError("");
+    setSuccess("");
+    setPreviewIndex(null);
+  }
+  const activeOrderStateKeyRef = useRef(orderStateKey);
+  useEffect(() => {
+    activeOrderStateKeyRef.current = orderStateKey;
+  }, [orderStateKey]);
 
   useEffect(() => {
     if (!orderId) return;
@@ -320,15 +337,20 @@ export default function OrderDetailModal({
   const handleConfirm = async () => {
     if (!canSubmit || !confirming) return;
 
+    const requestOrderKey = orderStateKey;
+    const requestOrderId = order.id;
+    const requestNote = note.trim();
     setActionError("");
 
     try {
-      await onCancelOrder(order.id, note.trim());
+      await onCancelOrder(requestOrderId, requestNote);
+      if (activeOrderStateKeyRef.current !== requestOrderKey) return;
       setSuccess("Đơn hàng đã được hủy.");
       setConfirming(false);
       setIsCancelling(false);
       setNote("");
     } catch (submitError) {
+      if (activeOrderStateKeyRef.current !== requestOrderKey) return;
       setConfirming(false);
       setActionError(
         submitError instanceof Error

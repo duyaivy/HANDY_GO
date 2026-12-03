@@ -3,9 +3,12 @@ import {
   compareDecimalAmounts,
   createIdempotencyKey,
   formatVndAmount,
+  getAllowedDisputeActions,
+  getDefaultDisputeAction,
   getDisputeCategoryLabel,
   getOrderStatusLabel,
   getVisiblePages,
+  isAllowedDisputeAction,
   isCompletedOrderDispute,
   isPositiveDecimalAmount,
   isReconciliationReplayable,
@@ -100,5 +103,48 @@ describe("dispute-utils", () => {
       "1.234.567.890.123.456.789\u00a0₫",
     );
     expect(formatVndAmount("350000.00")).toBe("350.000\u00a0₫");
+  });
+
+  it("computes allowed actions by previousStatus and warranty cycle", () => {
+    expect(getDefaultDisputeAction("completed")).toBe("dismiss");
+    expect(getDefaultDisputeAction("in_progress")).toBe(
+      "resume_previous_state",
+    );
+    expect(
+      getAllowedDisputeActions({
+        previousStatus: "completed",
+        isWarrantyCycle: true,
+      }),
+    ).toEqual(["dismiss", "rework", "refund"]);
+    expect(
+      getAllowedDisputeActions({
+        previousStatus: "in_progress",
+        isWarrantyCycle: false,
+      }),
+    ).toEqual(["resume_previous_state", "cancel", "complete"]);
+    expect(
+      getAllowedDisputeActions({
+        previousStatus: "in_progress",
+        isWarrantyCycle: true,
+      }),
+    ).toEqual(["resume_previous_state", "complete"]);
+    expect(
+      isAllowedDisputeAction("cancel", {
+        previousStatus: "in_progress",
+        isWarrantyCycle: true,
+      }),
+    ).toBe(false);
+    expect(
+      isAllowedDisputeAction("dismiss", {
+        previousStatus: "in_progress",
+        isWarrantyCycle: false,
+      }),
+    ).toBe(false);
+    expect(
+      isAllowedDisputeAction("resume_previous_state", {
+        previousStatus: null,
+        isWarrantyCycle: false,
+      }),
+    ).toBe(false);
   });
 });
