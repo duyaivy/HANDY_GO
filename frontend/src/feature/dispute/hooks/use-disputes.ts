@@ -18,8 +18,8 @@ export const DISPUTE_QUERY_KEY = ["disputes"] as const;
 export const useDisputeListQuery = (queryConfig: DisputeQuery, enabled = true) =>
   useQuery({
     queryKey: [...DISPUTE_QUERY_KEY, "list", queryConfig],
-    queryFn: async () =>
-      (await disputesApiRequest.list(queryConfig)).payload.data,
+    queryFn: async ({ signal }) =>
+      (await disputesApiRequest.list(queryConfig, { signal })).payload.data,
     placeholderData: keepPreviousData,
     enabled,
   });
@@ -46,11 +46,14 @@ export const useDisputeByOrderQuery = (
       while (true) {
         signal.throwIfAborted();
 
-        const response = await disputesApiRequest.list({
-          page,
-          limit: 100,
-          search: orderCode,
-        });
+        const response = await disputesApiRequest.list(
+          {
+            page,
+            limit: 100,
+            search: orderCode,
+          },
+          { signal },
+        );
 
         signal.throwIfAborted();
 
@@ -79,9 +82,10 @@ export const useDisputeByOrderQuery = (
 export const useDisputeOrderDetailQuery = (orderId?: string) =>
   useQuery({
     queryKey: [...DISPUTE_QUERY_KEY, "order-detail", orderId],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       if (!orderId) throw new Error("Thiếu mã đơn hàng");
-      return (await disputesApiRequest.orderDetail(orderId)).payload.data;
+      return (await disputesApiRequest.orderDetail(orderId, { signal }))
+        .payload.data;
     },
     enabled: Boolean(orderId),
   });
@@ -104,10 +108,11 @@ export const useDisputeResolutionQuery = (
 
   const query = useQuery({
     queryKey: [...DISPUTE_QUERY_KEY, "resolution", resolutionId],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       if (!resolutionId) throw new Error("Thiếu mã quyết định xử lý");
-      return (await disputesApiRequest.resolutionDetail(resolutionId)).payload
-        .data;
+      return (
+        await disputesApiRequest.resolutionDetail(resolutionId, { signal })
+      ).payload.data;
     },
     enabled: Boolean(resolutionId),
     refetchInterval: (currentQuery) => {
@@ -172,8 +177,9 @@ export const useDisputeReconciliationListQuery = (
 ) =>
   useQuery({
     queryKey: [...DISPUTE_QUERY_KEY, "reconciliations", queryConfig],
-    queryFn: async () =>
-      (await disputesApiRequest.listReconciliations(queryConfig)).payload.data,
+    queryFn: async ({ signal }) =>
+      (await disputesApiRequest.listReconciliations(queryConfig, { signal }))
+        .payload.data,
     placeholderData: keepPreviousData,
     enabled,
   });

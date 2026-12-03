@@ -283,10 +283,28 @@ export default function DisputeActionTab({
             )}
           </dl>
 
+          {resolutionState === "refund_pending" && (
+            <p className="mt-2.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[12px] leading-5 text-blue-800">
+              Quyết định hoàn tiền đang chờ dịch vụ Thanh toán xác nhận. Hệ thống tạm khóa gửi quyết định mới trong lúc chờ kết quả.
+            </p>
+          )}
+
           {resolutionState === "needs_review" && (
             <p className="mt-2.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[12px] leading-5 text-rose-700">
               Giao dịch hoàn tiền trước đó cần kiểm tra lại. Bạn có thể chọn
               phương án xử lý mới bên dưới để thay thế quyết định này.
+            </p>
+          )}
+
+          {resolutionState === "completed" && (
+            <p className="mt-2.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12px] leading-5 text-emerald-800">
+              Quyết định xử lý khiếu nại đã hoàn tất.
+            </p>
+          )}
+
+          {resolutionState === ("superseded" as string) && (
+            <p className="mt-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] leading-5 text-amber-800">
+              Quyết định này đã bị thay thế bởi quyết định mới hơn. Vui lòng kiểm tra trạng thái hiện hành.
             </p>
           )}
 

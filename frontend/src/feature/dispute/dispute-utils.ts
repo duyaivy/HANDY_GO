@@ -19,6 +19,7 @@ export { formatCurrency, STATUS_COLORS, STATUS_LABELS };
 
 export const MIN_RESOLUTION_NOTE_LENGTH = 5;
 export const MAX_RESOLUTION_NOTE_LENGTH = 2000;
+export const MAX_IDEMPOTENCY_KEY_LENGTH = 150;
 export const REFUND_AMOUNT_VND_PATTERN = /^[1-9]\d{0,18}$/;
 
 export const UUID_PATTERN =
@@ -270,6 +271,25 @@ export function createIdempotencyKey(): string {
     return crypto.randomUUID();
   }
   return `dispute-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function buildDecisionFingerprint(input: {
+  orderId: string;
+  disputedAtMs: number | null;
+  action: DisputeAction;
+  resolutionNote: string;
+  refundAmountVnd?: string | null;
+}): string {
+  return JSON.stringify({
+    orderId: input.orderId,
+    disputedAt: input.disputedAtMs,
+    action: input.action,
+    resolutionNote: input.resolutionNote.trim(),
+    refundAmountVnd:
+      input.action === "refund"
+        ? (input.refundAmountVnd?.trim() ?? null)
+        : null,
+  });
 }
 
 interface ParsedDecimalAmount {

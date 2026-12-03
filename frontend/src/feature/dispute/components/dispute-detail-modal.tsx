@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock3,
   FileImage,
   X,
 } from "lucide-react";
@@ -100,12 +101,13 @@ export default function DisputeDetailModal({
     setNote,
     confirming,
     setConfirming,
-    success,
-    setSuccess,
+    resolutionFeedback,
+    setResolutionFeedback,
     actionError,
     setActionError,
     storageError,
     serverUpdateNotice,
+    hasUnverifiedServerChange,
     activeResolution,
     resolutionQuery,
     isDisputed,
@@ -374,7 +376,7 @@ export default function DisputeDetailModal({
   const closeModal = () => {
     if (isBusy) return;
     resetAction();
-    setSuccess("");
+    setResolutionFeedback(null);
     setPreviewIndex(null);
     onClose();
   };
@@ -660,7 +662,7 @@ export default function DisputeDetailModal({
               </div>
             )}
 
-            {serverUpdateNotice && !pendingDecision && (
+            {serverUpdateNotice && (
               <div
                 role="status"
                 className="mb-5 rounded-xl border border-amber-200 bg-amber-50 p-3 text-[13px] text-amber-800"
@@ -671,6 +673,7 @@ export default function DisputeDetailModal({
 
             {pendingDecision &&
               !isBusy &&
+              !hasUnverifiedServerChange &&
               isDisputed &&
               !isSubmittedFallbackValid &&
               activeResolution?.state !== "refund_pending" && (
@@ -807,13 +810,29 @@ export default function DisputeDetailModal({
               )}
             </div>
 
-            {success && (
+            {resolutionFeedback && (
               <div
-                role="status"
-                className="mt-6 flex items-start gap-2 rounded-xl border border-emerald-100 bg-emerald-50/60 px-3.5 py-3 text-[13px] text-emerald-800 sm:px-4"
+                role={
+                  resolutionFeedback.tone === "warning" ? "alert" : "status"
+                }
+                className={`mt-6 flex items-start gap-2 rounded-xl border px-3.5 py-3 text-[13px] sm:px-4 ${
+                  resolutionFeedback.tone === "warning"
+                    ? "border-amber-200 bg-amber-50/70 text-amber-900"
+                    : resolutionFeedback.tone === "info"
+                      ? "border-blue-100 bg-blue-50/70 text-blue-900"
+                      : "border-emerald-100 bg-emerald-50/60 text-emerald-800"
+                }`}
               >
-                <CheckCircle2 size={17} className="mt-0.5 shrink-0" />
-                <span className="min-w-0 break-words">{success}</span>
+                {resolutionFeedback.tone === "warning" ? (
+                  <AlertTriangle size={17} className="mt-0.5 shrink-0" />
+                ) : resolutionFeedback.tone === "info" ? (
+                  <Clock3 size={17} className="mt-0.5 shrink-0" />
+                ) : (
+                  <CheckCircle2 size={17} className="mt-0.5 shrink-0" />
+                )}
+                <span className="min-w-0 break-words">
+                  {resolutionFeedback.message}
+                </span>
               </div>
             )}
           </div>

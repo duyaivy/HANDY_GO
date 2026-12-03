@@ -1,4 +1,11 @@
-import { REFUND_AMOUNT_VND_PATTERN } from "./dispute-utils";
+import {
+  buildDecisionFingerprint,
+  isCompletedOrderDispute,
+  MAX_IDEMPOTENCY_KEY_LENGTH,
+  MAX_RESOLUTION_NOTE_LENGTH,
+  MIN_RESOLUTION_NOTE_LENGTH,
+  REFUND_AMOUNT_VND_PATTERN,
+} from "./dispute-utils";
 import type { DisputeAction, ResolveDisputePayload } from "./types";
 
 export type PendingDecision = {
@@ -22,7 +29,16 @@ export type DisputeSyncMessage = {
 
 export type LockOutcome<T> =
   | { acquired: true; value: T }
-  | { acquired: false };
+  | {
+      acquired: false;
+      reason: "web_locks_unavailable" | "lock_busy";
+    };
+
+const COMPLETED_ACTIONS_REQUIRING_IDEMPOTENCY = new Set<DisputeAction>([
+  "dismiss",
+  "rework",
+  "refund",
+]);
 
 const VALID_ACTIONS = new Set<DisputeAction>([
   "dismiss",
@@ -37,6 +53,26 @@ const inProcessLocks = new Set<string>();
 
 export const STORAGE_READ_ERROR_MESSAGE =
   "Không thể đọc trạng thái yêu cầu đang chờ từ trình duyệt. Vui lòng kiểm tra lại quyết định trước khi thao tác tiếp.";
+
+export const WEB_LOCKS_UNAVAILABLE_MESSAGE =
+  "Trình duyệt không hỗ trợ Web Locks API để khóa xử lý an toàn giữa các tab. Không thể gửi quyết định.";
+
+export function isWebLocksAvailable(): boolean {
+  return (
+    typeof navigator !== "undefined" &&
+    Boolean(navigator.locks && typeof navigator.locks.request === "function")
+  );
+}
+
+export function requiresIdempotencyKey(
+  action: DisputeAction,
+  previousStatus?: string | null,
+): boolean {
+  return (
+    isCompletedOrderDispute(previousStatus) ||
+    COMPLETED_ACTIONS_REQUIRING_IDEMPOTENCY.has(action)
+  );
+}
 
 export function toDisputedAtMs(disputedAt?: string | null): number | null {
   const parsed = Date.parse(disputedAt ?? "");
@@ -65,6 +101,27 @@ export function getDisputeSyncChannelName(
   disputedAtMs: number,
 ): string {
   return `handygo:dispute-sync:${encodeURIComponent(userId)}:${encodeURIComponent(orderId)}:${disputedAtMs}`;
+}
+
+export function isSamePendingOperation(
+  stored: PendingDecision,
+  expected: Pick<
+    PendingDecision,
+    "userId" | "orderId" | "disputedAtMs" | "fingerprint" | "payload"
+  >,
+): boolean {
+  return (
+    stored.userId === expected.userId &&
+    stored.orderId === expected.orderId &&
+    stored.disputedAtMs === expected.disputedAtMs &&
+    stored.fingerprint === expected.fingerprint &&
+    stored.payload.action === expected.payload.action &&
+    stored.payload.resolutionNote === expected.payload.resolutionNote &&
+    (stored.payload.refundAmountVnd ?? null) ===
+      (expected.payload.refundAmountVnd ?? null) &&
+    (stored.payload.idempotencyKey ?? null) ===
+      (expected.payload.idempotencyKey ?? null)
+  );
 }
 
 export function parsePendingDecision(
@@ -101,10 +158,18 @@ export function parsePendingDecision(
   const action = rawPayload.action as DisputeAction;
   if (
     !VALID_ACTIONS.has(action) ||
-    typeof rawPayload.resolutionNote !== "string" ||
-    !rawPayload.resolutionNote.trim()
+    typeof rawPayload.resolutionNote !== "string"
   ) {
     throw new Error("Payload yêu cầu khiếu nại đã lưu không hợp lệ.");
+  }
+
+  const trimmedNote = rawPayload.resolutionNote.trim();
+  if (
+    rawPayload.resolutionNote !== trimmedNote ||
+    trimmedNote.length < MIN_RESOLUTION_NOTE_LENGTH ||
+    trimmedNote.length > MAX_RESOLUTION_NOTE_LENGTH
+  ) {
+    throw new Error("Lý do quyết định đã lưu không hợp lệ.");
   }
 
   if (action === "refund") {
@@ -118,22 +183,47 @@ export function parsePendingDecision(
     throw new Error("Payload không hợp lệ với phương án đã lưu.");
   }
 
-  if (
+  const needsIdempotencyKey =
+    COMPLETED_ACTIONS_REQUIRING_IDEMPOTENCY.has(action);
+  if (needsIdempotencyKey) {
+    if (
+      typeof rawPayload.idempotencyKey !== "string" ||
+      !rawPayload.idempotencyKey.trim() ||
+      rawPayload.idempotencyKey.length > MAX_IDEMPOTENCY_KEY_LENGTH
+    ) {
+      throw new Error("Thiếu mã idempotencyKey cho quyết định đã lưu.");
+    }
+  } else if (
     rawPayload.idempotencyKey !== undefined &&
     (typeof rawPayload.idempotencyKey !== "string" ||
-      !rawPayload.idempotencyKey.trim())
+      !rawPayload.idempotencyKey.trim() ||
+      rawPayload.idempotencyKey.length > MAX_IDEMPOTENCY_KEY_LENGTH)
   ) {
     throw new Error("Mã idempotencyKey đã lưu không hợp lệ.");
   }
 
+  const refundAmountVnd =
+    typeof rawPayload.refundAmountVnd === "string"
+      ? rawPayload.refundAmountVnd
+      : undefined;
+  const expectedFingerprint = buildDecisionFingerprint({
+    orderId: expected.orderId,
+    disputedAtMs: expected.disputedAtMs,
+    action,
+    resolutionNote: trimmedNote,
+    refundAmountVnd: refundAmountVnd ?? null,
+  });
+
+  if (record.fingerprint !== expectedFingerprint) {
+    throw new Error("Dữ liệu fingerprint không khớp với payload đã lưu.");
+  }
+
   const payload: ResolveDisputePayload = {
     action,
-    resolutionNote: rawPayload.resolutionNote,
-    ...(typeof rawPayload.refundAmountVnd === "string"
-      ? { refundAmountVnd: rawPayload.refundAmountVnd }
-      : {}),
+    resolutionNote: trimmedNote,
+    ...(refundAmountVnd !== undefined ? { refundAmountVnd } : {}),
     ...(typeof rawPayload.idempotencyKey === "string"
-      ? { idempotencyKey: rawPayload.idempotencyKey }
+      ? { idempotencyKey: rawPayload.idempotencyKey.trim() }
       : {}),
   };
 
@@ -142,7 +232,7 @@ export function parsePendingDecision(
     orderId: expected.orderId,
     disputedAtMs: expected.disputedAtMs,
     baseResolutionId: record.baseResolutionId as string | null,
-    fingerprint: record.fingerprint,
+    fingerprint: expectedFingerprint,
     payload,
   };
 }
@@ -169,6 +259,10 @@ export function readInitialPendingDecision(options: {
 }): PendingReadResult {
   if (!options.hasDispute || typeof window === "undefined") {
     return { pending: null, storageError: "" };
+  }
+
+  if (!isWebLocksAvailable()) {
+    return { pending: null, storageError: WEB_LOCKS_UNAVAILABLE_MESSAGE };
   }
 
   if (!options.userId) {
@@ -200,31 +294,10 @@ export function readInitialPendingDecision(options: {
   }
 }
 
-export function writePendingDecision(decision: PendingDecision): void {
-  const storageKey = getDisputePendingStorageKey(
-    decision.userId,
-    decision.orderId,
-    decision.disputedAtMs,
-  );
-  window.localStorage.setItem(storageKey, JSON.stringify(decision));
-}
-
-export function removePendingDecision(
-  userId: string,
-  orderId: string,
-  disputedAtMs: number,
-): void {
-  if (typeof window === "undefined") return;
-  try {
-    const storageKey = getDisputePendingStorageKey(
-      userId,
-      orderId,
-      disputedAtMs,
-    );
-    window.localStorage.removeItem(storageKey);
-  } catch {
-    // Bỏ qua nếu bộ nhớ trình duyệt không khả dụng khi dọn dẹp.
-  }
+export interface LockedPendingStorageContext {
+  read: () => PendingDecision | null;
+  write: (decision: PendingDecision) => void;
+  removeIfMatch: (expected: PendingDecision) => boolean;
 }
 
 export function postDisputeSyncMessage(
@@ -251,37 +324,72 @@ export async function withDisputeSubmitLock<T>(
   userId: string,
   orderId: string,
   disputedAtMs: number,
-  operation: () => Promise<T>,
+  operation: (storage: LockedPendingStorageContext) => Promise<T>,
 ): Promise<LockOutcome<T>> {
+  if (!isWebLocksAvailable()) {
+    return { acquired: false, reason: "web_locks_unavailable" };
+  }
+
   const lockName = getDisputeLockName(userId, orderId, disputedAtMs);
   if (inProcessLocks.has(lockName)) {
-    return { acquired: false };
+    return { acquired: false, reason: "lock_busy" };
   }
 
   inProcessLocks.add(lockName);
   try {
-    if (
-      typeof navigator !== "undefined" &&
-      navigator.locks &&
-      typeof navigator.locks.request === "function"
-    ) {
-      return await navigator.locks.request(
-        lockName,
-        { mode: "exclusive", ifAvailable: true },
-        async (lock) => {
-          if (!lock) {
-            return { acquired: false };
-          }
-          const value = await operation();
-          return { acquired: true, value };
-        },
-      );
-    }
+    return await navigator.locks.request(
+      lockName,
+      { mode: "exclusive", ifAvailable: true },
+      async (lock) => {
+        if (!lock) {
+          return { acquired: false, reason: "lock_busy" } as const;
+        }
 
-    // Fallback khi trình duyệt không hỗ trợ Web Locks: giữ khóa trong tab hiện tại
-    // kết hợp đọc lại localStorage trong critical section trước khi ghi.
-    const value = await operation();
-    return { acquired: true, value };
+        const storageKey = getDisputePendingStorageKey(
+          userId,
+          orderId,
+          disputedAtMs,
+        );
+        const lockedContext: LockedPendingStorageContext = {
+          read: () => readPendingDecision(userId, orderId, disputedAtMs),
+          write: (decision) => {
+            if (
+              decision.userId !== userId ||
+              decision.orderId !== orderId ||
+              decision.disputedAtMs !== disputedAtMs
+            ) {
+              throw new Error("Ngữ cảnh lưu trữ không khớp với khóa hiện tại.");
+            }
+            const existing = readPendingDecision(userId, orderId, disputedAtMs);
+            if (existing && !isSamePendingOperation(existing, decision)) {
+              throw new Error(
+                "Đã tồn tại yêu cầu đang chờ khác cho khiếu nại này.",
+              );
+            }
+            window.localStorage.setItem(storageKey, JSON.stringify(decision));
+          },
+          removeIfMatch: (expected) => {
+            try {
+              const current = readPendingDecision(
+                userId,
+                orderId,
+                disputedAtMs,
+              );
+              if (!current || !isSamePendingOperation(current, expected)) {
+                return false;
+              }
+              window.localStorage.removeItem(storageKey);
+              return true;
+            } catch {
+              return false;
+            }
+          },
+        };
+
+        const value = await operation(lockedContext);
+        return { acquired: true, value } as const;
+      },
+    );
   } finally {
     inProcessLocks.delete(lockName);
   }
