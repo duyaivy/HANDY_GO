@@ -321,27 +321,35 @@ describe('OrderEventsService', () => {
       { orderId, customerUserId, workerUserId, disputedAt },
       h.tx,
     );
-    expect(h.txMock.paymentSettlement.updateMany).toHaveBeenLastCalledWith({
+    expect(h.txMock.paymentSettlement.updateMany).toHaveBeenCalledWith({
       where: { paymentId: payment.id, status: { in: ['pending', 'processing'] } },
-      data: { disputeFrozenAt: new Date(disputedAt), nextRetryAt: expect.any(Date) },
+      data: { disputeFrozenAt: new Date(disputedAt) },
+    });
+    expect(h.txMock.paymentSettlement.updateMany).toHaveBeenLastCalledWith({
+      where: {
+        paymentId: payment.id,
+        status: { in: ['pending', 'processing'] },
+        OR: [{ leaseExpiresAt: null }, { leaseExpiresAt: { lte: expect.any(Date) } }],
+      },
+      data: { nextRetryAt: expect.any(Date) },
     });
 
     await h.service.onDisputeResolved(
       { orderId, customerUserId, workerUserId, action: 'dismiss', resolvedAt: '2026-11-06T01:00:00.000Z' },
       h.tx,
     );
-    expect(h.txMock.paymentSettlement.updateMany).toHaveBeenLastCalledWith({
+    expect(h.txMock.paymentSettlement.updateMany).toHaveBeenCalledWith({
       where: { paymentId: payment.id, status: { in: ['pending', 'processing'] } },
-      data: { disputeFrozenAt: null, nextRetryAt: expect.any(Date) },
+      data: { disputeFrozenAt: null },
     });
 
     await h.service.onDisputeResolved(
       { orderId, customerUserId, workerUserId, action: 'rework', resolvedAt: '2026-11-06T02:00:00.000Z' },
       h.tx,
     );
-    expect(h.txMock.paymentSettlement.updateMany).toHaveBeenLastCalledWith({
+    expect(h.txMock.paymentSettlement.updateMany).toHaveBeenCalledWith({
       where: { paymentId: payment.id, status: { in: ['pending', 'processing'] } },
-      data: { disputeFrozenAt: expect.any(Date), releaseAt: null, nextRetryAt: expect.any(Date) },
+      data: { disputeFrozenAt: expect.any(Date), releaseAt: null },
     });
 
     const warrantyCompletedAt = '2026-11-07T08:00:00.000Z';
@@ -353,13 +361,20 @@ describe('OrderEventsService', () => {
       where: { id: payment.id },
       data: { orderCompletedAt: new Date(warrantyCompletedAt) },
     });
-    expect(h.txMock.paymentSettlement.updateMany).toHaveBeenLastCalledWith({
+    expect(h.txMock.paymentSettlement.updateMany).toHaveBeenCalledWith({
       where: { paymentId: payment.id, status: { in: ['pending', 'processing'] } },
       data: {
         disputeFrozenAt: null,
         releaseAt: new Date(new Date(warrantyCompletedAt).getTime() + 36 * 60 * 60 * 1000),
-        nextRetryAt: expect.any(Date),
       },
+    });
+    expect(h.txMock.paymentSettlement.updateMany).toHaveBeenLastCalledWith({
+      where: {
+        paymentId: payment.id,
+        status: { in: ['pending', 'processing'] },
+        OR: [{ leaseExpiresAt: null }, { leaseExpiresAt: { lte: expect.any(Date) } }],
+      },
+      data: { nextRetryAt: expect.any(Date) },
     });
 
     const consumer = new OrderEventsConsumer(h.inbox as never, undefined, h.service);
@@ -369,6 +384,72 @@ describe('OrderEventsService', () => {
     expect(h.inbox.consume).toHaveBeenCalledWith('order.warranty.completed', { eventId: 'e1' }, {});
     expect(h.inbox.consume).toHaveBeenCalledWith('order.disputed', { eventId: 'e2' }, {});
     expect(h.inbox.consume).toHaveBeenCalledWith('order.dispute.resolved', { eventId: 'e3' }, {});
+  });
+
+  it('never overwrites leaseToken, leaseExpiresAt, or active nextRetryAt when settlement events arrive mid-lease (PR #116 P1 #09)', async () => {
+    const payment = stored('succeeded', {
+      method: 'point',
+      orderCompletedAt: new Date('2026-11-05T10:00:00.000Z'),
+    });
+    const activeLeaseToken = randomUUID();
+    const activeLeaseExpiresAt = new Date(Date.now() + 30_000);
+    const activeNextRetryAt = new Date(Date.now() + 30_000);
+    const settlement: Record<string, any> = {
+      id: randomUUID(),
+      paymentId: payment.id,
+      status: 'pending',
+      releaseAt: new Date('2026-11-06T22:00:00.000Z'),
+      disputeFrozenAt: null,
+      leaseToken: activeLeaseToken,
+      leaseExpiresAt: activeLeaseExpiresAt,
+      nextRetryAt: activeNextRetryAt,
+    };
+    const h = setup(payment, { settlement });
+    h.txMock.paymentSettlement.updateMany.mockImplementation(async ({ where, data }: any) => {
+      if (where.status?.in && !where.status.in.includes(settlement.status)) return { count: 0 };
+      if (Array.isArray(where.OR)) {
+        const canWake = where.OR.some((branch: any) => {
+          if (branch.leaseExpiresAt === null) return settlement.leaseExpiresAt === null;
+          if (branch.leaseExpiresAt?.lte instanceof Date) {
+            return (
+              settlement.leaseExpiresAt instanceof Date &&
+              settlement.leaseExpiresAt.getTime() <= branch.leaseExpiresAt.lte.getTime()
+            );
+          }
+          return false;
+        });
+        if (!canWake) return { count: 0 };
+      }
+      Object.assign(settlement, data);
+      return { count: 1 };
+    });
+
+    await h.service.onDisputed(
+      { orderId, customerUserId, workerUserId, disputedAt: '2026-11-06T23:00:00.000Z' },
+      h.tx,
+    );
+    expect(settlement.disputeFrozenAt).toEqual(new Date('2026-11-06T23:00:00.000Z'));
+    expect(settlement.leaseToken).toBe(activeLeaseToken);
+    expect(settlement.leaseExpiresAt).toEqual(activeLeaseExpiresAt);
+    expect(settlement.nextRetryAt).toEqual(activeNextRetryAt);
+
+    await h.service.onDisputeResolved(
+      { orderId, customerUserId, workerUserId, action: 'dismiss', resolvedAt: '2026-11-06T23:05:00.000Z' },
+      h.tx,
+    );
+    expect(settlement.disputeFrozenAt).toBeNull();
+    expect(settlement.leaseToken).toBe(activeLeaseToken);
+    expect(settlement.nextRetryAt).toEqual(activeNextRetryAt);
+
+    // Once active worker clears lease, subsequent wakeup resets nextRetryAt cleanly.
+    settlement.leaseToken = null;
+    settlement.leaseExpiresAt = null;
+    await h.service.onWarrantyCompleted(
+      { ...created, completedAt: '2026-11-07T08:00:00.000Z' },
+      h.tx,
+    );
+    expect(settlement.leaseToken).toBeNull();
+    expect(settlement.nextRetryAt.getTime()).not.toBe(activeNextRetryAt.getTime());
   });
 
   it('registers PaymentExtraCharge on order.extra_cost.approved without overwriting already paid charges, and cancels pending/failed charges on order.extra_cost.cancelled', async () => {

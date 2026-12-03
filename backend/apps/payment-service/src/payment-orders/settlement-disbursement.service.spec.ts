@@ -23,7 +23,26 @@ function matchesScalarCond(actual: unknown, cond: unknown): boolean {
   if ('lte' in c && c.lte instanceof Date) {
     return actual instanceof Date && actual.getTime() <= c.lte.getTime();
   }
+  if ('gt' in c && c.gt instanceof Date) {
+    return actual instanceof Date && actual.getTime() > c.gt.getTime();
+  }
   return actual === cond;
+}
+
+function applySettlementPatch(target: Record<string, any>, data: Record<string, any>): void {
+  for (const [key, value] of Object.entries(data)) {
+    if (
+      value &&
+      typeof value === 'object' &&
+      !(value instanceof Date) &&
+      'increment' in value &&
+      typeof (value as { increment: unknown }).increment === 'number'
+    ) {
+      target[key] = (typeof target[key] === 'number' ? target[key] : 0) + (value as { increment: number }).increment;
+    } else {
+      target[key] = value;
+    }
+  }
 }
 
 function buildHarness(initialRows: TestRow[]) {
@@ -42,6 +61,7 @@ function buildHarness(initialRows: TestRow[]) {
 
   const matchesClause = (s: Record<string, any>, clause: Record<string, any>): boolean => {
     const p = payments.get(s.paymentId);
+    if (clause.id !== undefined && !matchesScalarCond(s.id, clause.id)) return false;
     if (clause.status !== undefined && !matchesScalarCond(s.status, clause.status)) return false;
     if (clause.disputeFrozenAt !== undefined && !matchesScalarCond(s.disputeFrozenAt, clause.disputeFrozenAt)) {
       return false;
@@ -60,6 +80,15 @@ function buildHarness(initialRows: TestRow[]) {
     ) {
       return false;
     }
+    if (clause.leaseToken !== undefined && !matchesScalarCond(s.leaseToken ?? null, clause.leaseToken)) {
+      return false;
+    }
+    if (clause.leaseExpiresAt !== undefined && !matchesScalarCond(s.leaseExpiresAt ?? null, clause.leaseExpiresAt)) {
+      return false;
+    }
+    if (clause.leaseVersion !== undefined && !matchesScalarCond(s.leaseVersion ?? 0, clause.leaseVersion)) {
+      return false;
+    }
     if (clause.nextRetryAt !== undefined && !matchesScalarCond(s.nextRetryAt, clause.nextRetryAt)) {
       return false;
     }
@@ -72,19 +101,23 @@ function buildHarness(initialRows: TestRow[]) {
         return false;
       }
     }
+    if (Array.isArray(clause.AND)) {
+      if (!clause.AND.every((sub: Record<string, any>) => matchesClause(s, sub))) {
+        return false;
+      }
+    }
+    if (Array.isArray(clause.OR)) {
+      if (!clause.OR.some((branch: Record<string, any>) => matchesClause(s, branch))) {
+        return false;
+      }
+    }
     return true;
   };
 
   const matchesDueFilter = (s: Record<string, any>, where: Record<string, any>) => {
     const p = payments.get(s.paymentId);
     if (!p) return false;
-    if (!matchesClause(s, where)) return false;
-    if (Array.isArray(where.OR)) {
-      if (!where.OR.some((branch: Record<string, any>) => matchesClause(s, branch))) {
-        return false;
-      }
-    }
-    return true;
+    return matchesClause(s, where);
   };
 
   const tx = {
@@ -96,7 +129,7 @@ function buildHarness(initialRows: TestRow[]) {
       findUnique: vi.fn(async ({ where }: any) => settlements.get(where.id) ?? null),
       update: vi.fn(async ({ where, data }: any) => {
         const s = settlements.get(where.id)!;
-        Object.assign(s, data);
+        applySettlementPatch(s, data);
         return s;
       }),
     },
@@ -140,7 +173,7 @@ function buildHarness(initialRows: TestRow[]) {
           const s = settlements.get(where.id);
           if (!s) return { count: 0 };
           if (!matchesClause(s, where)) return { count: 0 };
-          Object.assign(s, data);
+          applySettlementPatch(s, data);
           return { count: 1 };
         }),
       },
@@ -218,6 +251,10 @@ function makeOrderRow(overrides: {
     pendingReleaseClaimId: null,
     pendingReleaseSettled: null,
     pendingReleaseSettledAt: null,
+    leaseToken: null,
+    leaseExpiresAt: null,
+    leaseVersion: 0,
+    claimGeneration: 0,
     ...overrides.settlement,
   };
   return { payment, settlement, refunds: overrides.refunds };
@@ -1024,7 +1061,7 @@ describe('SettlementDisbursementService', () => {
     });
     h.orders.claimSettlement.mockResolvedValueOnce({
       outcome: 'claimed',
-      claimId: `settlement-claim:${row.payment.id}:1`,
+      claimId: `settlement-claim:${row.payment.id}:2`,
       paymentFlow: 'upfront_escrow',
       settlementEligibleAt: row.settlement.releaseAt,
     });
@@ -1037,7 +1074,262 @@ describe('SettlementDisbursementService', () => {
 
     const t2 = new Date(t1.getTime() + 31_000);
     await expect(h.service.processDueSettlements(20, t2)).resolves.toBe(1);
+    expect(h.orders.claimSettlement).toHaveBeenNthCalledWith(2, row.payment.orderId, {
+      paymentId: row.payment.id,
+      claimId: `settlement-claim:${row.payment.id}:2`,
+    });
+    expect(row.settlement.claimGeneration).toBe(2);
     expect(row.settlement.pendingReleaseClaimId).toBeNull();
+    expect(row.settlement.status).toBe('settled');
+  });
+
+  it('prevents stale/concurrent scanner from releasing claim or mutating state after lease expiry during Step 2->3 and slow Wallet dispatch (PR #116 P1 #09)', async () => {
+    const row = makeOrderRow();
+    const h = buildHarness([row]);
+    const scanner2 = new SettlementDisbursementService(
+      h.database as never,
+      h.orders as never,
+      h.wallet as never,
+      h.outbox as never,
+    );
+    const t0 = new Date('2026-12-01T00:00:00.000Z');
+    const transferId = randomUUID();
+
+    // Scanner 1 acquires lease and reaches Order claimSettlement, then waits at barrier BEFORE Step 3.
+    let s1ClaimEntered!: () => void;
+    const s1ClaimEnteredPromise = new Promise<void>((r) => {
+      s1ClaimEntered = r;
+    });
+    let releaseS1Claim!: () => void;
+    const s1ClaimGate = new Promise<void>((r) => {
+      releaseS1Claim = r;
+    });
+
+    let claimCalls = 0;
+    h.orders.claimSettlement.mockImplementation(async (_orderId: string, body: { claimId: string }) => {
+      claimCalls += 1;
+      if (claimCalls === 1) {
+        s1ClaimEntered();
+        await s1ClaimGate;
+      }
+      return {
+        outcome: 'claimed',
+        claimId: body.claimId,
+        paymentFlow: 'upfront_escrow',
+        settlementEligibleAt: row.settlement.releaseAt,
+      };
+    });
+
+    // Scanner 2 transitions to processing and holds inside Wallet disbursement via delayed commit barrier.
+    let s2WalletEntered!: () => void;
+    const s2WalletEnteredPromise = new Promise<void>((r) => {
+      s2WalletEntered = r;
+    });
+    let releaseS2Wallet!: () => void;
+    const s2WalletGate = new Promise<void>((r) => {
+      releaseS2Wallet = r;
+    });
+
+    h.wallet.disburseSettlement.mockImplementationOnce(async () => {
+      s2WalletEntered();
+      await s2WalletGate;
+      return {
+        outcome: 'ok',
+        status: 200,
+        data: { status: 'completed', transferId, amount: '350000' },
+      };
+    });
+
+    const scanner1Promise = h.service.processDueSettlements(20, t0);
+    await s1ClaimEnteredPromise;
+
+    // Advance past 30s lease expiry: Scanner 2 acquires new lease, moves to processing, and enters slow Wallet commit.
+    const t1 = new Date(t0.getTime() + 31_000);
+    const scanner2Promise = scanner2.processDueSettlements(20, t1);
+    await s2WalletEnteredPromise;
+    expect(row.settlement.status).toBe('processing');
+    expect(row.settlement.orderClaimId).toBe(`settlement-claim:${row.payment.id}:1`);
+    const scanner2LeaseToken = row.settlement.leaseToken;
+    expect(scanner2LeaseToken).toEqual(expect.any(String));
+
+    // Stale Scanner 1 wakes up -> MUST skip completely, NEVER call releaseSettlementClaim, and NEVER clear Scanner 2's lease!
+    releaseS1Claim();
+    await expect(scanner1Promise).resolves.toBe(0);
+    expect(h.orders.releaseSettlementClaim).not.toHaveBeenCalled();
+    expect(row.settlement.status).toBe('processing');
+    expect(row.settlement.orderClaimId).toBe(`settlement-claim:${row.payment.id}:1`);
+    expect(row.settlement.leaseToken).toBe(scanner2LeaseToken);
+
+    // Scanner 2 finishes Wallet commit -> settles cleanly and notifies Order settled: true!
+    releaseS2Wallet();
+    await expect(scanner2Promise).resolves.toBe(1);
+    expect(row.settlement.status).toBe('settled');
+    expect(row.settlement.leaseToken).toBeNull();
+    expect(row.settlement.pendingReleaseClaimId).toBeNull();
+    expect(h.orders.releaseSettlementClaim).toHaveBeenCalledTimes(1);
+    expect(h.orders.releaseSettlementClaim).toHaveBeenCalledWith(row.payment.orderId, {
+      claimId: `settlement-claim:${row.payment.id}:1`,
+      settled: true,
+      settledAt: expect.any(String),
+    });
+  });
+
+  it('prevents stale Step 3 worker paused inside $transaction and stale processing worker after Wallet fence from overwriting or releasing active lease (PR #116 P1 #09)', async () => {
+    const row = makeOrderRow();
+    const h = buildHarness([row]);
+    const scanner2 = new SettlementDisbursementService(
+      h.database as never,
+      h.orders as never,
+      h.wallet as never,
+      h.outbox as never,
+    );
+    const t0 = new Date('2026-12-01T00:00:00.000Z');
+
+    // Scenario A: Worker 1 pauses right as Step 3 $transaction enters (after claimSettlement + renewLease)
+    const origTx = h.database.client.$transaction;
+    let txCalls = 0;
+    let s1Step3Entered!: () => void;
+    const s1Step3EnteredPromise = new Promise<void>((r) => {
+      s1Step3Entered = r;
+    });
+    let releaseS1Step3!: () => void;
+    const s1Step3Gate = new Promise<void>((r) => {
+      releaseS1Step3 = r;
+    });
+
+    h.database.client.$transaction = vi.fn(async (cb: any) => {
+      txCalls += 1;
+      // Call #1 is Step 1 of Worker 1; Call #2 is Step 3 of Worker 1
+      if (txCalls === 2) {
+        s1Step3Entered();
+        await s1Step3Gate;
+      }
+      return origTx(cb);
+    });
+
+    h.orders.claimSettlement.mockImplementation(async (_orderId: string, body: { claimId: string }) => ({
+      outcome: 'claimed',
+      claimId: body.claimId,
+      paymentFlow: 'upfront_escrow',
+      settlementEligibleAt: row.settlement.releaseAt,
+    }));
+
+    let s2WalletEntered!: () => void;
+    const s2WalletEnteredPromise = new Promise<void>((r) => {
+      s2WalletEntered = r;
+    });
+    let releaseS2Wallet!: () => void;
+    const s2WalletGate = new Promise<void>((r) => {
+      releaseS2Wallet = r;
+    });
+    h.wallet.disburseSettlement.mockImplementationOnce(async () => {
+      s2WalletEntered();
+      await s2WalletGate;
+      return {
+        outcome: 'rejected',
+        status: 409,
+        message: 'Settlement operation was cancelled',
+      };
+    });
+
+    const w1Promise = h.service.processDueSettlements(20, t0);
+    await s1Step3EnteredPromise;
+
+    // Worker 2 steals expired lease at t1 = t0 + 31s -> transitions Step 3 to processing -> enters slow Wallet disburse
+    const t1 = new Date(t0.getTime() + 31_000);
+    const w2Promise = scanner2.processDueSettlements(20, t1);
+    await s2WalletEnteredPromise;
+
+    // Inject disputeFreeze BEFORE waking stale Worker 1 inside Step 3 FOR UPDATE ->
+    // Even with disputeFrozenAt != null, stale Worker 1 sees leaseToken !== workerToken and MUST return skip (NO releaseSettlementClaim)!
+    row.settlement.disputeFrozenAt = new Date(t1.getTime() + 1_000);
+    releaseS1Step3();
+    await expect(w1Promise).resolves.toBe(0);
+    expect(h.orders.releaseSettlementClaim).not.toHaveBeenCalled();
+
+    // Now Worker 2 itself gets delayed in Wallet (`releaseS2Wallet` stays blocked) until Worker 3 runs reconcile at t2 = t1 + 31s!
+    const scanner3 = new SettlementDisbursementService(
+      h.database as never,
+      h.orders as never,
+      h.wallet as never,
+      h.outbox as never,
+    );
+    h.wallet.getOperation.mockResolvedValueOnce({ outcome: 'missing' });
+    h.wallet.cancelSettlementOperation.mockResolvedValueOnce({
+      outcome: 'ok',
+      status: 200,
+      data: {
+        outcome: 'cancelled',
+        operationId: `settlement:${row.payment.id}:1`,
+        transferId: randomUUID(),
+        kind: 'settlement',
+        status: 'failed',
+        amount: '350000',
+        failureCode: 'CANCELLED_FOR_RECOVERY',
+        idempotentReplay: false,
+      },
+    });
+    const t2 = new Date(t1.getTime() + 31_000);
+    await expect(scanner3.processDueSettlements(20, t2)).resolves.toBe(0);
+    expect(row.settlement.status).toBe('pending');
+    expect(row.settlement.orderClaimId).toBeNull();
+    expect(row.settlement.pendingReleaseClaimId).toBeNull();
+    expect(h.orders.releaseSettlementClaim).toHaveBeenCalledTimes(1);
+
+    // Stale Worker 2 wakes up with late rejected 409 from fenced Wallet -> MUST NOT touch failureReason or nextRetryAt!
+    const expectedNextRetry = row.settlement.nextRetryAt;
+    releaseS2Wallet();
+    await expect(w2Promise).resolves.toBe(0);
+    expect(row.settlement.nextRetryAt).toEqual(expectedNextRetry);
+    expect(row.settlement.failureReason).toBeNull();
+  });
+
+  it('prevents two concurrent scanners at the exact same timestamp from claiming the same due settlement', async () => {
+    const row = makeOrderRow();
+    const h = buildHarness([row]);
+    const scanner2 = new SettlementDisbursementService(
+      h.database as never,
+      h.orders as never,
+      h.wallet as never,
+      h.outbox as never,
+    );
+    const t0 = new Date('2026-12-01T00:00:00.000Z');
+    const transferId = randomUUID();
+
+    let enterClaim!: () => void;
+    const enterPromise = new Promise<void>((r) => {
+      enterClaim = r;
+    });
+    let releaseClaim!: () => void;
+    const gatePromise = new Promise<void>((r) => {
+      releaseClaim = r;
+    });
+
+    h.orders.claimSettlement.mockImplementationOnce(async (_orderId: string, body: { claimId: string }) => {
+      enterClaim();
+      await gatePromise;
+      return {
+        outcome: 'claimed',
+        claimId: body.claimId,
+        paymentFlow: 'upfront_escrow',
+        settlementEligibleAt: row.settlement.releaseAt,
+      };
+    });
+    h.wallet.disburseSettlement.mockResolvedValueOnce({
+      outcome: 'ok',
+      status: 200,
+      data: { status: 'completed', transferId, amount: '350000' },
+    });
+
+    const p1 = h.service.processDueSettlements(20, t0);
+    await enterPromise;
+
+    // Concurrent Scanner 2 at the same time sees active leaseExpiresAt > t0 and skips!
+    await expect(scanner2.processDueSettlements(20, t0)).resolves.toBe(0);
+    expect(h.orders.claimSettlement).toHaveBeenCalledTimes(1);
+
+    releaseClaim();
+    await expect(p1).resolves.toBe(1);
     expect(row.settlement.status).toBe('settled');
   });
 });

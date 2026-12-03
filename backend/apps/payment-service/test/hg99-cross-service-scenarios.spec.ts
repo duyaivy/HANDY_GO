@@ -56,10 +56,31 @@ function matchesScalar(actual: unknown, cond: unknown): boolean {
   if ('lte' in c && c.lte instanceof Date) {
     return actual instanceof Date && actual.getTime() <= c.lte.getTime();
   }
+  if ('gt' in c && c.gt instanceof Date) {
+    return actual instanceof Date && actual.getTime() > c.gt.getTime();
+  }
   if ('lt' in c && c.lt instanceof Date) {
     return actual instanceof Date && actual.getTime() < c.lt.getTime();
   }
   return actual === cond;
+}
+
+function applyInMemoryPatch(target: Record<string, any>, data: Record<string, any>): void {
+  for (const [key, value] of Object.entries(data)) {
+    if (
+      value &&
+      typeof value === 'object' &&
+      !(value instanceof Date) &&
+      'increment' in value &&
+      typeof (value as { increment: unknown }).increment === 'number'
+    ) {
+      target[key] =
+        (typeof target[key] === 'number' ? target[key] : 0) +
+        (value as { increment: number }).increment;
+    } else {
+      target[key] = value;
+    }
+  }
 }
 
 function createInMemoryWalletStore() {
@@ -275,6 +296,75 @@ function createInMemoryPaymentStore(ruleId: string) {
     ),
   });
 
+  const matchesSettlementClause = (
+    s: Record<string, any>,
+    clause: Record<string, any>,
+  ): boolean => {
+    const p = payments.get(s.paymentId);
+    if (clause.id !== undefined && !matchesScalar(s.id, clause.id)) return false;
+    if (clause.paymentId !== undefined && !matchesScalar(s.paymentId, clause.paymentId)) {
+      return false;
+    }
+    if (clause.status !== undefined && !matchesScalar(s.status, clause.status)) return false;
+    if (clause.releaseAt !== undefined) {
+      if (s.releaseAt === null || !matchesScalar(s.releaseAt, clause.releaseAt)) {
+        return false;
+      }
+    }
+    if (
+      clause.disputeFrozenAt !== undefined &&
+      !matchesScalar(s.disputeFrozenAt, clause.disputeFrozenAt)
+    ) {
+      return false;
+    }
+    if (
+      clause.orderClaimId !== undefined &&
+      !matchesScalar(s.orderClaimId ?? null, clause.orderClaimId)
+    ) {
+      return false;
+    }
+    if (
+      clause.pendingReleaseClaimId !== undefined &&
+      !matchesScalar(s.pendingReleaseClaimId ?? null, clause.pendingReleaseClaimId)
+    ) {
+      return false;
+    }
+    if (clause.leaseToken !== undefined && !matchesScalar(s.leaseToken ?? null, clause.leaseToken)) {
+      return false;
+    }
+    if (
+      clause.leaseExpiresAt !== undefined &&
+      !matchesScalar(s.leaseExpiresAt ?? null, clause.leaseExpiresAt)
+    ) {
+      return false;
+    }
+    if (
+      clause.leaseVersion !== undefined &&
+      !matchesScalar(s.leaseVersion ?? 0, clause.leaseVersion)
+    ) {
+      return false;
+    }
+    if (clause.nextRetryAt !== undefined && !matchesScalar(s.nextRetryAt, clause.nextRetryAt)) {
+      return false;
+    }
+    if (clause.payment) {
+      if (!p) return false;
+      if (!matchesScalar(p.method, clause.payment.method)) return false;
+      if (!matchesScalar(p.status, clause.payment.status)) return false;
+    }
+    if (Array.isArray(clause.AND)) {
+      if (!clause.AND.every((sub: Record<string, any>) => matchesSettlementClause(s, sub))) {
+        return false;
+      }
+    }
+    if (Array.isArray(clause.OR)) {
+      if (!clause.OR.some((branch: Record<string, any>) => matchesSettlementClause(s, branch))) {
+        return false;
+      }
+    }
+    return true;
+  };
+
   const client: Record<string, any> = {
     $queryRaw: async () => [{ ok: 1 }],
     commissionRule: {
@@ -465,6 +555,10 @@ function createInMemoryPaymentStore(ruleId: string) {
           pendingReleaseClaimId: null,
           pendingReleaseSettled: null,
           pendingReleaseSettledAt: null,
+          leaseToken: null,
+          leaseExpiresAt: null,
+          leaseVersion: 0,
+          claimGeneration: 0,
           createdAt: new Date(),
           updatedAt: new Date(),
           ...data,
@@ -491,7 +585,7 @@ function createInMemoryPaymentStore(ruleId: string) {
       upsert: async ({ where, create, update }: any) => {
         const existing = await client.paymentSettlement.findUnique({ where });
         if (existing) {
-          Object.assign(existing, update, { updatedAt: new Date() });
+          applyInMemoryPatch(existing, { ...update, updatedAt: new Date() });
           if (
             existing.grossAmount <= 0n ||
             existing.platformFee + existing.workerEarning !== existing.grossAmount
@@ -505,7 +599,7 @@ function createInMemoryPaymentStore(ruleId: string) {
       update: async ({ where, data }: any) => {
         const found = await client.paymentSettlement.findUnique({ where });
         if (!found) throw new Error('Settlement missing');
-        Object.assign(found, data, { updatedAt: new Date() });
+        applyInMemoryPatch(found, { ...data, updatedAt: new Date() });
         if (
           found.grossAmount <= 0n ||
           found.platformFee + found.workerEarning !== found.grossAmount
@@ -514,78 +608,20 @@ function createInMemoryPaymentStore(ruleId: string) {
         }
         return found;
       },
-      updateMany: async ({ where, data }: any) => {
+      updateMany: async ({ where = {}, data }: any) => {
         let count = 0;
         for (const s of settlements.values()) {
-          if (
-            (where.id === undefined || matchesScalar(s.id, where.id)) &&
-            (where.paymentId === undefined || matchesScalar(s.paymentId, where.paymentId)) &&
-            (where.status === undefined || matchesScalar(s.status, where.status)) &&
-            (where.disputeFrozenAt === undefined ||
-              matchesScalar(s.disputeFrozenAt, where.disputeFrozenAt)) &&
-            (where.orderClaimId === undefined ||
-              matchesScalar(s.orderClaimId ?? null, where.orderClaimId)) &&
-            (where.pendingReleaseClaimId === undefined ||
-              matchesScalar(s.pendingReleaseClaimId ?? null, where.pendingReleaseClaimId)) &&
-            (where.nextRetryAt === undefined || matchesScalar(s.nextRetryAt, where.nextRetryAt))
-          ) {
-            Object.assign(s, data, { updatedAt: new Date() });
+          if (matchesSettlementClause(s, where)) {
+            applyInMemoryPatch(s, { ...data, updatedAt: new Date() });
             count += 1;
           }
         }
         return { count };
       },
-      findMany: async ({ where = {} }: any) => {
-        const matchesClause = (s: Record<string, any>, clause: Record<string, any>): boolean => {
-          const p = payments.get(s.paymentId);
-          if (clause.status !== undefined && !matchesScalar(s.status, clause.status)) return false;
-          if (clause.releaseAt !== undefined) {
-            if (s.releaseAt === null || !matchesScalar(s.releaseAt, clause.releaseAt)) {
-              return false;
-            }
-          }
-          if (
-            clause.disputeFrozenAt !== undefined &&
-            !matchesScalar(s.disputeFrozenAt, clause.disputeFrozenAt)
-          ) {
-            return false;
-          }
-          if (
-            clause.orderClaimId !== undefined &&
-            !matchesScalar(s.orderClaimId ?? null, clause.orderClaimId)
-          ) {
-            return false;
-          }
-          if (
-            clause.pendingReleaseClaimId !== undefined &&
-            !matchesScalar(s.pendingReleaseClaimId ?? null, clause.pendingReleaseClaimId)
-          ) {
-            return false;
-          }
-          if (clause.nextRetryAt !== undefined && !matchesScalar(s.nextRetryAt, clause.nextRetryAt)) {
-            return false;
-          }
-          if (clause.payment) {
-            if (!p) return false;
-            if (!matchesScalar(p.method, clause.payment.method)) return false;
-            if (!matchesScalar(p.status, clause.payment.status)) return false;
-          }
-          return true;
-        };
-        return [...settlements.values()]
-          .filter((s) => {
-            const p = payments.get(s.paymentId);
-            if (!p) return false;
-            if (!matchesClause(s, where)) return false;
-            if (Array.isArray(where.OR)) {
-              if (!where.OR.some((branch: Record<string, any>) => matchesClause(s, branch))) {
-                return false;
-              }
-            }
-            return true;
-          })
-          .map((s) => ({ ...s, payment: payments.get(s.paymentId)! }));
-      },
+      findMany: async ({ where = {} }: any) =>
+        [...settlements.values()]
+          .filter((s) => Boolean(payments.get(s.paymentId)) && matchesSettlementClause(s, where))
+          .map((s) => ({ ...s, payment: payments.get(s.paymentId)! })),
     },
     refund: {
       create: async ({ data }: any) => {
@@ -1882,6 +1918,18 @@ describe('HG-99 Cross-Service E2E Scenarios (Real NestJS HTTP + Stateful Ledger 
     expect(durableReleaseMigrationSql).toContain('"pending_release_settled"');
     expect(durableReleaseMigrationSql).toContain('"pending_release_settled_at"');
     expect(durableReleaseMigrationSql).toContain('payment_settlements_pending_release_idx');
+
+    const leaseFencingMigrationSql = await readFile(
+      path.join(
+        repoBackend,
+        'apps/payment-service/prisma/migrations/20261203150000_hg99_scanner_lease_fencing/migration.sql',
+      ),
+      'utf8',
+    );
+    expect(leaseFencingMigrationSql).toContain('"lease_token"');
+    expect(leaseFencingMigrationSql).toContain('"lease_expires_at"');
+    expect(leaseFencingMigrationSql).toContain('"lease_version"');
+    expect(leaseFencingMigrationSql).toContain('"claim_generation"');
   });
 
   it('Scenario 8 (PR #116 P1 #01): Legacy upgraded orders (legacy_postpaid) in in_progress / awaiting_customer_confirmation / completed+unpaid complete and pay smoothly without getting stuck', async () => {
@@ -2852,6 +2900,299 @@ describe('HG-99 Cross-Service E2E Scenarios (Real NestJS HTTP + Stateful Ledger 
       expect(orderStore.orders.get(o3.id)!.settlementClaimState).toBe('settled');
     } finally {
       orderEligibilityClientRef.releaseSettlementClaim = origRelease;
+      walletDebitService.disburseSettlement = origDisburse;
+      sharedTestConfig.upstreamTimeoutMs = 3000;
+    }
+  });
+
+  it('Scenario 14 (PR #116 P1 #09): Concurrent scanners with lease expiry, event wakeup, delayed Wallet commit, and stale claimGeneration fence', async () => {
+    const origClaim = orderEligibilityClientRef.claimSettlement.bind(orderEligibilityClientRef);
+    const origDisburse = walletDebitService.disburseSettlement.bind(walletDebitService);
+    const secondScanner = new SettlementDisbursementService(
+      paymentDbRef,
+      orderEligibilityClientRef,
+      walletClientRef,
+      paymentOutboxRef,
+    );
+
+    const completePointOrder = async (c: string, w: string, tag: string) => {
+      await walletStore.prisma.wallet.create({ data: { userId: c, balance: 300000n } });
+      await walletStore.prisma.wallet.create({ data: { userId: w, balance: 0n } });
+      const o = await createOrderThroughProposal(c, w, 200000);
+      await ordersService.confirmReadiness(o.id, w);
+      const p = await paymentOrders.open(c, { orderId: o.id, method: 'point' });
+      await paymentOrders.payWithPoints(c, p.id);
+      await drainEvents();
+      await ordersService.start(o.id, w);
+      await ordersService.addEvidence(o.id, w, {
+        mediaType: 'image',
+        mediaUrl: `https://cdn.example.com/${tag}.jpg`,
+      });
+      await ordersService.finish(o.id, w);
+      await ordersService.confirmCompletion(o.id, c);
+      await drainEvents();
+      await new Promise((r) => setTimeout(r, HOLD_MS + 40));
+      return o;
+    };
+
+    try {
+      // 14a: Two concurrent scanners across lease expiry -> Scanner 2 moves to processing with delayed Wallet commit;
+      // stale Scanner 1 MUST skip (never release claim) and customer dispute remains blocked until Wallet commits & settles!
+      const c1 = randomUUID();
+      const w1 = randomUUID();
+      const o1 = await completePointOrder(c1, w1, 'w14a');
+      const p1 = (await paymentStore.client.payment.findUnique({ where: { orderId: o1.id } }))!;
+
+      let s1EnteredClaim!: () => void;
+      const s1EnteredClaimPromise = new Promise<void>((r) => {
+        s1EnteredClaim = r;
+      });
+      let releaseS1Claim!: () => void;
+      const s1ClaimGate = new Promise<void>((r) => {
+        releaseS1Claim = r;
+      });
+      let o1ClaimCalls = 0;
+      orderEligibilityClientRef.claimSettlement = (async (orderId: string, body: any) => {
+        if (orderId === o1.id) {
+          o1ClaimCalls += 1;
+          if (o1ClaimCalls === 1) {
+            const res = await origClaim(orderId, body);
+            s1EnteredClaim();
+            await s1ClaimGate;
+            return res;
+          }
+        }
+        return origClaim(orderId, body);
+      }) as typeof orderEligibilityClientRef.claimSettlement;
+
+      let w1WalletEntered!: () => void;
+      const w1WalletEnteredPromise = new Promise<void>((r) => {
+        w1WalletEntered = r;
+      });
+      let releaseW1Wallet!: () => void;
+      const w1WalletGate = new Promise<void>((r) => {
+        releaseW1Wallet = r;
+      });
+      walletDebitService.disburseSettlement = (async (dto: any) => {
+        if (dto.paymentId === p1.id) {
+          w1WalletEntered();
+          await w1WalletGate;
+        }
+        return origDisburse(dto);
+      }) as typeof walletDebitService.disburseSettlement;
+
+      const t0 = new Date();
+      const s1Promise = settlementDisbursement.processDueSettlements(20, t0);
+      await s1EnteredClaimPromise;
+
+      // Clock advances past 30s lease expiry: Scanner 2 steals lease, claims, moves processing, pauses at Wallet commit.
+      const t1 = new Date(t0.getTime() + 31_000);
+      const s2Promise = secondScanner.processDueSettlements(20, t1);
+      await w1WalletEnteredPromise;
+
+      const s1Row = await paymentStore.client.paymentSettlement.findUnique({
+        where: { paymentId: p1.id },
+      });
+      expect(s1Row?.status).toBe('processing');
+      expect(s1Row?.orderClaimId).toBe(`settlement-claim:${p1.id}:1`);
+
+      // Stale Scanner 1 resumes -> MUST skip without releasing Order claim or touching Scanner 2's lease!
+      releaseS1Claim();
+      expect(await s1Promise).toBe(0);
+      expect(orderStore.orders.get(o1.id)!.settlementClaimState).toBe('claimed');
+      expect(orderStore.orders.get(o1.id)!.settlementClaimId).toBe(`settlement-claim:${p1.id}:1`);
+
+      // Customer dispute attempt while Wallet commit is delayed MUST be rejected 409 SETTLEMENT_IN_PROGRESS!
+      await expect(
+        ordersService.dispute(o1.id, c1, { reason: 'Cố dispute khi Scanner 2 đang giải ngân' }),
+      ).rejects.toMatchObject({ status: 409 });
+
+      // Wallet commit completes -> Scanner 2 finishes settlement cleanly with zero double payout!
+      releaseW1Wallet();
+      expect(await s2Promise).toBe(1);
+      expect(s1Row?.status).toBe('settled');
+      expect(orderStore.orders.get(o1.id)!.settlementClaimState).toBe('settled');
+      expect(await walletBalance({ userId: w1 })).toBe(180000n);
+
+      // 14b: Active-lease event wakeup (onDisputed + onDisputeResolved('dismiss')) cannot wake nextRetryAt
+      // or break Worker 1's active lease so Scanner 2 cannot interleave!
+      orderEligibilityClientRef.claimSettlement = origClaim;
+      walletDebitService.disburseSettlement = origDisburse;
+
+      const c2 = randomUUID();
+      const w2 = randomUUID();
+      const o2 = await completePointOrder(c2, w2, 'w14b');
+      const p2 = (await paymentStore.client.payment.findUnique({ where: { orderId: o2.id } }))!;
+
+      let o2ClaimEntered!: () => void;
+      const o2ClaimEnteredPromise = new Promise<void>((r) => {
+        o2ClaimEntered = r;
+      });
+      let releaseO2Claim!: () => void;
+      const o2ClaimGate = new Promise<void>((r) => {
+        releaseO2Claim = r;
+      });
+      orderEligibilityClientRef.claimSettlement = (async (orderId: string, body: any) => {
+        if (orderId === o2.id) {
+          o2ClaimEntered();
+          await o2ClaimGate;
+        }
+        return origClaim(orderId, body);
+      }) as typeof orderEligibilityClientRef.claimSettlement;
+
+      const t2 = new Date(t1.getTime() + 60_000);
+      const o2Scanner1Promise = settlementDisbursement.processDueSettlements(20, t2);
+      await o2ClaimEnteredPromise;
+
+      const s2Row = await paymentStore.client.paymentSettlement.findUnique({
+        where: { paymentId: p2.id },
+      });
+      const activeLeaseBeforeEvent = s2Row?.leaseToken;
+      expect(activeLeaseBeforeEvent).toEqual(expect.any(String));
+
+      // Concurrent order.disputed & order.dispute.resolved('dismiss') events arrive mid-lease ->
+      // update disputeFrozenAt immediately but NEVER clear active lease or reset active nextRetryAt!
+      const leasedNextRetryAt = s2Row?.nextRetryAt;
+      await orderEventsService.onDisputed(
+        {
+          orderId: o2.id,
+          customerUserId: c2,
+          workerUserId: w2,
+          disputedAt: new Date(t2.getTime() + 1_000).toISOString(),
+        },
+        paymentDbRef.client as any,
+      );
+      expect(s2Row?.disputeFrozenAt).not.toBeNull();
+      expect(s2Row?.leaseToken).toBe(activeLeaseBeforeEvent);
+      expect(s2Row?.nextRetryAt).toEqual(leasedNextRetryAt);
+
+      await orderEventsService.onDisputeResolved(
+        {
+          orderId: o2.id,
+          customerUserId: c2,
+          workerUserId: w2,
+          action: 'dismiss',
+          resolvedAt: new Date(t2.getTime() + 1_500).toISOString(),
+        },
+        paymentDbRef.client as any,
+      );
+      expect(s2Row?.disputeFrozenAt).toBeNull();
+      expect(s2Row?.leaseToken).toBe(activeLeaseBeforeEvent);
+      expect(s2Row?.nextRetryAt).toEqual(leasedNextRetryAt);
+
+      // Re-freeze while active lease is still held so Step 3 observes disputeFrozenAt under FOR UPDATE
+      await orderEventsService.onDisputed(
+        {
+          orderId: o2.id,
+          customerUserId: c2,
+          workerUserId: w2,
+          disputedAt: new Date(t2.getTime() + 1_800).toISOString(),
+        },
+        paymentDbRef.client as any,
+      );
+      expect(s2Row?.disputeFrozenAt).not.toBeNull();
+      expect(s2Row?.leaseToken).toBe(activeLeaseBeforeEvent);
+
+      // Concurrent Scanner 2 running right now CANNOT steal or wake the leased row!
+      expect(await secondScanner.processDueSettlements(20, new Date(t2.getTime() + 2_000))).toBe(0);
+      expect(s2Row?.leaseToken).toBe(activeLeaseBeforeEvent);
+
+      // Worker 1 completes claimSettlement, reads disputeFrozenAt in Step 3 FOR UPDATE, and durably aborts + releases claim!
+      releaseO2Claim();
+      expect(await o2Scanner1Promise).toBe(0);
+      expect(s2Row?.status).toBe('pending');
+      expect(s2Row?.pendingReleaseClaimId).toBeNull();
+      expect(s2Row?.orderClaimId).toBeNull();
+      expect(s2Row?.claimGeneration).toBe(1);
+      expect(orderStore.orders.get(o2.id)!.settlementClaimState).toBe('none');
+
+      // 14c: Stale generation release request is rejected as claim_mismatch without touching generation 2 claim!
+      const c3 = randomUUID();
+      const w3 = randomUUID();
+      const o3 = await completePointOrder(c3, w3, 'w14c');
+      const p3 = (await paymentStore.client.payment.findUnique({ where: { orderId: o3.id } }))!;
+
+      // Inject active refund mid-claimSettlement so Step 3 aborts generation 1 and releases it
+      orderEligibilityClientRef.claimSettlement = (async (orderId: string, body: any) => {
+        if (orderId === o3.id) {
+          const res = await origClaim(orderId, body);
+          await paymentStore.client.refund.create({
+            data: {
+              paymentId: p3.id,
+              requestedByUserId: c3,
+              amountVnd: 50000n,
+              reason: 'Transient pending refund during claim gen 1',
+              idempotencyKey: `s14c-pending-${o3.id}`,
+              status: 'needs_review',
+            },
+          });
+          return res;
+        }
+        return origClaim(orderId, body);
+      }) as typeof orderEligibilityClientRef.claimSettlement;
+
+      const t3 = new Date(t2.getTime() + 60_000);
+      expect(await settlementDisbursement.processDueSettlements(20, t3)).toBe(0);
+      const s3Row = await paymentStore.client.paymentSettlement.findUnique({
+        where: { paymentId: p3.id },
+      });
+      expect(s3Row?.claimGeneration).toBe(1);
+      expect(s3Row?.orderClaimId).toBeNull();
+      expect(orderStore.orders.get(o3.id)!.settlementClaimState).toBe('none');
+
+      // Clear transient refund & simulate generation 2 claim on Order while paused in Wallet
+      orderEligibilityClientRef.claimSettlement = origClaim;
+      const pendingRefund = await paymentStore.client.refund.findUnique({
+        where: { idempotencyKey: `s14c-pending-${o3.id}` },
+      });
+      await paymentStore.client.refund.update({
+        where: { id: pendingRefund!.id },
+        data: { status: 'failed' },
+      });
+
+      let p3WalletEntered!: () => void;
+      const p3WalletEnteredPromise = new Promise<void>((r) => {
+        p3WalletEntered = r;
+      });
+      let releaseP3Wallet!: () => void;
+      const p3WalletGate = new Promise<void>((r) => {
+        releaseP3Wallet = r;
+      });
+      walletDebitService.disburseSettlement = (async (dto: any) => {
+        if (dto.paymentId === p3.id) {
+          p3WalletEntered();
+          await p3WalletGate;
+        }
+        return origDisburse(dto);
+      }) as typeof walletDebitService.disburseSettlement;
+
+      const t4 = new Date(t3.getTime() + 40_000);
+      const p3SettlePromise = settlementDisbursement.processDueSettlements(20, t4);
+      await p3WalletEnteredPromise;
+
+      expect(s3Row?.claimGeneration).toBe(2);
+      expect(s3Row?.orderClaimId).toBe(`settlement-claim:${p3.id}:2`);
+      expect(orderStore.orders.get(o3.id)!.settlementClaimId).toBe(`settlement-claim:${p3.id}:2`);
+
+      // Delayed stale generation-1 release against Order HTTP endpoint returns claim_mismatch; gen-2 claim stays safe!
+      const staleReleaseRes = await orderEligibilityClientRef.releaseSettlementClaim(o3.id, {
+        claimId: `settlement-claim:${p3.id}:1`,
+        settled: false,
+      });
+      expect(staleReleaseRes).toEqual({
+        outcome: 'claim_mismatch',
+        settlementClaimState: 'claimed',
+      });
+      expect(orderStore.orders.get(o3.id)!.settlementClaimState).toBe('claimed');
+      expect(orderStore.orders.get(o3.id)!.settlementClaimId).toBe(`settlement-claim:${p3.id}:2`);
+
+      releaseP3Wallet();
+      expect(await p3SettlePromise).toBe(1);
+      expect(s3Row?.status).toBe('settled');
+      expect(orderStore.orders.get(o3.id)!.settlementClaimState).toBe('settled');
+      expect(await walletBalance({ userId: w3 })).toBe(180000n);
+    } finally {
+      orderEligibilityClientRef.claimSettlement = origClaim;
       walletDebitService.disburseSettlement = origDisburse;
       sharedTestConfig.upstreamTimeoutMs = 3000;
     }

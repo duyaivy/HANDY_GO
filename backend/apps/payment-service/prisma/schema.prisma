@@ -201,6 +201,10 @@ model PaymentSettlement {
   pendingReleaseClaimId    String?          @map("pending_release_claim_id") @db.VarChar(150)
   pendingReleaseSettled    Boolean?         @map("pending_release_settled")
   pendingReleaseSettledAt  DateTime?        @map("pending_release_settled_at") @db.Timestamptz(6)
+  leaseToken               String?          @map("lease_token") @db.Uuid
+  leaseExpiresAt           DateTime?        @map("lease_expires_at") @db.Timestamptz(6)
+  leaseVersion             Int              @default(0) @map("lease_version")
+  claimGeneration          Int              @default(0) @map("claim_generation")
   createdAt                DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt                DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
   payment                  Payment          @relation(fields: [paymentId], references: [id])

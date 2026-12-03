@@ -87,6 +87,27 @@ export function parseOrderEvent(
   };
 }
 
+async function updateSettlementStatePreservingLease(
+  tx: PaymentTx,
+  paymentId: string,
+  stateData: Record<string, unknown>,
+  now = new Date(),
+): Promise<void> {
+  if (typeof tx.paymentSettlement?.updateMany !== 'function') return;
+  await tx.paymentSettlement.updateMany({
+    where: { paymentId, status: { in: ['pending', 'processing'] } },
+    data: stateData,
+  });
+  await tx.paymentSettlement.updateMany({
+    where: {
+      paymentId,
+      status: { in: ['pending', 'processing'] },
+      OR: [{ leaseExpiresAt: null }, { leaseExpiresAt: { lte: now } }],
+    },
+    data: { nextRetryAt: now },
+  });
+}
+
 @Injectable()
 export class OrderEventsService implements OnModuleInit {
   private readonly logger = new Logger(OrderEventsService.name);
@@ -214,17 +235,11 @@ export class OrderEventsService implements OnModuleInit {
       where: { id: payment.id },
       data: { orderCompletedAt: order.occurredAt },
     });
-    if (typeof tx.paymentSettlement?.updateMany === 'function') {
-      const holdMs = resolveHoldMsForPayment(payment);
-      await tx.paymentSettlement.updateMany({
-        where: { paymentId: payment.id, status: { in: ['pending', 'processing'] } },
-        data: {
-          disputeFrozenAt: null,
-          releaseAt: new Date(order.occurredAt.getTime() + holdMs),
-          nextRetryAt: new Date(),
-        },
-      });
-    }
+    const holdMs = resolveHoldMsForPayment(payment);
+    await updateSettlementStatePreservingLease(tx, payment.id, {
+      disputeFrozenAt: null,
+      releaseAt: new Date(order.occurredAt.getTime() + holdMs),
+    });
   }
 
   async onDisputed(data: Record<string, unknown>, tx: PaymentTx): Promise<void> {
@@ -238,15 +253,9 @@ export class OrderEventsService implements OnModuleInit {
       throw new PermanentInboundError('order.disputed contradicts the payment snapshot');
     }
 
-    if (typeof tx.paymentSettlement?.updateMany === 'function') {
-      await tx.paymentSettlement.updateMany({
-        where: { paymentId: payment.id, status: { in: ['pending', 'processing'] } },
-        data: {
-          disputeFrozenAt: order.occurredAt ?? new Date(),
-          nextRetryAt: new Date(),
-        },
-      });
-    }
+    await updateSettlementStatePreservingLease(tx, payment.id, {
+      disputeFrozenAt: order.occurredAt ?? new Date(),
+    });
   }
 
   async onDisputeResolved(data: Record<string, unknown>, tx: PaymentTx): Promise<void> {
@@ -260,17 +269,14 @@ export class OrderEventsService implements OnModuleInit {
       throw new PermanentInboundError('order.dispute.resolved contradicts the payment snapshot');
     }
 
-    if (typeof tx.paymentSettlement?.updateMany !== 'function') return;
-
     if (data.action === 'dismiss') {
-      await tx.paymentSettlement.updateMany({
-        where: { paymentId: payment.id, status: { in: ['pending', 'processing'] } },
-        data: { disputeFrozenAt: null, nextRetryAt: new Date() },
+      await updateSettlementStatePreservingLease(tx, payment.id, {
+        disputeFrozenAt: null,
       });
     } else if (data.action === 'rework') {
-      await tx.paymentSettlement.updateMany({
-        where: { paymentId: payment.id, status: { in: ['pending', 'processing'] } },
-        data: { disputeFrozenAt: new Date(), releaseAt: null, nextRetryAt: new Date() },
+      await updateSettlementStatePreservingLease(tx, payment.id, {
+        disputeFrozenAt: new Date(),
+        releaseAt: null,
       });
     }
   }

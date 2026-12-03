@@ -354,9 +354,17 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
       `SELECT column_name FROM information_schema.columns
        WHERE table_schema = 'payment_service'
          AND table_name = 'payment_settlements'
-         AND column_name IN ('pending_release_claim_id', 'pending_release_settled', 'pending_release_settled_at')`,
+         AND column_name IN (
+           'pending_release_claim_id',
+           'pending_release_settled',
+           'pending_release_settled_at',
+           'lease_token',
+           'lease_expires_at',
+           'lease_version',
+           'claim_generation'
+         )`,
     );
-    expect(paymentCols.rowCount).toBe(3);
+    expect(paymentCols.rowCount).toBe(7);
 
     const enumLabels = await paymentPg.query(
       `SELECT enumlabel FROM pg_enum e
