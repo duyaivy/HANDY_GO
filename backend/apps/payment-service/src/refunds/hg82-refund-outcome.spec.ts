@@ -638,6 +638,46 @@ describe('HG-82 refund outcome', () => {
       });
     });
 
+    it('preserves pendingReleaseClaimId when 100% escrow refund cancels a pending settlement holding an orderClaimId (PR #116 P1 #08)', async () => {
+      const f = fixture(
+        {
+          outcome: 'ok',
+          data: {
+            operationId: `${paymentId}:refund:${refundId}`,
+            kind: 'refund',
+            status: 'completed',
+            amount: '500000',
+            transferId,
+          },
+        },
+        { amountVnd: 500000n },
+        {
+          id: randomUUID(),
+          paymentId,
+          status: 'pending',
+          grossAmount: 500000n,
+          platformFee: 50000n,
+          workerEarning: 450000n,
+          orderClaimId: `settlement-claim:${paymentId}:1`,
+          pendingReleaseClaimId: null,
+          pendingReleaseSettled: null,
+          pendingReleaseSettledAt: null,
+        },
+      );
+      f.payment.method = 'point';
+
+      await f.service.execute(refundId);
+
+      expect(f.payment.status).toBe('refunded');
+      expect(f.settlement).toMatchObject({
+        status: 'cancelled',
+        orderClaimId: null,
+        pendingReleaseClaimId: `settlement-claim:${paymentId}:1`,
+        pendingReleaseSettled: false,
+        pendingReleaseSettledAt: null,
+      });
+    });
+
     it('recalculates net grossAmount, platformFee, workerEarning and unfreezes pending PaymentSettlement on partial refund', async () => {
       const f = fixture(
         {

@@ -350,6 +350,14 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
     );
     expect(orderCols.rowCount).toBeGreaterThanOrEqual(7);
 
+    const paymentCols = await paymentPg.query(
+      `SELECT column_name FROM information_schema.columns
+       WHERE table_schema = 'payment_service'
+         AND table_name = 'payment_settlements'
+         AND column_name IN ('pending_release_claim_id', 'pending_release_settled', 'pending_release_settled_at')`,
+    );
+    expect(paymentCols.rowCount).toBe(3);
+
     const enumLabels = await paymentPg.query(
       `SELECT enumlabel FROM pg_enum e
        JOIN pg_type t ON e.enumtypid = t.oid

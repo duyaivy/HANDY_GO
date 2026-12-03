@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import type { SettlementReleaseResult } from '../common/clients/order-eligibility.client.js';
 import { SettlementDisbursementService } from './settlement-disbursement.service.js';
 
 const HOLD_36H_MS = 36 * 60 * 60 * 1000;
@@ -40,6 +41,7 @@ function buildHarness(initialRows: TestRow[]) {
   }
 
   const matchesClause = (s: Record<string, any>, clause: Record<string, any>): boolean => {
+    const p = payments.get(s.paymentId);
     if (clause.status !== undefined && !matchesScalarCond(s.status, clause.status)) return false;
     if (clause.disputeFrozenAt !== undefined && !matchesScalarCond(s.disputeFrozenAt, clause.disputeFrozenAt)) {
       return false;
@@ -52,8 +54,23 @@ function buildHarness(initialRows: TestRow[]) {
     if (clause.orderClaimId !== undefined && !matchesScalarCond(s.orderClaimId ?? null, clause.orderClaimId)) {
       return false;
     }
+    if (
+      clause.pendingReleaseClaimId !== undefined &&
+      !matchesScalarCond(s.pendingReleaseClaimId ?? null, clause.pendingReleaseClaimId)
+    ) {
+      return false;
+    }
     if (clause.nextRetryAt !== undefined && !matchesScalarCond(s.nextRetryAt, clause.nextRetryAt)) {
       return false;
+    }
+    if (clause.payment) {
+      if (!p) return false;
+      if (clause.payment.method !== undefined && !matchesScalarCond(p.method, clause.payment.method)) {
+        return false;
+      }
+      if (clause.payment.status !== undefined && !matchesScalarCond(p.status, clause.payment.status)) {
+        return false;
+      }
     }
     return true;
   };
@@ -67,8 +84,6 @@ function buildHarness(initialRows: TestRow[]) {
         return false;
       }
     }
-    if (where.payment?.method && p.method !== where.payment.method) return false;
-    if (where.payment?.status?.in && !where.payment.status.in.includes(p.status)) return false;
     return true;
   };
 
@@ -135,10 +150,12 @@ function buildHarness(initialRows: TestRow[]) {
   const orders = {
     getEligibility: vi.fn(),
     claimSettlement: vi.fn(),
-    releaseSettlementClaim: vi.fn(async (_orderId: string, body: { settled: boolean }) => ({
-      outcome: body.settled ? ('settled' as const) : ('released' as const),
-      settlementClaimState: body.settled ? ('settled' as const) : ('none' as const),
-    })),
+    releaseSettlementClaim: vi.fn(
+      async (_orderId: string, body: { settled: boolean }): Promise<SettlementReleaseResult> => ({
+        outcome: body.settled ? 'settled' : 'released',
+        settlementClaimState: body.settled ? 'settled' : 'none',
+      }),
+    ),
   };
   const wallet = {
     disburseSettlement: vi.fn(),
@@ -198,6 +215,9 @@ function makeOrderRow(overrides: {
     disbursementAttemptNo: 0,
     disbursementDispatchedAt: null,
     orderClaimId: null,
+    pendingReleaseClaimId: null,
+    pendingReleaseSettled: null,
+    pendingReleaseSettledAt: null,
     ...overrides.settlement,
   };
   return { payment, settlement, refunds: overrides.refunds };
@@ -813,5 +833,211 @@ describe('SettlementDisbursementService', () => {
     expect(legacySettledPoint.settlement.status).toBe('settled');
     expect(legacyCashReceivable.settlement.status).toBe('receivable');
     expect(uncompletedUpfront.settlement.status).toBe('pending');
+  });
+
+  it('persists pendingReleaseClaimId across recovery crash/timeout and retries exact claimId after restart without CLAIM_CONFLICT (PR #116 P1 #08)', async () => {
+    const row = makeOrderRow({
+      settlement: {
+        status: 'processing',
+        grossAmount: 350000n,
+        platformFee: 35000n,
+        workerEarning: 315000n,
+        disbursementDispatchedAt: new Date('2026-12-01T00:00:00.000Z'),
+        disbursementAttemptNo: 1,
+        orderClaimId: 'settlement-claim:attempt-1',
+      },
+    });
+    row.settlement.disbursementOperationId = `settlement:${row.payment.id}:1`;
+    const h = buildHarness([row]);
+    const t1 = new Date('2026-12-01T00:05:00.000Z');
+    const transferId = randomUUID();
+
+    // Wallet missing -> fence succeeds -> recovery DB commit succeeds, THEN release throws / returns unknown!
+    h.wallet.getOperation.mockResolvedValueOnce({ outcome: 'missing' });
+    h.wallet.cancelSettlementOperation.mockResolvedValueOnce({
+      outcome: 'ok',
+      status: 200,
+      data: {
+        outcome: 'cancelled',
+        operationId: `settlement:${row.payment.id}:1`,
+        transferId: randomUUID(),
+        kind: 'settlement',
+        status: 'failed',
+        amount: '350000',
+        failureCode: 'CANCELLED_FOR_RECOVERY',
+        idempotentReplay: false,
+      },
+    });
+    h.orders.releaseSettlementClaim
+      .mockResolvedValueOnce({ outcome: 'unknown', message: 'timeout before Order received' })
+      .mockRejectedValueOnce(new Error('network reset after Order commit'));
+
+    await expect(h.service.processDueSettlements(20, t1)).resolves.toBe(0);
+    // MUST persist pendingReleaseClaimId and NEVER advance to new claimSettlement!
+    expect(row.settlement.status).toBe('pending');
+    expect(row.settlement.orderClaimId).toBeNull();
+    expect(row.settlement.pendingReleaseClaimId).toBe('settlement-claim:attempt-1');
+    expect(row.settlement.pendingReleaseSettled).toBe(false);
+    expect(h.orders.claimSettlement).not.toHaveBeenCalled();
+
+    // Sweep 2 (after restart with a fresh service instance) still throws -> keeps pendingReleaseClaimId!
+    const restartedService = new SettlementDisbursementService(
+      h.database as never,
+      h.orders as never,
+      h.wallet as never,
+      h.outbox as never,
+    );
+    const t2 = new Date(t1.getTime() + 31_000);
+    await expect(restartedService.processDueSettlements(20, t2)).resolves.toBe(0);
+    expect(row.settlement.pendingReleaseClaimId).toBe('settlement-claim:attempt-1');
+    expect(h.orders.claimSettlement).not.toHaveBeenCalled();
+
+    // Sweep 3: Order already committed none on sweep 2 and returns idempotent 'released' -> clears durable intent & proceeds!
+    h.orders.releaseSettlementClaim.mockResolvedValueOnce({
+      outcome: 'released',
+      settlementClaimState: 'none',
+    });
+    h.orders.claimSettlement.mockResolvedValueOnce({
+      outcome: 'claimed',
+      claimId: `settlement-claim:${row.payment.id}:2`,
+      paymentFlow: 'upfront_escrow',
+      settlementEligibleAt: row.settlement.releaseAt,
+    });
+    h.wallet.disburseSettlement.mockResolvedValueOnce({
+      outcome: 'ok',
+      status: 200,
+      data: { status: 'completed', transferId, amount: '350000' },
+    });
+
+    const t3 = new Date(t2.getTime() + 31_000);
+    await expect(restartedService.processDueSettlements(20, t3)).resolves.toBe(1);
+    expect(h.orders.releaseSettlementClaim).toHaveBeenNthCalledWith(1, row.payment.orderId, {
+      claimId: 'settlement-claim:attempt-1',
+      settled: false,
+    });
+    expect(h.orders.releaseSettlementClaim).toHaveBeenNthCalledWith(3, row.payment.orderId, {
+      claimId: 'settlement-claim:attempt-1',
+      settled: false,
+    });
+    expect(row.settlement.pendingReleaseClaimId).toBeNull();
+    expect(row.settlement.status).toBe('settled');
+  });
+
+  it('durably reconciles pendingReleaseClaimId even for cancelled/refunded, frozen, and settled rows (PR #116 P1 #08)', async () => {
+    const cancelledRefundedRow = makeOrderRow({
+      payment: { status: 'refunded' },
+      settlement: {
+        status: 'cancelled',
+        orderClaimId: null,
+        pendingReleaseClaimId: 'claim-cancelled-1',
+        pendingReleaseSettled: false,
+      },
+    });
+    const frozenOrphanRow = makeOrderRow({
+      settlement: {
+        status: 'pending',
+        disputeFrozenAt: new Date('2026-12-01T00:01:00.000Z'),
+        orderClaimId: 'claim-frozen-1',
+      },
+    });
+    const settledAckPendingRow = makeOrderRow({
+      settlement: {
+        status: 'settled',
+        settledAt: new Date('2026-12-01T00:00:00.000Z'),
+        orderClaimId: null,
+        pendingReleaseClaimId: 'claim-settled-1',
+        pendingReleaseSettled: true,
+        pendingReleaseSettledAt: new Date('2026-12-01T00:00:00.000Z'),
+      },
+    });
+
+    const h = buildHarness([cancelledRefundedRow, frozenOrphanRow, settledAckPendingRow]);
+    const t1 = new Date('2026-12-01T00:05:00.000Z');
+
+    // First sweep fails with unknown on all three -> ALL THREE preserve pendingReleaseClaimId!
+    h.orders.releaseSettlementClaim.mockResolvedValue({
+      outcome: 'unknown',
+      message: 'Order service timeout',
+    });
+    await expect(h.service.processDueSettlements(20, t1)).resolves.toBe(0);
+    expect(cancelledRefundedRow.settlement.pendingReleaseClaimId).toBe('claim-cancelled-1');
+    expect(frozenOrphanRow.settlement.orderClaimId).toBeNull();
+    expect(frozenOrphanRow.settlement.pendingReleaseClaimId).toBe('claim-frozen-1');
+    expect(settledAckPendingRow.settlement.pendingReleaseClaimId).toBe('claim-settled-1');
+
+    // Second sweep succeeds -> all three flush and clear pendingReleaseClaimId!
+    h.orders.releaseSettlementClaim.mockImplementation(
+      async (_orderId: string, body: { settled: boolean }) => ({
+        outcome: body.settled ? ('settled' as const) : ('released' as const),
+        settlementClaimState: body.settled ? ('settled' as const) : ('none' as const),
+      }),
+    );
+    const t2 = new Date(t1.getTime() + 31_000);
+    await expect(h.service.processDueSettlements(20, t2)).resolves.toBe(0);
+    expect(cancelledRefundedRow.settlement.pendingReleaseClaimId).toBeNull();
+    expect(frozenOrphanRow.settlement.pendingReleaseClaimId).toBeNull();
+    expect(settledAckPendingRow.settlement.pendingReleaseClaimId).toBeNull();
+    expect(h.orders.releaseSettlementClaim).toHaveBeenCalledWith(
+      settledAckPendingRow.payment.orderId,
+      {
+        claimId: 'claim-settled-1',
+        settled: true,
+        settledAt: '2026-12-01T00:00:00.000Z',
+      },
+    );
+  });
+
+  it('persists durable pendingReleaseClaimId when Step 3 aborts release due to active refund or dispute freeze (PR #116 P1 #08)', async () => {
+    const row = makeOrderRow();
+    const h = buildHarness([row]);
+    const t1 = new Date('2026-12-01T00:05:00.000Z');
+
+    h.orders.claimSettlement.mockImplementationOnce(async () => {
+      // Refund enters while claimSettlement HTTP is in flight; releaseSettlementClaim also times out!
+      h.refundsByPayment.get(row.payment.id)!.push({
+        amountVnd: 100000n,
+        status: 'needs_review',
+      });
+      return {
+        outcome: 'claimed',
+        claimId: `settlement-claim:${row.payment.id}:1`,
+        paymentFlow: 'upfront_escrow',
+        settlementEligibleAt: row.settlement.releaseAt,
+      };
+    });
+    h.orders.releaseSettlementClaim.mockResolvedValueOnce({
+      outcome: 'unknown',
+      message: 'release timeout after abort',
+    });
+
+    await expect(h.service.processDueSettlements(20, t1)).resolves.toBe(0);
+    expect(h.wallet.disburseSettlement).not.toHaveBeenCalled();
+    expect(row.settlement.orderClaimId).toBeNull();
+    expect(row.settlement.pendingReleaseClaimId).toBe(`settlement-claim:${row.payment.id}:1`);
+    expect(row.settlement.pendingReleaseSettled).toBe(false);
+
+    // Once active refund clears and release succeeds, row settles smoothly!
+    h.refundsByPayment.get(row.payment.id)!.length = 0;
+    h.orders.releaseSettlementClaim.mockResolvedValueOnce({
+      outcome: 'released',
+      settlementClaimState: 'none',
+    });
+    h.orders.claimSettlement.mockResolvedValueOnce({
+      outcome: 'claimed',
+      claimId: `settlement-claim:${row.payment.id}:1`,
+      paymentFlow: 'upfront_escrow',
+      settlementEligibleAt: row.settlement.releaseAt,
+    });
+    const transferId = randomUUID();
+    h.wallet.disburseSettlement.mockResolvedValueOnce({
+      outcome: 'ok',
+      status: 200,
+      data: { status: 'completed', transferId, amount: '350000' },
+    });
+
+    const t2 = new Date(t1.getTime() + 31_000);
+    await expect(h.service.processDueSettlements(20, t2)).resolves.toBe(1);
+    expect(row.settlement.pendingReleaseClaimId).toBeNull();
+    expect(row.settlement.status).toBe('settled');
   });
 });

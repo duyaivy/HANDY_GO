@@ -198,12 +198,16 @@ model PaymentSettlement {
   disbursementAttemptNo    Int              @default(0) @map("disbursement_attempt_no")
   disbursementDispatchedAt DateTime?        @map("disbursement_dispatched_at") @db.Timestamptz(6)
   orderClaimId             String?          @map("order_claim_id") @db.VarChar(150)
+  pendingReleaseClaimId    String?          @map("pending_release_claim_id") @db.VarChar(150)
+  pendingReleaseSettled    Boolean?         @map("pending_release_settled")
+  pendingReleaseSettledAt  DateTime?        @map("pending_release_settled_at") @db.Timestamptz(6)
   createdAt                DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt                DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
   payment                  Payment          @relation(fields: [paymentId], references: [id])
 
   @@index([status, disputeFrozenAt, releaseAt, nextRetryAt], map: "payment_settlements_due_scan_idx")
   @@index([status, nextRetryAt], map: "payment_settlements_processing_reconcile_idx")
+  @@index([pendingReleaseClaimId, nextRetryAt], map: "payment_settlements_pending_release_idx")
   @@map("payment_settlements")
 }
 

@@ -491,14 +491,40 @@ export class RefundsService {
         },
       });
       if (typeof tx.paymentSettlement?.updateMany === 'function') {
-        if (updated.status === 'refunded') {
+        const cancelPendingSettlementWithDurableRelease = async () => {
+          const existingSettlement =
+            typeof tx.paymentSettlement?.findUnique === 'function'
+              ? await tx.paymentSettlement.findUnique({
+                  where: { paymentId },
+                })
+              : null;
+          if (existingSettlement && existingSettlement.status !== 'pending') {
+            return;
+          }
+          const claimToRelease =
+            existingSettlement?.orderClaimId ??
+            existingSettlement?.pendingReleaseClaimId ??
+            null;
           await tx.paymentSettlement.updateMany({
             where: { paymentId, status: 'pending' },
             data: {
               status: 'cancelled',
               failureReason: 'Order payment fully refunded from escrow',
+              ...(claimToRelease
+                ? {
+                    orderClaimId: null,
+                    pendingReleaseClaimId: claimToRelease,
+                    pendingReleaseSettled: false,
+                    pendingReleaseSettledAt: null,
+                    nextRetryAt: new Date(),
+                  }
+                : {}),
             },
           });
+        };
+
+        if (updated.status === 'refunded') {
+          await cancelPendingSettlementWithDurableRelease();
         } else if (updated.status === 'partially_refunded') {
           const netGross = locked.amount - completedTotal;
           if (netGross > 0n) {
@@ -517,13 +543,7 @@ export class RefundsService {
               },
             });
           } else {
-            await tx.paymentSettlement.updateMany({
-              where: { paymentId, status: 'pending' },
-              data: {
-                status: 'cancelled',
-                failureReason: 'Order payment fully refunded from escrow',
-              },
-            });
+            await cancelPendingSettlementWithDurableRelease();
           }
         }
       }

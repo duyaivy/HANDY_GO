@@ -462,6 +462,9 @@ function createInMemoryPaymentStore(ruleId: string) {
           disbursementAttemptNo: 0,
           disbursementDispatchedAt: null,
           orderClaimId: null,
+          pendingReleaseClaimId: null,
+          pendingReleaseSettled: null,
+          pendingReleaseSettledAt: null,
           createdAt: new Date(),
           updatedAt: new Date(),
           ...data,
@@ -522,6 +525,8 @@ function createInMemoryPaymentStore(ruleId: string) {
               matchesScalar(s.disputeFrozenAt, where.disputeFrozenAt)) &&
             (where.orderClaimId === undefined ||
               matchesScalar(s.orderClaimId ?? null, where.orderClaimId)) &&
+            (where.pendingReleaseClaimId === undefined ||
+              matchesScalar(s.pendingReleaseClaimId ?? null, where.pendingReleaseClaimId)) &&
             (where.nextRetryAt === undefined || matchesScalar(s.nextRetryAt, where.nextRetryAt))
           ) {
             Object.assign(s, data, { updatedAt: new Date() });
@@ -532,6 +537,7 @@ function createInMemoryPaymentStore(ruleId: string) {
       },
       findMany: async ({ where = {} }: any) => {
         const matchesClause = (s: Record<string, any>, clause: Record<string, any>): boolean => {
+          const p = payments.get(s.paymentId);
           if (clause.status !== undefined && !matchesScalar(s.status, clause.status)) return false;
           if (clause.releaseAt !== undefined) {
             if (s.releaseAt === null || !matchesScalar(s.releaseAt, clause.releaseAt)) {
@@ -550,8 +556,19 @@ function createInMemoryPaymentStore(ruleId: string) {
           ) {
             return false;
           }
+          if (
+            clause.pendingReleaseClaimId !== undefined &&
+            !matchesScalar(s.pendingReleaseClaimId ?? null, clause.pendingReleaseClaimId)
+          ) {
+            return false;
+          }
           if (clause.nextRetryAt !== undefined && !matchesScalar(s.nextRetryAt, clause.nextRetryAt)) {
             return false;
+          }
+          if (clause.payment) {
+            if (!p) return false;
+            if (!matchesScalar(p.method, clause.payment.method)) return false;
+            if (!matchesScalar(p.status, clause.payment.status)) return false;
           }
           return true;
         };
@@ -564,10 +581,6 @@ function createInMemoryPaymentStore(ruleId: string) {
               if (!where.OR.some((branch: Record<string, any>) => matchesClause(s, branch))) {
                 return false;
               }
-            }
-            if (where.payment) {
-              if (!matchesScalar(p.method, where.payment.method)) return false;
-              if (!matchesScalar(p.status, where.payment.status)) return false;
             }
             return true;
           })
@@ -1159,6 +1172,10 @@ describe('HG-99 Cross-Service E2E Scenarios (Real NestJS HTTP + Stateful Ledger 
   let orderPaymentConsumer: PaymentEventsConsumer;
   let walletLedger: WalletLedgerService;
   let walletDebitService: PaymentDebitService;
+  let orderEligibilityClientRef: OrderEligibilityClient;
+  let walletClientRef: WalletClient;
+  let paymentDbRef: PaymentPrismaService;
+  let paymentOutboxRef: PaymentOutboxService;
   let sharedTestConfig: {
     internalServiceSecret: string;
     apiPrefix: string;
@@ -1359,6 +1376,10 @@ describe('HG-99 Cross-Service E2E Scenarios (Real NestJS HTTP + Stateful Ledger 
     const walletClient = new WalletClient(sharedConfig as never);
     const orderEligibilityClient = new OrderEligibilityClient(sharedConfig as never);
     const paymentOutbox = new PaymentOutboxService(paymentDb);
+    walletClientRef = walletClient;
+    orderEligibilityClientRef = orderEligibilityClient;
+    paymentDbRef = paymentDb;
+    paymentOutboxRef = paymentOutbox;
     const adminAudit = new AdminAuditService(paymentDb);
     refundsService = new RefundsService(paymentDb, adminAudit, walletClient, paymentOutbox);
     paymentInbox = new PaymentInboxService(paymentDb, {
@@ -1849,6 +1870,18 @@ describe('HG-99 Cross-Service E2E Scenarios (Real NestJS HTTP + Stateful Ledger 
     expect(paymentMigrationSql).toContain('CREATE TABLE "payment_service"."payment_extra_charges"');
     expect(paymentMigrationSql).toContain('payment_extra_charges_amount_check');
     expect(paymentMigrationSql).toContain('payment_attempts_extra_charge_id_fkey');
+
+    const durableReleaseMigrationSql = await readFile(
+      path.join(
+        repoBackend,
+        'apps/payment-service/prisma/migrations/20261203120000_hg99_durable_claim_release/migration.sql',
+      ),
+      'utf8',
+    );
+    expect(durableReleaseMigrationSql).toContain('"pending_release_claim_id"');
+    expect(durableReleaseMigrationSql).toContain('"pending_release_settled"');
+    expect(durableReleaseMigrationSql).toContain('"pending_release_settled_at"');
+    expect(durableReleaseMigrationSql).toContain('payment_settlements_pending_release_idx');
   });
 
   it('Scenario 8 (PR #116 P1 #01): Legacy upgraded orders (legacy_postpaid) in in_progress / awaiting_customer_confirmation / completed+unpaid complete and pay smoothly without getting stuck', async () => {
@@ -2586,6 +2619,240 @@ describe('HG-99 Cross-Service E2E Scenarios (Real NestJS HTTP + Stateful Ledger 
     } finally {
       walletDebitService.disburseSettlement = origDisburse;
       walletStore.prisma.wallet.findUnique = origWalletFindUnique;
+      sharedTestConfig.upstreamTimeoutMs = 3000;
+    }
+  });
+
+  it('Scenario 13 (PR #116 P1 #08): Durable pendingReleaseClaimId survives crash/timeout before & after Order release, restart, and cancelled/refunded/frozen/settled rows without CLAIM_CONFLICT', async () => {
+    const origRelease = orderEligibilityClientRef.releaseSettlementClaim.bind(
+      orderEligibilityClientRef,
+    );
+    const origDisburse = walletDebitService.disburseSettlement.bind(walletDebitService);
+
+    try {
+      // 13a: Recovery commit succeeds -> release times out BEFORE Order receives, then AFTER Order commits release ->
+      // restarted SettlementDisbursementService retries exact old claimId and finishes without CLAIM_CONFLICT!
+      const c1 = randomUUID();
+      const w1 = randomUUID();
+      await walletStore.prisma.wallet.create({ data: { userId: c1, balance: 300000n } });
+      await walletStore.prisma.wallet.create({ data: { userId: w1, balance: 0n } });
+      const o1 = await createOrderThroughProposal(c1, w1, 200000);
+      await ordersService.confirmReadiness(o1.id, w1);
+      const p1 = await paymentOrders.open(c1, { orderId: o1.id, method: 'point' });
+      await paymentOrders.payWithPoints(c1, p1.id);
+      await drainEvents();
+      await ordersService.start(o1.id, w1);
+      await ordersService.addEvidence(o1.id, w1, {
+        mediaType: 'image',
+        mediaUrl: 'https://cdn.example.com/w13a.jpg',
+      });
+      await ordersService.finish(o1.id, w1);
+      await ordersService.confirmCompletion(o1.id, c1);
+      await drainEvents();
+      await new Promise((r) => setTimeout(r, HOLD_MS + 40));
+
+      // Attempt 1 hangs before Wallet lock past client timeout -> stays processing with orderClaimId = settlement-claim:p1.id:1
+      let p1DisburseEntered!: () => void;
+      const p1EnteredPromise = new Promise<void>((resolve) => {
+        p1DisburseEntered = resolve;
+      });
+      let releaseO1Disburse!: () => void;
+      const o1DisburseHold = new Promise<void>((resolve) => {
+        releaseO1Disburse = resolve;
+      });
+      let o1LateOutcome: Promise<unknown> | null = null;
+      walletDebitService.disburseSettlement = (async (dto: any) => {
+        if (dto.paymentId === p1.id && dto.attemptNo === 1) {
+          p1DisburseEntered();
+          const exec = (async () => {
+            await o1DisburseHold;
+            return origDisburse(dto);
+          })();
+          o1LateOutcome = exec.catch((err) => err);
+          return exec;
+        }
+        return origDisburse(dto);
+      }) as typeof walletDebitService.disburseSettlement;
+
+      sharedTestConfig.upstreamTimeoutMs = 150;
+      expect(await settlementDisbursement.processDueSettlements(20, new Date())).toBe(0);
+      await p1EnteredPromise;
+      sharedTestConfig.upstreamTimeoutMs = 3000;
+
+      const s1 = await paymentStore.client.paymentSettlement.findUnique({
+        where: { paymentId: p1.id },
+      });
+      expect(s1?.status).toBe('processing');
+      expect(s1?.orderClaimId).toBe(`settlement-claim:${p1.id}:1`);
+
+      // Simulate: Sweep 2 fences attempt 1, commits recovery to DB, THEN release times out BEFORE Order commits!
+      let releaseMode: 'timeout_before' | 'timeout_after' | 'normal' = 'timeout_before';
+      orderEligibilityClientRef.releaseSettlementClaim = (async (orderId: string, body: any) => {
+        if (orderId === o1.id) {
+          if (releaseMode === 'timeout_before') {
+            return { outcome: 'unknown', message: 'Timed out before reaching Order' };
+          }
+          if (releaseMode === 'timeout_after') {
+            // Order actually executes release to 'none', then response is lost!
+            await origRelease(orderId, body);
+            return { outcome: 'unknown', message: 'Response lost after Order commit' };
+          }
+        }
+        return origRelease(orderId, body);
+      }) as typeof orderEligibilityClientRef.releaseSettlementClaim;
+
+      expect(
+        await settlementDisbursement.processDueSettlements(20, new Date(Date.now() + 60_000)),
+      ).toBe(0);
+      releaseO1Disburse();
+      expect(((await o1LateOutcome) as { status?: number } | null)?.status).toBe(409);
+      expect(s1?.status).toBe('pending');
+      expect(s1?.orderClaimId).toBeNull();
+      expect(s1?.pendingReleaseClaimId).toBe(`settlement-claim:${p1.id}:1`);
+      expect(s1?.pendingReleaseSettled).toBe(false);
+      // Order is still claimed so dispute() remains blocked
+      expect(orderStore.orders.get(o1.id)!.settlementClaimState).toBe('claimed');
+
+      // Simulate restart with a brand-new SettlementDisbursementService instance while releaseMode = 'timeout_after':
+      // Order transitions to 'none', response lost -> durable pendingReleaseClaimId stays intact!
+      releaseMode = 'timeout_after';
+      const restartedDisbursement = new SettlementDisbursementService(
+        paymentDbRef,
+        orderEligibilityClientRef,
+        walletClientRef,
+        paymentOutboxRef,
+      );
+      expect(
+        await restartedDisbursement.processDueSettlements(20, new Date(Date.now() + 120_000)),
+      ).toBe(0);
+      expect(orderStore.orders.get(o1.id)!.settlementClaimState).toBe('none');
+      expect(s1?.pendingReleaseClaimId).toBe(`settlement-claim:${p1.id}:1`);
+
+      // Next sweep (releaseMode = 'normal'): Order idempotently returns 'released' -> clears pendingReleaseClaimId ->
+      // attempt 2 settles cleanly with ZERO CLAIM_CONFLICT!
+      releaseMode = 'normal';
+      expect(
+        await restartedDisbursement.processDueSettlements(20, new Date(Date.now() + 180_000)),
+      ).toBe(1);
+      expect(s1?.pendingReleaseClaimId).toBeNull();
+      expect(s1?.status).toBe('settled');
+      expect(orderStore.orders.get(o1.id)!.settlementClaimState).toBe('settled');
+      expect(await walletBalance({ userId: w1 })).toBe(180000n);
+
+      // 13b: Full refund cancels pending settlement holding an orderClaimId -> Payment status becomes 'refunded'
+      // and settlement becomes 'cancelled' while release times out -> scanner STILL releases Order claim so dispute() unblocks!
+      const c2 = randomUUID();
+      const w2 = randomUUID();
+      await walletStore.prisma.wallet.create({ data: { userId: c2, balance: 300000n } });
+      await walletStore.prisma.wallet.create({ data: { userId: w2, balance: 0n } });
+      const o2 = await createOrderThroughProposal(c2, w2, 200000);
+      await ordersService.confirmReadiness(o2.id, w2);
+      const p2 = await paymentOrders.open(c2, { orderId: o2.id, method: 'point' });
+      await paymentOrders.payWithPoints(c2, p2.id);
+      await drainEvents();
+      await ordersService.start(o2.id, w2);
+      await ordersService.addEvidence(o2.id, w2, {
+        mediaType: 'image',
+        mediaUrl: 'https://cdn.example.com/w13b.jpg',
+      });
+      await ordersService.finish(o2.id, w2);
+      await ordersService.confirmCompletion(o2.id, c2);
+      await drainEvents();
+      await new Promise((r) => setTimeout(r, HOLD_MS + 40));
+
+      const internalOrderSvc = new InternalOrderService(
+        orderStore.prisma as unknown as OrderPrismaService,
+      );
+      const claimO2 = `settlement-claim:${p2.id}:1`;
+      await internalOrderSvc.claimSettlement(o2.id, { paymentId: p2.id, claimId: claimO2 });
+      const s2 = await paymentStore.client.paymentSettlement.findUnique({
+        where: { paymentId: p2.id },
+      });
+      s2!.orderClaimId = claimO2;
+
+      // Full refund moves s2 to 'cancelled' and p2 to 'refunded' while preserving pendingReleaseClaimId!
+      const fullRefund = await paymentStore.client.refund.create({
+        data: {
+          paymentId: p2.id,
+          requestedByUserId: c2,
+          amountVnd: 200000n,
+          reason: 'Full escrow refund while orderClaimId held',
+          idempotencyKey: `s13b-full-${o2.id}`,
+          approvedByUserId: adminId,
+          approvedAt: new Date(),
+          status: 'needs_review',
+        },
+      });
+      await refundsService.execute(fullRefund.id);
+      expect(s2?.status).toBe('cancelled');
+      expect(s2?.pendingReleaseClaimId).toBe(claimO2);
+      expect((await paymentStore.client.payment.findUnique({ where: { id: p2.id } }))?.status).toBe(
+        'refunded',
+      );
+      expect(orderStore.orders.get(o2.id)!.settlementClaimState).toBe('claimed');
+
+      // Scanner STILL picks up cancelled/refunded row and releases Order claim back to 'none'!
+      expect(
+        await settlementDisbursement.processDueSettlements(20, new Date(Date.now() + 240_000)),
+      ).toBe(0);
+      expect(s2?.pendingReleaseClaimId).toBeNull();
+      expect(orderStore.orders.get(o2.id)!.settlementClaimState).toBe('none');
+
+      // Dispute is no longer deadlocked by CLAIM_CONFLICT / SETTLEMENT_IN_PROGRESS
+      const disputed = await ordersService.dispute(o2.id, c2, {
+        reason: 'Kiểm tra dispute mở được sau durable claim release',
+      });
+      expect(disputed.status).toBe('disputed');
+
+      // 13c: Settled row whose settled=true ACK times out retains pendingReleaseClaimId/pendingReleaseSettled=true
+      // and is retried by scanner until Order transitions to 'settled'!
+      const c3 = randomUUID();
+      const w3 = randomUUID();
+      await walletStore.prisma.wallet.create({ data: { userId: c3, balance: 300000n } });
+      await walletStore.prisma.wallet.create({ data: { userId: w3, balance: 0n } });
+      const o3 = await createOrderThroughProposal(c3, w3, 200000);
+      await ordersService.confirmReadiness(o3.id, w3);
+      const p3 = await paymentOrders.open(c3, { orderId: o3.id, method: 'point' });
+      await paymentOrders.payWithPoints(c3, p3.id);
+      await drainEvents();
+      await ordersService.start(o3.id, w3);
+      await ordersService.addEvidence(o3.id, w3, {
+        mediaType: 'image',
+        mediaUrl: 'https://cdn.example.com/w13c.jpg',
+      });
+      await ordersService.finish(o3.id, w3);
+      await ordersService.confirmCompletion(o3.id, c3);
+      await drainEvents();
+      await new Promise((r) => setTimeout(r, HOLD_MS + 40));
+
+      let failO3SettledAck = true;
+      orderEligibilityClientRef.releaseSettlementClaim = (async (orderId: string, body: any) => {
+        if (orderId === o3.id && failO3SettledAck) {
+          failO3SettledAck = false;
+          return { outcome: 'unknown', message: 'Settled ACK timed out' };
+        }
+        return origRelease(orderId, body);
+      }) as typeof orderEligibilityClientRef.releaseSettlementClaim;
+
+      expect(await settlementDisbursement.processDueSettlements(20, new Date())).toBe(1);
+      const s3 = await paymentStore.client.paymentSettlement.findUnique({
+        where: { paymentId: p3.id },
+      });
+      expect(s3?.status).toBe('settled');
+      expect(s3?.pendingReleaseClaimId).toBe(`settlement-claim:${p3.id}:1`);
+      expect(s3?.pendingReleaseSettled).toBe(true);
+      expect(orderStore.orders.get(o3.id)!.settlementClaimState).toBe('claimed');
+
+      // Scanner retry (without draining outbox) flushes settled=true ACK to Order and clears durable intent!
+      expect(
+        await settlementDisbursement.processDueSettlements(20, new Date(Date.now() + 300_000)),
+      ).toBe(0);
+      expect(s3?.pendingReleaseClaimId).toBeNull();
+      expect(s3?.pendingReleaseSettled).toBeNull();
+      expect(orderStore.orders.get(o3.id)!.settlementClaimState).toBe('settled');
+    } finally {
+      orderEligibilityClientRef.releaseSettlementClaim = origRelease;
+      walletDebitService.disburseSettlement = origDisburse;
       sharedTestConfig.upstreamTimeoutMs = 3000;
     }
   });
