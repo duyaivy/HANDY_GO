@@ -542,12 +542,22 @@ describe('PaymentDebitService', () => {
     expect(prisma.wallets.get(escrowWalletId)!.balance).toBe(300_000n);
   });
 
-  it('PaymentDebitController exposes POST /internal/wallets/settlements/disburse with secret check', async () => {
+  it('PaymentDebitController exposes POST /internal/wallets/settlements/disburse and settlements/cancel with secret check', async () => {
     const disburseSettlement = vi.fn().mockResolvedValue({
-      operationId: 'settlement:p1',
+      operationId: 'settlement:p1:1',
       transferId: 't1',
       status: 'completed',
       amount: '100000',
+      idempotentReplay: false,
+    });
+    const cancelSettlementOperation = vi.fn().mockResolvedValue({
+      outcome: 'cancelled',
+      operationId: 'settlement:p1:1',
+      transferId: 't-fence',
+      kind: 'settlement',
+      status: 'failed',
+      amount: '100000',
+      failureCode: 'CANCELLED_FOR_RECOVERY',
       idempotentReplay: false,
     });
     const config = {
@@ -556,7 +566,7 @@ describe('PaymentDebitService', () => {
       trustProxyIps: [],
     };
     const controller = new PaymentDebitController(
-      { disburseSettlement } as never,
+      { disburseSettlement, cancelSettlementOperation } as never,
       config as never,
     );
 
@@ -565,6 +575,7 @@ describe('PaymentDebitService', () => {
         'wrong-secret',
         {
           paymentId: 'p1',
+          attemptNo: 1,
           workerUserId: 'w1',
           grossAmount: '100000',
           workerEarning: '90000',
@@ -579,6 +590,7 @@ describe('PaymentDebitService', () => {
       'super-secret-value',
       {
         paymentId: 'p1',
+        attemptNo: 1,
         workerUserId: 'w1',
         grossAmount: '100000',
         workerEarning: '90000',
@@ -589,8 +601,255 @@ describe('PaymentDebitService', () => {
     );
     expect(disburseSettlement).toHaveBeenCalledTimes(1);
     expect(response.data).toMatchObject({
-      operationId: 'settlement:p1',
+      operationId: 'settlement:p1:1',
       status: 'completed',
     });
+
+    await expect(
+      controller.cancelSettlementOperation(
+        'wrong-secret',
+        {
+          paymentId: 'p1',
+          operationId: 'settlement:p1:1',
+          grossAmount: '100000',
+          reason: 'Fence missing settlement',
+        },
+        { headers: {} } as never,
+        '127.0.0.1',
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+
+    const cancelResponse = await controller.cancelSettlementOperation(
+      'super-secret-value',
+      {
+        paymentId: 'p1',
+        operationId: 'settlement:p1:1',
+        grossAmount: '100000',
+        reason: 'Fence missing settlement',
+      },
+      { headers: {} } as never,
+      '127.0.0.1',
+    );
+    expect(cancelSettlementOperation).toHaveBeenCalledTimes(1);
+    expect(cancelResponse.data).toMatchObject({
+      outcome: 'cancelled',
+      operationId: 'settlement:p1:1',
+      status: 'failed',
+    });
+  });
+
+  it('cancelSettlementOperation() fences in-flight timed-out disburseSettlement under advisory lock, prevents late commit, and blocks second completed attempt (PR #116 P1 #07)', async () => {
+    const {
+      customerId,
+      workerId,
+      escrowWalletId,
+      workerWalletId,
+      platformWalletId,
+      prisma,
+      service,
+    } = buildFixture(500_000n);
+    const paymentId = randomUUID();
+
+    // Serialize $transaction calls with a real async mutex matching pg_advisory_xact_lock
+    let lockChain = Promise.resolve();
+    const rawTransaction = prisma.$transaction;
+    prisma.$transaction = vi.fn(async (fn: any) => {
+      const prev = lockChain;
+      let release!: () => void;
+      lockChain = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await prev;
+      try {
+        return await rawTransaction(fn);
+      } finally {
+        release();
+      }
+    });
+
+    await service.debit(customerId, {
+      paymentId,
+      attemptId: 'att-base',
+      workerUserId: workerId,
+      grossAmount: '200000',
+    });
+
+    // Subcase A: attempt 1 POST is delayed before acquiring lock -> getStatus returns 404 -> fence wins lock -> late POST rejected 409!
+    let releaseLatePost!: () => void;
+    const latePostBarrier = new Promise<void>((resolve) => {
+      releaseLatePost = resolve;
+    });
+    const origFindUnique = prisma.walletTransfer.findUnique;
+    let delayFirstDisburse = true;
+    prisma.walletTransfer.findUnique = vi.fn(async (args: any) => {
+      if (delayFirstDisburse && args?.where?.operationId === `settlement:${paymentId}:1`) {
+        delayFirstDisburse = false;
+        // Wait inside lock until fence test explicitly releases, OR hold before entering lock
+      }
+      return origFindUnique(args);
+    });
+
+    // Simulate HTTP/DB queue delay BEFORE acquiring advisory lock on attempt 1
+    const lateDisbursePromise = (async () => {
+      await latePostBarrier;
+      return service.disburseSettlement({
+        paymentId,
+        attemptNo: 1,
+        workerUserId: workerId,
+        grossAmount: '200000',
+        workerEarning: '180000',
+        platformFee: '20000',
+      });
+    })();
+
+    // Lookup before commit returns null (404 missing)
+    await expect(service.getStatus(`settlement:${paymentId}:1`)).rejects.toMatchObject({
+      status: 404,
+    });
+
+    // Fence writes durable failed tombstone and replays idempotently
+    const fenced = await service.cancelSettlementOperation({
+      paymentId,
+      operationId: `settlement:${paymentId}:1`,
+      grossAmount: '200000',
+      reason: 'Timed out disbursement returned missing',
+    });
+    expect(fenced).toMatchObject({
+      outcome: 'cancelled',
+      operationId: `settlement:${paymentId}:1`,
+      kind: 'settlement',
+      status: 'failed',
+      failureCode: 'CANCELLED_FOR_RECOVERY',
+      idempotentReplay: false,
+    });
+    const fencedReplay = await service.cancelSettlementOperation({
+      paymentId,
+      operationId: `settlement:${paymentId}:1`,
+      grossAmount: '200000',
+      reason: 'Timed out disbursement returned missing',
+    });
+    expect(fencedReplay).toMatchObject({
+      outcome: 'cancelled',
+      transferId: fenced.transferId,
+      idempotentReplay: true,
+    });
+
+    // Late POST wakes up and enters lock -> MUST reject with 409 and never touch balances
+    releaseLatePost();
+    await expect(lateDisbursePromise).rejects.toMatchObject({ status: 409 });
+    expect(prisma.wallets.get(escrowWalletId)!.balance).toBe(200_000n);
+    expect(prisma.wallets.get(workerWalletId)!.balance).toBe(0n);
+    expect(prisma.wallets.get(platformWalletId)!.balance).toBe(0n);
+
+    // Subcase B: attempt 2 succeeds, then a racing fence sees already_completed and attempt 3 is blocked 409
+    let enteredCommitTx!: () => void;
+    const commitEntered = new Promise<void>((resolve) => {
+      enteredCommitTx = resolve;
+    });
+    let releaseCommitTx!: () => void;
+    const commitProceed = new Promise<void>((resolve) => {
+      releaseCommitTx = resolve;
+    });
+    const origDebitTx = prisma.$transaction;
+    prisma.$transaction = vi.fn(async (fn: any) => {
+      return origDebitTx(async (tx: any) => {
+        const result = await fn(tx);
+        return result;
+      });
+    });
+    // Hold attempt 2 inside the lock right before createBalancedTransferInTx commits
+    const origFindUnique2 = prisma.wallet.findUnique;
+    let holdAttempt2 = true;
+    prisma.wallet.findUnique = vi.fn(async (args: any) => {
+      const res = await origFindUnique2(args);
+      if (holdAttempt2 && args?.where?.userId === workerId) {
+        holdAttempt2 = false;
+        enteredCommitTx();
+        await commitProceed;
+      }
+      return res;
+    });
+
+    const attempt2Promise = service.disburseSettlement({
+      paymentId,
+      attemptNo: 2,
+      workerUserId: workerId,
+      grossAmount: '200000',
+      workerEarning: '180000',
+      platformFee: '20000',
+    });
+    await commitEntered;
+
+    // Concurrent fence queues behind attempt 2's advisory lock
+    const concurrentFencePromise = service.cancelSettlementOperation({
+      paymentId,
+      operationId: `settlement:${paymentId}:2`,
+      grossAmount: '200000',
+      reason: 'Concurrent recovery while attempt 2 holds lock',
+    });
+
+    releaseCommitTx();
+    const attempt2 = await attempt2Promise;
+    const concurrentFence = await concurrentFencePromise;
+
+    expect(attempt2.status).toBe('completed');
+    expect(concurrentFence).toEqual({
+      outcome: 'already_completed',
+      operationId: `settlement:${paymentId}:2`,
+      transferId: attempt2.transferId,
+      kind: 'settlement',
+      status: 'completed',
+      amount: '200000',
+      idempotentReplay: true,
+    });
+    expect(prisma.wallets.get(escrowWalletId)!.balance).toBe(0n);
+    expect(prisma.wallets.get(workerWalletId)!.balance).toBe(180_000n);
+    expect(prisma.wallets.get(platformWalletId)!.balance).toBe(20_000n);
+
+    // Attempt 3 (or fencing attempt 3) must see the prior completed settlement and never double-disburse
+    await expect(
+      service.disburseSettlement({
+        paymentId,
+        attemptNo: 3,
+        workerUserId: workerId,
+        grossAmount: '200000',
+        workerEarning: '180000',
+        platformFee: '20000',
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+
+    const fenceAfterSettlement = await service.cancelSettlementOperation({
+      paymentId,
+      operationId: `settlement:${paymentId}:3`,
+      grossAmount: '200000',
+      reason: 'Check prior completed detection across attempts',
+    });
+    expect(fenceAfterSettlement).toMatchObject({
+      outcome: 'already_completed',
+      operationId: `settlement:${paymentId}:2`,
+      transferId: attempt2.transferId,
+      amount: '200000',
+    });
+
+    // Cross-payment operationId tampering or invalid attemptNo must be rejected
+    await expect(
+      service.cancelSettlementOperation({
+        paymentId,
+        operationId: `settlement:${randomUUID()}:1`,
+        grossAmount: '200000',
+        reason: 'Cross-payment operationId mismatch',
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+
+    await expect(
+      service.disburseSettlement({
+        paymentId,
+        attemptNo: 0,
+        workerUserId: workerId,
+        grossAmount: '200000',
+        workerEarning: '180000',
+        platformFee: '20000',
+      }),
+    ).rejects.toMatchObject({ status: 400 });
   });
 });

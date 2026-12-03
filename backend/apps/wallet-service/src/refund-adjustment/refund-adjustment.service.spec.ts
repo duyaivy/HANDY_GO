@@ -912,4 +912,68 @@ describe('RefundAdjustmentService', () => {
       ]),
     );
   });
+
+  it('routes refunds via Branch B after a fenced settlement attempt and via Branch C when an attempt-scoped settlement succeeded (PR #116 P1 #07)', async () => {
+    const {
+      customerId,
+      workerId,
+      customerWalletId,
+      workerWalletId,
+      escrowWalletId,
+      platformWalletId,
+      prisma,
+      debitService,
+      refundService,
+    } = buildLedgerEnv(500_000n);
+    const paymentId = randomUUID();
+
+    await debitService.debit(customerId, {
+      paymentId,
+      attemptId: 'att-base',
+      workerUserId: workerId,
+      grossAmount: '200000',
+    });
+
+    // Attempt 1 is fenced/cancelled (failed tombstone) -> escrow remains unsettled
+    await debitService.cancelSettlementOperation({
+      paymentId,
+      operationId: `settlement:${paymentId}:1`,
+      grossAmount: '200000',
+      reason: 'Timed out before commit',
+    });
+
+    // Partial 50k refund recovers directly from ORDER_ESCROW (Branch B)
+    await refundService.refund(customerId, {
+      paymentId,
+      refundId: 'r-after-fence',
+      amount: '50000',
+      method: 'point',
+    });
+    expect(prisma.wallets.get(customerWalletId)!.balance).toBe(350_000n);
+    expect(prisma.wallets.get(escrowWalletId)!.balance).toBe(150_000n);
+
+    // Attempt 2 disburses remaining 150k (135k worker, 15k fee)
+    await debitService.disburseSettlement({
+      paymentId,
+      attemptNo: 2,
+      workerUserId: workerId,
+      grossAmount: '150000',
+      workerEarning: '135000',
+      platformFee: '15000',
+    });
+    expect(prisma.wallets.get(escrowWalletId)!.balance).toBe(0n);
+    expect(prisma.wallets.get(workerWalletId)!.balance).toBe(135_000n);
+    expect(prisma.wallets.get(platformWalletId)!.balance).toBe(15_000n);
+
+    // Post-settlement refund of 50k discovers attempt 2 and recovers proportionally from worker + PLATFORM_FEES (Branch C)
+    await refundService.refund(customerId, {
+      paymentId,
+      refundId: 'r-after-attempt2',
+      amount: '50000',
+      method: 'point',
+    });
+    expect(prisma.wallets.get(customerWalletId)!.balance).toBe(400_000n);
+    expect(prisma.wallets.get(workerWalletId)!.balance).toBe(90_000n);
+    expect(prisma.wallets.get(platformWalletId)!.balance).toBe(10_000n);
+  });
 });

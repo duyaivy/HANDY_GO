@@ -635,6 +635,7 @@ describe('PaymentOrdersService.payExtraCostWithPoints', () => {
 
     expect(h.wallet.disburseSettlement).toHaveBeenCalledWith({
       paymentId: h.state.payment.id,
+      attemptNo: 1,
       workerUserId: workerId,
       grossAmount: '500000',
       workerEarning: '450000',

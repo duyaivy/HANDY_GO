@@ -403,12 +403,45 @@ export class RefundAdjustmentService {
           );
         }
 
-        const settlementOperationId = `settlement:${dto.paymentId}`;
-        const settlementTransfer = await tx.walletTransfer.findUnique({
-          where: { operationId: settlementOperationId },
+        const legacySettlementOpId = `settlement:${dto.paymentId}`;
+        const [exactSettlement, attemptSettlements] = await Promise.all([
+          tx.walletTransfer.findUnique({
+            where: { operationId: legacySettlementOpId },
+          }),
+          typeof tx.walletTransfer.findMany === 'function'
+            ? tx.walletTransfer.findMany({
+                where: {
+                  kind: 'settlement',
+                  operationId: { startsWith: `${legacySettlementOpId}:` },
+                },
+              })
+            : Promise.resolve([]),
+        ]);
+        const seenTransferIds = new Set<string>();
+        const allSettlementTransfers = [
+          ...(exactSettlement ? [exactSettlement] : []),
+          ...attemptSettlements,
+        ].filter((transfer) => {
+          if (seenTransferIds.has(transfer.id)) return false;
+          seenTransferIds.add(transfer.id);
+          return true;
         });
+        const unexpectedSettlement = allSettlementTransfers.find(
+          (transfer) =>
+            transfer.kind !== 'settlement' ||
+            (transfer.status !== 'completed' && transfer.status !== 'failed'),
+        );
+        if (unexpectedSettlement) {
+          throw new RefundNeedsReviewException(
+            `Refund needs review: settlement transfer is in unexpected state ${unexpectedSettlement.kind}/${unexpectedSettlement.status}`,
+          );
+        }
+        const settlementTransfer =
+          allSettlementTransfers.find(
+            (transfer) => transfer.status === 'completed',
+          ) ?? null;
 
-        if (!settlementTransfer || settlementTransfer.status === 'failed') {
+        if (!settlementTransfer) {
           // Branch B: Escrow unsettled — recover directly from ORDER_ESCROW
           const escrowEntries = await tx.walletTransaction.findMany({
             where: {

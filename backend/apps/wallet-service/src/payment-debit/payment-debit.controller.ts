@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Headers,
+  HttpCode,
   HttpStatus,
   Ip,
   Param,
@@ -16,6 +17,7 @@ import { resolveClientIp } from '../common/utils/client-ip.util.js';
 import type { Request } from 'express';
 import crypto from 'node:crypto';
 import { PaymentDebitService } from './payment-debit.service.js';
+import { CancelSettlementOperationDto } from './dto/cancel-settlement-operation.dto.js';
 import { DebitPaymentDto } from './dto/debit-payment.dto.js';
 import { DisburseSettlementDto } from './dto/disburse-settlement.dto.js';
 
@@ -42,6 +44,26 @@ export class PaymentDebitController {
     return buildSuccessResponse(
       await this.service.disburseSettlement(dto),
       'Settlement disbursement processed',
+    );
+  }
+
+  @Post('settlements/cancel')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Atomically fence/cancel an uncertain settlement disbursement operation under payment advisory lock',
+  })
+  async cancelSettlementOperation(
+    @Headers('x-internal-secret') secret: string | undefined,
+    @Body() dto: CancelSettlementOperationDto,
+    @Req() req: Request,
+    @Ip() ip: string,
+  ) {
+    this.assertTrusted(secret);
+    resolveClientIp(this.config, req, ip);
+    return buildSuccessResponse(
+      await this.service.cancelSettlementOperation(dto),
+      'Settlement operation cancellation reconciled',
     );
   }
 

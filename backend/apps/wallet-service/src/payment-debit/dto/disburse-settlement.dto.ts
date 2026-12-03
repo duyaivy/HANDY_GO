@@ -1,11 +1,21 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsString, Matches, MaxLength } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsInt, IsOptional, IsString, Matches, MaxLength, Min } from 'class-validator';
 
 export class DisburseSettlementDto {
   @ApiProperty()
   @IsString()
   @MaxLength(160)
   paymentId!: string;
+
+  @ApiPropertyOptional({
+    type: Number,
+    minimum: 1,
+    description: 'Optional 1-based settlement disbursement attempt number',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  attemptNo?: number;
 
   @ApiProperty()
   @IsString()

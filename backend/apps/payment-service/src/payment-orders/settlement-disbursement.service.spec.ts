@@ -140,7 +140,11 @@ function buildHarness(initialRows: TestRow[]) {
       settlementClaimState: body.settled ? ('settled' as const) : ('none' as const),
     })),
   };
-  const wallet = { disburseSettlement: vi.fn(), getOperation: vi.fn() };
+  const wallet = {
+    disburseSettlement: vi.fn(),
+    getOperation: vi.fn(),
+    cancelSettlementOperation: vi.fn(),
+  };
   const outbox = { enqueue: vi.fn().mockResolvedValue(undefined) };
 
   const service = new SettlementDisbursementService(
@@ -239,6 +243,7 @@ describe('SettlementDisbursementService', () => {
     });
     expect(h.wallet.disburseSettlement).toHaveBeenCalledWith({
       paymentId: item.payment.id,
+      attemptNo: 1,
       workerUserId: item.payment.workerUserId,
       grossAmount: '350000',
       workerEarning: '315000',
@@ -391,6 +396,7 @@ describe('SettlementDisbursementService', () => {
     expect(h.wallet.disburseSettlement).toHaveBeenCalledTimes(1);
     expect(h.wallet.disburseSettlement).toHaveBeenCalledWith({
       paymentId: partialRow.payment.id,
+      attemptNo: 1,
       workerUserId: partialRow.payment.workerUserId,
       grossAmount: '250000',
       platformFee: '25000',
@@ -407,7 +413,7 @@ describe('SettlementDisbursementService', () => {
     expect(fullRefundRow.settlement.grossAmount).toBe(350000n);
   });
 
-  it('recovers an unknown Wallet disbursement via getOperation(settlement:<paymentId>)', async () => {
+  it('recovers an unknown Wallet disbursement via getOperation(settlement:<paymentId>:<attemptNo>)', async () => {
     const row = makeOrderRow();
     const h = buildHarness([row]);
     const past36h = new Date('2026-12-01T00:00:00.000Z');
@@ -424,7 +430,7 @@ describe('SettlementDisbursementService', () => {
       outcome: 'ok',
       status: 200,
       data: {
-        operationId: `settlement:${row.payment.id}`,
+        operationId: `settlement:${row.payment.id}:1`,
         kind: 'settlement',
         status: 'completed',
         transferId,
@@ -433,7 +439,7 @@ describe('SettlementDisbursementService', () => {
     });
 
     await expect(h.service.processDueSettlements(20, past36h)).resolves.toBe(1);
-    expect(h.wallet.getOperation).toHaveBeenCalledWith(`settlement:${row.payment.id}`);
+    expect(h.wallet.getOperation).toHaveBeenCalledWith(`settlement:${row.payment.id}:1`);
     expect(row.settlement).toMatchObject({ status: 'settled', walletTransferId: transferId });
   });
 
@@ -459,7 +465,7 @@ describe('SettlementDisbursementService', () => {
       grossAmount: 350000n,
       platformFee: 35000n,
       workerEarning: 315000n,
-      disbursementOperationId: `settlement:${row.payment.id}`,
+      disbursementOperationId: `settlement:${row.payment.id}:1`,
       disbursementDispatchedAt: t1,
     });
 
@@ -472,7 +478,7 @@ describe('SettlementDisbursementService', () => {
       outcome: 'ok',
       status: 200,
       data: {
-        operationId: `settlement:${row.payment.id}`,
+        operationId: `settlement:${row.payment.id}:1`,
         kind: 'settlement',
         status: 'completed',
         transferId,
@@ -492,7 +498,7 @@ describe('SettlementDisbursementService', () => {
     });
   });
 
-  it('allows recalculating netGross safely ONLY after Wallet confirms missing (non-commit) on retry (PR #116 P2 #04)', async () => {
+  it('allows recalculating netGross safely ONLY after Wallet fence confirms cancelled when lookup is missing (PR #116 P2 #04 & P1 #07)', async () => {
     const row = makeOrderRow({
       payment: { status: 'partially_refunded' },
       settlement: {
@@ -507,13 +513,27 @@ describe('SettlementDisbursementService', () => {
       },
       refunds: [{ amountVnd: 100000n, status: 'completed' }],
     });
-    row.settlement.disbursementOperationId = `settlement:${row.payment.id}`;
+    row.settlement.disbursementOperationId = `settlement:${row.payment.id}:1`;
     const h = buildHarness([row]);
     const t2 = new Date('2026-12-01T00:05:00.000Z');
     const transferId = randomUUID();
 
-    // Wallet confirms operation was NEVER committed (404 missing)
+    // Wallet GET returns 404 missing -> Payment MUST fence atomically via cancelSettlementOperation before resetting/releasing
     h.wallet.getOperation.mockResolvedValueOnce({ outcome: 'missing' });
+    h.wallet.cancelSettlementOperation.mockResolvedValueOnce({
+      outcome: 'ok',
+      status: 200,
+      data: {
+        outcome: 'cancelled',
+        operationId: `settlement:${row.payment.id}:1`,
+        transferId: randomUUID(),
+        kind: 'settlement',
+        status: 'failed',
+        amount: '350000',
+        failureCode: 'CANCELLED_FOR_RECOVERY',
+        idempotentReplay: false,
+      },
+    });
     h.orders.claimSettlement.mockResolvedValueOnce({
       outcome: 'claimed',
       claimId: `settlement-claim:${row.payment.id}:2`,
@@ -527,12 +547,20 @@ describe('SettlementDisbursementService', () => {
     });
 
     await expect(h.service.processDueSettlements(20, t2)).resolves.toBe(1);
+    expect(h.wallet.cancelSettlementOperation).toHaveBeenCalledWith({
+      paymentId: row.payment.id,
+      operationId: `settlement:${row.payment.id}:1`,
+      grossAmount: '350000',
+      reason: expect.stringMatching(/fence/i),
+      failureCode: 'CANCELLED_FOR_RECOVERY',
+    });
     expect(h.orders.releaseSettlementClaim).toHaveBeenCalledWith(row.payment.orderId, {
       claimId: 'claim-1',
       settled: false,
     });
     expect(h.wallet.disburseSettlement).toHaveBeenCalledWith({
       paymentId: row.payment.id,
+      attemptNo: 2,
       workerUserId: row.payment.workerUserId,
       grossAmount: '250000',
       platformFee: '25000',
@@ -542,7 +570,90 @@ describe('SettlementDisbursementService', () => {
       status: 'settled',
       grossAmount: 250000n,
       walletTransferId: transferId,
+      disbursementAttemptNo: 2,
     });
+  });
+
+  it('never resets snapshot or releases Order claim on missing 404 when Wallet fence fails or reports already_completed (PR #116 P1 #07)', async () => {
+    // 1. Fence returns unknown -> stays processing, preserves snapshot and Order claim
+    const uncertainRow = makeOrderRow({
+      settlement: {
+        status: 'processing',
+        grossAmount: 350000n,
+        platformFee: 35000n,
+        workerEarning: 315000n,
+        disbursementDispatchedAt: new Date('2026-12-01T00:00:00.000Z'),
+        disbursementAttemptNo: 1,
+        orderClaimId: 'claim-uncertain-1',
+      },
+      refunds: [{ amountVnd: 100000n, status: 'completed' }],
+    });
+    uncertainRow.settlement.disbursementOperationId = `settlement:${uncertainRow.payment.id}:1`;
+
+    // 2. GET returns missing, then in-flight POST commits before fence acquires lock -> fence returns already_completed -> settled!
+    const lateCommitRow = makeOrderRow({
+      settlement: {
+        status: 'processing',
+        grossAmount: 350000n,
+        platformFee: 35000n,
+        workerEarning: 315000n,
+        disbursementDispatchedAt: new Date('2026-12-01T00:00:00.000Z'),
+        disbursementAttemptNo: 1,
+        orderClaimId: 'claim-late-1',
+      },
+    });
+    lateCommitRow.settlement.disbursementOperationId = `settlement:${lateCommitRow.payment.id}:1`;
+
+    const h = buildHarness([uncertainRow, lateCommitRow]);
+    const t = new Date('2026-12-01T00:05:00.000Z');
+    const committedTransferId = randomUUID();
+
+    h.wallet.getOperation.mockResolvedValue({ outcome: 'missing' });
+    h.wallet.cancelSettlementOperation.mockImplementation(
+      async (body: { paymentId: string; operationId: string }) => {
+        if (body.paymentId === uncertainRow.payment.id) {
+          return { outcome: 'unknown', message: 'Wallet fence timeout' };
+        }
+        return {
+          outcome: 'ok',
+          status: 200,
+          data: {
+            outcome: 'already_completed',
+            operationId: body.operationId,
+            transferId: committedTransferId,
+            kind: 'settlement',
+            status: 'completed',
+            amount: '350000',
+            idempotentReplay: true,
+          },
+        };
+      },
+    );
+
+    await expect(h.service.processDueSettlements(20, t)).resolves.toBe(1);
+    expect(uncertainRow.settlement).toMatchObject({
+      status: 'processing',
+      grossAmount: 350000n,
+      orderClaimId: 'claim-uncertain-1',
+      disbursementOperationId: `settlement:${uncertainRow.payment.id}:1`,
+    });
+    expect(h.orders.releaseSettlementClaim).not.toHaveBeenCalledWith(
+      uncertainRow.payment.orderId,
+      expect.anything(),
+    );
+
+    expect(lateCommitRow.settlement).toMatchObject({
+      status: 'settled',
+      walletTransferId: committedTransferId,
+      grossAmount: 350000n,
+    });
+    expect(h.orders.releaseSettlementClaim).toHaveBeenCalledWith(
+      lateCommitRow.payment.orderId,
+      expect.objectContaining({
+        claimId: 'claim-late-1',
+        settled: true,
+      }),
+    );
   });
 
   it('recovers processing -> freeze -> dismiss and processing -> freeze -> rework -> warranty.completed without permanent freeze (PR #116 P2 #05)', async () => {
@@ -556,7 +667,7 @@ describe('SettlementDisbursementService', () => {
         orderClaimId: 'claim-dismiss-1',
       },
     });
-    dismissRow.settlement.disbursementOperationId = `settlement:${dismissRow.payment.id}`;
+    dismissRow.settlement.disbursementOperationId = `settlement:${dismissRow.payment.id}:1`;
 
     // Case B: processing (not committed on Wallet) -> frozen + rework (releaseAt = null) -> returns to pending until warranty+36h
     const reworkRow = makeOrderRow({
@@ -569,7 +680,7 @@ describe('SettlementDisbursementService', () => {
         orderClaimId: 'claim-rework-1',
       },
     });
-    reworkRow.settlement.disbursementOperationId = `settlement:${reworkRow.payment.id}`;
+    reworkRow.settlement.disbursementOperationId = `settlement:${reworkRow.payment.id}:1`;
 
     // Case C: processing (ALREADY committed on Wallet) -> frozen by dispute -> reconciler STILL resolves it to settled!
     const committedFrozenRow = makeOrderRow({
@@ -581,14 +692,14 @@ describe('SettlementDisbursementService', () => {
         orderClaimId: 'claim-committed-1',
       },
     });
-    committedFrozenRow.settlement.disbursementOperationId = `settlement:${committedFrozenRow.payment.id}`;
+    committedFrozenRow.settlement.disbursementOperationId = `settlement:${committedFrozenRow.payment.id}:1`;
 
     const h = buildHarness([dismissRow, reworkRow, committedFrozenRow]);
     const t1 = new Date('2026-12-01T00:05:00.000Z');
     const committedTransferId = randomUUID();
 
     h.wallet.getOperation.mockImplementation(async (opId: string) => {
-      if (opId === `settlement:${committedFrozenRow.payment.id}`) {
+      if (opId === `settlement:${committedFrozenRow.payment.id}:1`) {
         return {
           outcome: 'ok',
           status: 200,
@@ -603,6 +714,22 @@ describe('SettlementDisbursementService', () => {
       }
       return { outcome: 'missing' };
     });
+    h.wallet.cancelSettlementOperation.mockImplementation(
+      async (body: { operationId: string; grossAmount: string }) => ({
+        outcome: 'ok',
+        status: 200,
+        data: {
+          outcome: 'cancelled',
+          operationId: body.operationId,
+          transferId: randomUUID(),
+          kind: 'settlement',
+          status: 'failed',
+          amount: body.grossAmount,
+          failureCode: 'CANCELLED_FOR_RECOVERY',
+          idempotentReplay: false,
+        },
+      }),
+    );
 
     // Sweep 1 while disputes are still open:
     // - committedFrozenRow -> immediately settles (truth from Wallet)

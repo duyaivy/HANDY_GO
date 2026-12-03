@@ -1,8 +1,73 @@
 import { Injectable, HttpStatus } from '@nestjs/common';
 import { AppException, ERROR_CODES } from '@app/common';
 import { WalletLedgerService } from '../wallet-ledger/wallet-ledger.service.js';
+import { CancelSettlementOperationDto } from './dto/cancel-settlement-operation.dto.js';
 import { DebitPaymentDto } from './dto/debit-payment.dto.js';
 import { DisburseSettlementDto } from './dto/disburse-settlement.dto.js';
+
+export const SETTLEMENT_CANCELLED_FAILURE_CODE = 'CANCELLED_FOR_RECOVERY';
+
+export interface CancelSettlementOperationResult {
+  outcome: 'cancelled' | 'already_completed';
+  operationId: string;
+  transferId: string;
+  kind: string;
+  status: string;
+  amount: string;
+  failureCode?: string;
+  idempotentReplay: boolean;
+}
+
+function resolveSettlementOperationId(
+  paymentId: string,
+  attemptNo?: number,
+): string {
+  if (attemptNo !== undefined) {
+    return `settlement:${paymentId}:${attemptNo}`;
+  }
+  return `settlement:${paymentId}`;
+}
+
+function isValidSettlementOperationId(
+  paymentId: string,
+  operationId: string,
+): boolean {
+  if (operationId === `settlement:${paymentId}`) return true;
+  const prefix = `settlement:${paymentId}:`;
+  if (!operationId.startsWith(prefix)) return false;
+  return /^[1-9]\d*$/.test(operationId.slice(prefix.length));
+}
+
+function extractFailureCode(metadata: unknown): string {
+  if (
+    metadata &&
+    typeof metadata === 'object' &&
+    !Array.isArray(metadata) &&
+    typeof (metadata as Record<string, unknown>).failureCode === 'string' &&
+    ((metadata as Record<string, unknown>).failureCode as string).trim()
+  ) {
+    return ((metadata as Record<string, unknown>).failureCode as string).trim();
+  }
+  return SETTLEMENT_CANCELLED_FAILURE_CODE;
+}
+
+function toCompletedSettlementCancelResult(transfer: {
+  id: string;
+  operationId: string;
+  kind: string;
+  status: string;
+  totalAmount: bigint;
+}): CancelSettlementOperationResult {
+  return {
+    outcome: 'already_completed',
+    operationId: transfer.operationId,
+    transferId: transfer.id,
+    kind: transfer.kind,
+    status: transfer.status,
+    amount: transfer.totalAmount.toString(),
+    idempotentReplay: true,
+  };
+}
 
 @Injectable()
 export class PaymentDebitService {
@@ -216,6 +281,16 @@ export class PaymentDebitService {
         'paymentId and workerUserId are required',
       );
     }
+    if (
+      dto.attemptNo !== undefined &&
+      (!Number.isSafeInteger(dto.attemptNo) || dto.attemptNo < 1)
+    ) {
+      throw new AppException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        'attemptNo must be a positive integer',
+      );
+    }
     const gross = BigInt(dto.grossAmount);
     const earning = BigInt(dto.workerEarning);
     const fee = BigInt(dto.platformFee);
@@ -227,7 +302,10 @@ export class PaymentDebitService {
       );
     }
 
-    const operationId = `settlement:${dto.paymentId}`;
+    const operationId = resolveSettlementOperationId(
+      dto.paymentId,
+      dto.attemptNo,
+    );
     const idempotencyKey = operationId;
 
     return this.runSerializableWithRetry(async (tx) => {
@@ -238,6 +316,13 @@ export class PaymentDebitService {
         (await tx.walletTransfer.findUnique({ where: { idempotencyKey } }));
 
       if (existing) {
+        if (existing.status === 'failed') {
+          throw new AppException(
+            HttpStatus.CONFLICT,
+            ERROR_CODES.CONFLICT,
+            'Settlement operation was cancelled',
+          );
+        }
         if (
           existing.operationId !== operationId ||
           existing.idempotencyKey !== idempotencyKey ||
@@ -338,6 +423,14 @@ export class PaymentDebitService {
         .filter((e) => e.direction === 'debit' && e.type === 'escrow_release')
         .reduce((sum, e) => sum + e.amount, 0n);
 
+      if (released > 0n) {
+        throw new AppException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.CONFLICT,
+          'Settlement has already been disbursed for this payment',
+        );
+      }
+
       if (gross > held - refundedFromEscrow - released) {
         throw new AppException(
           HttpStatus.CONFLICT,
@@ -391,6 +484,168 @@ export class PaymentDebitService {
         }
         throw error;
       }
+    });
+  }
+
+  /**
+   * Linearizable cancellation fence for a settlement operationId (HG-99 PR #116 P1 #07).
+   * Serializes with `disburseSettlement` and `refundTx` via `pg_advisory_xact_lock(hashtext(paymentId))`
+   * so an in-flight timed-out disbursement can never commit late after recovery/dispute.
+   */
+  async cancelSettlementOperation(
+    dto: CancelSettlementOperationDto,
+  ): Promise<CancelSettlementOperationResult> {
+    if (!dto.paymentId?.trim() || !dto.operationId?.trim()) {
+      throw new AppException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        'paymentId and operationId are required',
+      );
+    }
+    if (!isValidSettlementOperationId(dto.paymentId, dto.operationId)) {
+      throw new AppException(
+        HttpStatus.CONFLICT,
+        ERROR_CODES.CONFLICT,
+        'Settlement operation identity mismatch',
+      );
+    }
+    const gross = BigInt(dto.grossAmount);
+    if (gross <= 0n) {
+      throw new AppException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        'Gross amount must be positive',
+      );
+    }
+    const reason = dto.reason?.trim().slice(0, 500);
+    if (!reason) {
+      throw new AppException(
+        HttpStatus.BAD_REQUEST,
+        ERROR_CODES.VALIDATION_ERROR,
+        'Cancellation reason is required',
+      );
+    }
+    const failureCode = dto.failureCode ?? SETTLEMENT_CANCELLED_FAILURE_CODE;
+
+    return this.runSerializableWithRetry(async (tx) => {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${dto.paymentId}))::text`;
+
+      const existing =
+        (await tx.walletTransfer.findUnique({
+          where: { operationId: dto.operationId },
+        })) ??
+        (await tx.walletTransfer.findUnique({
+          where: { idempotencyKey: dto.operationId },
+        }));
+
+      if (existing) {
+        if (
+          existing.operationId !== dto.operationId ||
+          existing.idempotencyKey !== dto.operationId ||
+          existing.kind !== 'settlement'
+        ) {
+          throw new AppException(
+            HttpStatus.CONFLICT,
+            ERROR_CODES.CONFLICT,
+            'Settlement operation identity mismatch',
+          );
+        }
+        if (existing.status === 'completed') {
+          return toCompletedSettlementCancelResult(existing);
+        }
+        if (existing.status === 'failed') {
+          return {
+            outcome: 'cancelled',
+            operationId: existing.operationId,
+            transferId: existing.id,
+            kind: existing.kind,
+            status: existing.status,
+            amount: existing.totalAmount.toString(),
+            failureCode: extractFailureCode(existing.metadata),
+            idempotentReplay: true,
+          };
+        }
+        throw new AppException(
+          HttpStatus.CONFLICT,
+          ERROR_CODES.CONFLICT,
+          `Settlement operation cannot be cancelled from status ${existing.status}`,
+        );
+      }
+
+      const escrow = tx.wallet?.findUnique
+        ? await tx.wallet.findUnique({ where: { systemKey: 'ORDER_ESCROW' } })
+        : null;
+      if (escrow) {
+        const escrowEntries = await tx.walletTransaction.findMany({
+          where: {
+            walletId: escrow.id,
+            referenceId: dto.paymentId,
+            status: 'completed',
+          },
+        });
+        const priorRelease = escrowEntries.find(
+          (e) =>
+            e.direction === 'debit' &&
+            e.type === 'escrow_release' &&
+            typeof e.transferId === 'string',
+        );
+        if (priorRelease?.transferId) {
+          const priorTransfer = await tx.walletTransfer.findUnique({
+            where: { id: priorRelease.transferId },
+          });
+          if (
+            priorTransfer &&
+            priorTransfer.kind === 'settlement' &&
+            priorTransfer.status === 'completed'
+          ) {
+            return toCompletedSettlementCancelResult(priorTransfer);
+          }
+        }
+      }
+
+      if (typeof tx.walletTransfer.findMany === 'function') {
+        const priorCompleted = await tx.walletTransfer.findMany({
+          where: {
+            kind: 'settlement',
+            status: 'completed',
+            operationId: { startsWith: `settlement:${dto.paymentId}` },
+          },
+        });
+        const matchingCompleted = priorCompleted.find((t) =>
+          isValidSettlementOperationId(dto.paymentId, t.operationId),
+        );
+        if (matchingCompleted) {
+          return toCompletedSettlementCancelResult(matchingCompleted);
+        }
+      }
+
+      const tombstone = await tx.walletTransfer.create({
+        data: {
+          operationId: dto.operationId,
+          idempotencyKey: dto.operationId,
+          kind: 'settlement',
+          totalAmount: gross,
+          status: 'failed',
+          metadata: {
+            fenced: true,
+            paymentId: dto.paymentId,
+            failureCode,
+            reason,
+            cancelledAt: new Date().toISOString(),
+          },
+        },
+      });
+
+      return {
+        outcome: 'cancelled',
+        operationId: tombstone.operationId,
+        transferId: tombstone.id,
+        kind: tombstone.kind,
+        status: tombstone.status,
+        amount: tombstone.totalAmount.toString(),
+        failureCode,
+        idempotentReplay: false,
+      };
     });
   }
 

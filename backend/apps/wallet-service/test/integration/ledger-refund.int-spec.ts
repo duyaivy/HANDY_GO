@@ -201,6 +201,61 @@ describe('refund (F04, F13, R01)', () => {
     expect((await balanceOf(h, workerUserId)).balance).toBe(360n);
     expect((await balanceOf(h, undefined, 'PLATFORM_FEES')).balance).toBe(40n);
   });
+
+  it('HG-99 P1 #07 (PostgreSQL Serializable + advisory lock): cancelSettlementOperation và disburseSettlement chạy song song chỉ đúng một bên thắng', async () => {
+    const { workerUserId, paymentId } = await seedPayment(h, {
+      customerBalance: 500n,
+      gross: 200n,
+      worker: 180n,
+      fee: 20n,
+      settled: false,
+    });
+    const before = await sumOfAllBalances(h);
+
+    const [disburseResult, fenceResult] = await Promise.allSettled([
+      h.payments.disburseSettlement({
+        paymentId,
+        attemptNo: 1,
+        workerUserId,
+        grossAmount: '200',
+        workerEarning: '180',
+        platformFee: '20',
+      }),
+      h.payments.cancelSettlementOperation({
+        paymentId,
+        operationId: `settlement:${paymentId}:1`,
+        grossAmount: '200',
+        reason: 'Concurrent PostgreSQL advisory lock fence test',
+      }),
+    ]);
+
+    expect(fenceResult.status).toBe('fulfilled');
+    if (fenceResult.status !== 'fulfilled') throw new Error('Expected fence to resolve');
+
+    if (fenceResult.value.outcome === 'cancelled') {
+      expect(disburseResult.status).toBe('rejected');
+      expect((await balanceOf(h, workerUserId)).balance).toBe(0n);
+      expect((await balanceOf(h, undefined, 'ORDER_ESCROW')).balance).toBe(200n);
+      // Subsequent attemptNo = 2 succeeds cleanly
+      const retry = await h.payments.disburseSettlement({
+        paymentId,
+        attemptNo: 2,
+        workerUserId,
+        grossAmount: '200',
+        workerEarning: '180',
+        platformFee: '20',
+      });
+      expect(retry.status).toBe('completed');
+      expect((await balanceOf(h, workerUserId)).balance).toBe(180n);
+    } else {
+      expect(fenceResult.value.outcome).toBe('already_completed');
+      expect(disburseResult.status).toBe('fulfilled');
+      expect((await balanceOf(h, workerUserId)).balance).toBe(180n);
+      expect((await balanceOf(h, undefined, 'ORDER_ESCROW')).balance).toBe(0n);
+    }
+
+    expect(await sumOfAllBalances(h)).toBe(before);
+  });
 });
 
 describe('adjustment audit (F14)', () => {

@@ -105,40 +105,66 @@ export class SettlementDisbursementService {
     return settledCount;
   }
 
+  private resolveOperationId(row: {
+    paymentId: string;
+    disbursementOperationId?: string | null;
+    disbursementAttemptNo?: number | null;
+  }): string {
+    if (row.disbursementOperationId) return row.disbursementOperationId;
+    if ((row.disbursementAttemptNo ?? 0) > 0) {
+      return `settlement:${row.paymentId}:${row.disbursementAttemptNo}`;
+    }
+    return `settlement:${row.paymentId}`;
+  }
+
+  private async tryFinalizeCommittedWalletResult(
+    row: SettlementRowWithPayment,
+    operationId: string,
+    payload: { transferId?: unknown; kind?: unknown; amount?: unknown },
+    now: Date,
+  ): Promise<boolean> {
+    if (
+      (payload.kind !== undefined && payload.kind !== 'settlement') ||
+      typeof payload.transferId !== 'string' ||
+      !isUUID(payload.transferId)
+    ) {
+      return false;
+    }
+    const committedSnapshot = this.resolveCommittedSnapshot(row, payload.amount);
+    const settledAt = await this.finalizeSettled(
+      row.paymentId,
+      row.id,
+      payload.transferId,
+      committedSnapshot,
+      now,
+    );
+    await this.releaseOrderClaimBestEffort(
+      row.payment.orderId,
+      row.orderClaimId ?? operationId,
+      true,
+      settledAt,
+    );
+    return true;
+  }
+
   /**
-   * Reconciles a `processing` settlement row by querying Wallet FIRST before any recalculation,
-   * unfreeze, or claim release (HG-99 PR #116 #04 & #05).
+   * Reconciles a `processing` settlement row by querying Wallet FIRST and performing an
+   * atomic Wallet cancellation fence on `missing` before any recalculation, unfreeze,
+   * or claim release (HG-99 PR #116 P2 #04/#05 & P1 #07).
    */
   private async reconcileProcessingRow(
     row: SettlementRowWithPayment,
     now: Date,
   ): Promise<'settled' | 'ready_pending' | 'deferred'> {
-    const operationId =
-      row.disbursementOperationId ?? `settlement:${row.paymentId}`;
+    const operationId = this.resolveOperationId(row);
     const lookup = await this.wallet.getOperation(operationId);
 
     if (lookup.outcome === 'ok') {
       const data = lookup.data;
       if (
         data.status === 'completed' &&
-        (data.kind === undefined || data.kind === 'settlement') &&
-        typeof data.transferId === 'string' &&
-        isUUID(data.transferId)
+        (await this.tryFinalizeCommittedWalletResult(row, operationId, data, now))
       ) {
-        const committedSnapshot = this.resolveCommittedSnapshot(row, data.amount);
-        const settledAt = await this.finalizeSettled(
-          row.paymentId,
-          row.id,
-          data.transferId,
-          committedSnapshot,
-          now,
-        );
-        await this.releaseOrderClaimBestEffort(
-          row.payment.orderId,
-          row.orderClaimId ?? operationId,
-          true,
-          settledAt,
-        );
         return 'settled';
       }
 
@@ -149,7 +175,64 @@ export class SettlementDisbursementService {
         );
         return 'deferred';
       }
-    } else if (lookup.outcome !== 'missing') {
+    } else if (lookup.outcome === 'missing') {
+      // Wallet 404 (missing) does NOT prove an in-flight disbursement won't commit late.
+      // Execute atomic Wallet-side cancellation fence before resetting snapshot or releasing claim.
+      if (
+        typeof this.wallet.cancelSettlementOperation !== 'function' ||
+        row.grossAmount <= 0n
+      ) {
+        this.logger.warn(
+          `Settlement ${row.id} Wallet lookup for ${operationId} returned missing, but Wallet fence cannot run; preserving immutable processing snapshot`,
+        );
+        return 'deferred';
+      }
+
+      const fence = await this.wallet.cancelSettlementOperation({
+        paymentId: row.paymentId,
+        operationId,
+        grossAmount: row.grossAmount.toString(),
+        reason:
+          'Fence uncertain settlement disbursement after missing Wallet lookup before recovery',
+        failureCode: 'CANCELLED_FOR_RECOVERY',
+      });
+
+      if (fence.outcome !== 'ok') {
+        this.logger.warn(
+          `Settlement ${row.id} Wallet fence for ${operationId} returned ${fence.outcome}; preserving immutable processing snapshot and Order claim`,
+        );
+        return 'deferred';
+      }
+
+      if (fence.data.outcome === 'already_completed') {
+        if (
+          await this.tryFinalizeCommittedWalletResult(
+            row,
+            operationId,
+            fence.data,
+            now,
+          )
+        ) {
+          return 'settled';
+        }
+        this.logger.warn(
+          `Settlement ${row.id} Wallet fence returned already_completed without verified transferId; staying processing`,
+        );
+        return 'deferred';
+      }
+
+      if (
+        fence.data.outcome !== 'cancelled' ||
+        fence.data.operationId !== operationId ||
+        (fence.data.kind !== undefined && fence.data.kind !== 'settlement') ||
+        fence.data.status !== 'failed'
+      ) {
+        this.logger.warn(
+          `Settlement ${row.id} Wallet fence returned unverified outcome; preserving immutable processing snapshot`,
+        );
+        return 'deferred';
+      }
+    } else {
       // Wallet unreachable/5xx or non-404 error: outcome unknown. NEVER mutate snapshot or release claim.
       this.logger.warn(
         `Settlement ${row.id} Wallet lookup for ${operationId} returned ${lookup.outcome}; preserving immutable processing snapshot`,
@@ -402,26 +485,38 @@ export class SettlementDisbursementService {
 
     if (claimRes.outcome === 'already_settled') {
       // Order already considers this settled — verify Wallet immediately and finalize if committed.
-      const operationId = `settlement:${claimPrep.payment.id}`;
-      const lookup = await this.wallet.getOperation(operationId);
-      if (
-        lookup.outcome === 'ok' &&
-        lookup.data.status === 'completed' &&
-        typeof lookup.data.transferId === 'string' &&
-        isUUID(lookup.data.transferId)
-      ) {
-        const snapshot = this.resolveCommittedSnapshot(row, lookup.data.amount);
-        await this.finalizeSettled(
-          claimPrep.payment.id,
-          row.id,
-          lookup.data.transferId,
-          snapshot,
-          now,
-        );
-        return true;
+      const candidateOperationIds = [
+        this.resolveOperationId({
+          paymentId: claimPrep.payment.id,
+          disbursementOperationId: row.disbursementOperationId,
+          disbursementAttemptNo: row.disbursementAttemptNo,
+        }),
+        ...(row.disbursementOperationId === null && row.disbursementAttemptNo > 0
+          ? [`settlement:${claimPrep.payment.id}`]
+          : []),
+      ];
+      for (const candidateOperationId of candidateOperationIds) {
+        const lookup = await this.wallet.getOperation(candidateOperationId);
+        if (
+          lookup.outcome === 'ok' &&
+          lookup.data.status === 'completed' &&
+          (lookup.data.kind === undefined || lookup.data.kind === 'settlement') &&
+          typeof lookup.data.transferId === 'string' &&
+          isUUID(lookup.data.transferId)
+        ) {
+          const snapshot = this.resolveCommittedSnapshot(row, lookup.data.amount);
+          await this.finalizeSettled(
+            claimPrep.payment.id,
+            row.id,
+            lookup.data.transferId,
+            snapshot,
+            now,
+          );
+          return true;
+        }
       }
       this.logger.warn(
-        `Order reported settlement already_settled for ${row.id}, but Wallet operation ${operationId} is not completed yet`,
+        `Order reported settlement already_settled for ${row.id}, but Wallet operation ${candidateOperationIds[0]} is not completed yet`,
       );
       return false;
     }
@@ -520,7 +615,8 @@ export class SettlementDisbursementService {
         netGross,
         formatCommissionRate(payment.commissionRatePercent),
       );
-      const operationId = `settlement:${payment.id}`;
+      const nextAttemptNo = (settlement.disbursementAttemptNo ?? 0) + 1;
+      const operationId = `settlement:${payment.id}:${nextAttemptNo}`;
 
       const processingSettlement = await tx.paymentSettlement.update({
         where: { id: settlement.id },
@@ -530,7 +626,7 @@ export class SettlementDisbursementService {
           platformFee,
           workerEarning,
           disbursementOperationId: operationId,
-          disbursementAttemptNo: (settlement.disbursementAttemptNo ?? 0) + 1,
+          disbursementAttemptNo: nextAttemptNo,
           disbursementDispatchedAt: now,
           orderClaimId: claimPrep.claimId,
           failureReason: null,
@@ -542,6 +638,7 @@ export class SettlementDisbursementService {
         payment,
         settlement: processingSettlement,
         operationId,
+        attemptNo: nextAttemptNo,
         claimId: claimPrep.claimId,
         snapshot: { grossAmount: netGross, platformFee, workerEarning },
       };
@@ -560,6 +657,7 @@ export class SettlementDisbursementService {
     let walletRes: WalletCallResult<Record<string, unknown>> =
       await this.wallet.disburseSettlement({
         paymentId: prepared.payment.id,
+        attemptNo: prepared.attemptNo,
         workerUserId: prepared.payment.workerUserId,
         grossAmount: prepared.snapshot.grossAmount.toString(),
         workerEarning: prepared.snapshot.workerEarning.toString(),

@@ -121,6 +121,7 @@ describe('WalletClient & HG-99 event/hold helpers', () => {
 
     await wallet.disburseSettlement({
       paymentId: 'pay-1',
+      attemptNo: 1,
       workerUserId: 'work-1',
       grossAmount: '350000',
       workerEarning: '315000',
@@ -132,10 +133,32 @@ describe('WalletClient & HG-99 event/hold helpers', () => {
         method: 'POST',
         body: JSON.stringify({
           paymentId: 'pay-1',
+          attemptNo: 1,
           workerUserId: 'work-1',
           grossAmount: '350000',
           workerEarning: '315000',
           platformFee: '35000',
+        }),
+      }),
+    );
+
+    await wallet.cancelSettlementOperation({
+      paymentId: 'pay-1',
+      operationId: 'settlement:pay-1:1',
+      grossAmount: '350000',
+      reason: 'Fence missing settlement lookup',
+      failureCode: 'CANCELLED_FOR_RECOVERY',
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      new URL('http://wallet-service:3011/api/v1/internal/wallets/settlements/cancel'),
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          paymentId: 'pay-1',
+          operationId: 'settlement:pay-1:1',
+          grossAmount: '350000',
+          reason: 'Fence missing settlement lookup',
+          failureCode: 'CANCELLED_FOR_RECOVERY',
         }),
       }),
     );

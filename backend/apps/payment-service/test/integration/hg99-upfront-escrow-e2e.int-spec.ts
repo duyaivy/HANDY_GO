@@ -63,6 +63,7 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
   let orderEvents: OrderEventsService;
   let refundsService: RefundsService;
   let orderPaymentConsumer: PaymentEventsConsumer;
+  let walletDebitService: PaymentDebitService;
 
   function setEnv(k: string, v: string) {
     if (!savedEnv.has(k)) savedEnv.set(k, process.env[k]);
@@ -216,11 +217,12 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
     };
 
     const ledger = new WalletLedgerService(walletDb);
+    walletDebitService = new PaymentDebitService(ledger);
     const walletMod = await Test.createTestingModule({
       controllers: [PaymentDebitController, RefundAdjustmentController],
       providers: [
         { provide: ConfigService, useValue: config },
-        { provide: PaymentDebitService, useValue: new PaymentDebitService(ledger) },
+        { provide: PaymentDebitService, useValue: walletDebitService },
         { provide: RefundAdjustmentService, useValue: new RefundAdjustmentService(ledger) },
       ],
     }).compile();
@@ -467,5 +469,70 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
     expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: workerId } })).balance).toBe(
       360000n,
     );
+  });
+
+  it('verifies PR #116 P1 #07 atomic Wallet fence under real PostgreSQL Serializable + advisory lock concurrency', async () => {
+    const customerId = randomUUID();
+    const workerId = randomUUID();
+    await walletDb.wallet.createMany({
+      data: [
+        { userId: customerId, balance: 200000n },
+        { userId: workerId, balance: 0n },
+      ],
+    });
+
+    const paymentId = randomUUID();
+    await walletDebitService.debit(customerId, {
+      paymentId,
+      attemptId: 'pg-fence-base',
+      workerUserId: workerId,
+      grossAmount: '200000',
+    });
+
+    // Race real PostgreSQL Serializable + pg_advisory_xact_lock transactions
+    const [disburseRes, fenceRes] = await Promise.allSettled([
+      walletDebitService.disburseSettlement({
+        paymentId,
+        attemptNo: 1,
+        workerUserId: workerId,
+        grossAmount: '200000',
+        workerEarning: '180000',
+        platformFee: '20000',
+      }),
+      walletDebitService.cancelSettlementOperation({
+        paymentId,
+        operationId: `settlement:${paymentId}:1`,
+        grossAmount: '200000',
+        reason: 'Real PostgreSQL advisory lock fence race test',
+      }),
+    ]);
+
+    expect(fenceRes.status).toBe('fulfilled');
+    if (fenceRes.status !== 'fulfilled') throw new Error('Expected fence to resolve');
+
+    if (fenceRes.value.outcome === 'cancelled') {
+      expect(disburseRes.status).toBe('rejected');
+      expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: workerId } })).balance).toBe(
+        0n,
+      );
+      const retry = await walletDebitService.disburseSettlement({
+        paymentId,
+        attemptNo: 2,
+        workerUserId: workerId,
+        grossAmount: '200000',
+        workerEarning: '180000',
+        platformFee: '20000',
+      });
+      expect(retry.status).toBe('completed');
+      expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: workerId } })).balance).toBe(
+        180000n,
+      );
+    } else {
+      expect(fenceRes.value.outcome).toBe('already_completed');
+      expect(disburseRes.status).toBe('fulfilled');
+      expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: workerId } })).balance).toBe(
+        180000n,
+      );
+    }
   });
 });

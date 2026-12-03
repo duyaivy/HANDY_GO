@@ -1158,6 +1158,14 @@ describe('HG-99 Cross-Service E2E Scenarios (Real NestJS HTTP + Stateful Ledger 
   let orderEventsService: OrderEventsService;
   let orderPaymentConsumer: PaymentEventsConsumer;
   let walletLedger: WalletLedgerService;
+  let walletDebitService: PaymentDebitService;
+  let sharedTestConfig: {
+    internalServiceSecret: string;
+    apiPrefix: string;
+    upstreamTimeoutMs: number;
+    getUrl: (key: string) => string;
+    get: (key: string) => string | undefined;
+  };
 
   async function drainEvents() {
     let progressed = true;
@@ -1283,12 +1291,14 @@ describe('HG-99 Cross-Service E2E Scenarios (Real NestJS HTTP + Stateful Ledger 
       get: (key: string) =>
         key === 'INTERNAL_SERVICE_SECRET' ? SECRET : undefined,
     };
+    sharedTestConfig = sharedConfig;
+    walletDebitService = new PaymentDebitService(walletLedger);
 
     const walletMod = await Test.createTestingModule({
       controllers: [PaymentDebitController, RefundAdjustmentController],
       providers: [
         { provide: ConfigService, useValue: sharedConfig },
-        { provide: PaymentDebitService, useValue: new PaymentDebitService(walletLedger) },
+        { provide: PaymentDebitService, useValue: walletDebitService },
         { provide: RefundAdjustmentService, useValue: new RefundAdjustmentService(walletLedger) },
       ],
     }).compile();
@@ -2272,5 +2282,311 @@ describe('HG-99 Cross-Service E2E Scenarios (Real NestJS HTTP + Stateful Ledger 
     expect(await settlementDisbursement.processDueSettlements(20, new Date(Date.now() + 120_000))).toBe(1);
     expect(s2!.status).toBe('settled');
     expect(await walletBalance({ userId: w2 })).toBe(180000n);
+  });
+
+  it('Scenario 12 (PR #116 P1 #07): POST timeout -> GET 404 missing -> atomic Wallet fence defeats late commit before dispute/refund AND detects late commit winning lock before fence', async () => {
+    const origDisburse = walletDebitService.disburseSettlement.bind(walletDebitService);
+    const origWalletFindUnique = walletStore.prisma.wallet.findUnique;
+
+    try {
+      // 12a: POST attempt 1 hangs past WalletClient timeout -> GET 404 missing ->
+      // active refund starts -> Wallet fence writes tombstone & releases Order claim ->
+      // customer opens dispute -> stalled late attempt 1 fails 409 -> refund recovers from ORDER_ESCROW (Branch B)!
+      const c1 = randomUUID();
+      const w1 = randomUUID();
+      await walletStore.prisma.wallet.create({ data: { userId: c1, balance: 300000n } });
+      await walletStore.prisma.wallet.create({ data: { userId: w1, balance: 0n } });
+      const o1 = await createOrderThroughProposal(c1, w1, 200000);
+      await ordersService.confirmReadiness(o1.id, w1);
+      const p1 = await paymentOrders.open(c1, { orderId: o1.id, method: 'point' });
+      await paymentOrders.payWithPoints(c1, p1.id);
+      await drainEvents();
+      await ordersService.start(o1.id, w1);
+      await ordersService.addEvidence(o1.id, w1, {
+        mediaType: 'image',
+        mediaUrl: 'https://cdn.example.com/w12a.jpg',
+      });
+      await ordersService.finish(o1.id, w1);
+      await ordersService.confirmCompletion(o1.id, c1);
+      await drainEvents();
+      await new Promise((r) => setTimeout(r, HOLD_MS + 40));
+
+      let p1DisburseEntered!: () => void;
+      const p1EnteredPromise = new Promise<void>((resolve) => {
+        p1DisburseEntered = resolve;
+      });
+      let releaseP1LateDisburse!: () => void;
+      const p1HoldPromise = new Promise<void>((resolve) => {
+        releaseP1LateDisburse = resolve;
+      });
+      let p1LateOutcome: Promise<unknown> | null = null;
+
+      walletDebitService.disburseSettlement = (async (dto: any) => {
+        if (dto.paymentId === p1.id && dto.attemptNo === 1) {
+          p1DisburseEntered();
+          const exec = (async () => {
+            await p1HoldPromise;
+            return origDisburse(dto);
+          })();
+          p1LateOutcome = exec.catch((err) => err);
+          return exec;
+        }
+        return origDisburse(dto);
+      }) as typeof walletDebitService.disburseSettlement;
+
+      sharedTestConfig.upstreamTimeoutMs = 250;
+      const sweep1P1 = await settlementDisbursement.processDueSettlements(20, new Date());
+      await p1EnteredPromise;
+      sharedTestConfig.upstreamTimeoutMs = 3000;
+
+      expect(sweep1P1).toBe(0);
+      const s1 = await paymentStore.client.paymentSettlement.findUnique({
+        where: { paymentId: p1.id },
+      });
+      expect(s1?.status).toBe('processing');
+      expect(s1?.disbursementOperationId).toBe(`settlement:${p1.id}:1`);
+      expect(orderStore.orders.get(o1.id)!.settlementClaimState).toBe('claimed');
+
+      // While processing (not fenced yet), dispute() is still blocked 409 SETTLEMENT_IN_PROGRESS
+      await expect(
+        ordersService.dispute(o1.id, c1, { reason: 'Kiểm tra chặn trong lúc đang processing' }),
+      ).rejects.toMatchObject({ status: 409 });
+
+      // Pending refund created before Sweep 2 so Sweep 2 stays pending (not immediately re-dispatching attempt 2)
+      const pendingRefund = await paymentStore.client.refund.create({
+        data: {
+          paymentId: p1.id,
+          requestedByUserId: c1,
+          amountVnd: 200000n,
+          reason: 'Refund while uncertain settlement is awaiting fence',
+          idempotencyKey: `s12a-refund-${o1.id}`,
+          approvedByUserId: adminId,
+          approvedAt: new Date(),
+          status: 'needs_review',
+        },
+      });
+
+      // Sweep 2 while late POST attempt 1 is STILL stalled before Wallet lock:
+      // GET returns 404 missing -> Payment runs real HTTP POST /settlements/cancel -> returns cancelled ->
+      // resets s1 to pending (does not re-dispatch due to active refund) and releases Order claim!
+      expect(
+        await settlementDisbursement.processDueSettlements(
+          20,
+          new Date(Date.now() + 60_000),
+        ),
+      ).toBe(0);
+      expect(s1?.status).toBe('pending');
+      expect(orderStore.orders.get(o1.id)!.settlementClaimState).toBe('none');
+
+      // Customer opens dispute after fence released claim -> order.disputed freezes settlement
+      await ordersService.dispute(o1.id, c1, { reason: 'Tranh chấp sau khi fence giải phóng claim' });
+      await drainEvents();
+      expect(s1?.disputeFrozenAt).not.toBeNull();
+
+      // Release stalled late attempt 1 -> hits Wallet advisory lock, sees failed tombstone, and rejects 409!
+      releaseP1LateDisburse();
+      const lateErr1 = (await p1LateOutcome) as { status?: number } | null;
+      expect(lateErr1?.status).toBe(409);
+      expect(await walletBalance({ userId: w1 })).toBe(0n);
+
+      // Execute pending refund -> recovers full 200k directly from ORDER_ESCROW (Branch B) and cancels settlement
+      await refundsService.execute(pendingRefund.id);
+      await drainEvents();
+      expect(await walletBalance({ userId: c1 })).toBe(300000n);
+      expect(await walletBalance({ userId: w1 })).toBe(0n);
+      expect(s1?.status).toBe('cancelled');
+
+      // 12b: POST times out -> GET returns 404 -> in-flight POST enters Wallet lock BEFORE fence ->
+      // fence observes completed transfer (already_completed) -> Payment finalizes settled + Branch C refund works!
+      const c2 = randomUUID();
+      const w2 = randomUUID();
+      await walletStore.prisma.wallet.create({ data: { userId: c2, balance: 300000n } });
+      await walletStore.prisma.wallet.create({ data: { userId: w2, balance: 0n } });
+      const o2 = await createOrderThroughProposal(c2, w2, 200000);
+      await ordersService.confirmReadiness(o2.id, w2);
+      const p2 = await paymentOrders.open(c2, { orderId: o2.id, method: 'point' });
+      await paymentOrders.payWithPoints(c2, p2.id);
+      await drainEvents();
+      await ordersService.start(o2.id, w2);
+      await ordersService.addEvidence(o2.id, w2, {
+        mediaType: 'image',
+        mediaUrl: 'https://cdn.example.com/w12b.jpg',
+      });
+      await ordersService.finish(o2.id, w2);
+      await ordersService.confirmCompletion(o2.id, c2);
+      await drainEvents();
+      await new Promise((r) => setTimeout(r, HOLD_MS + 40));
+
+      let p2DisburseEntered!: () => void;
+      const p2EnteredPromise = new Promise<void>((resolve) => {
+        p2DisburseEntered = resolve;
+      });
+      let releaseP2PreLock!: () => void;
+      const p2PreLockHold = new Promise<void>((resolve) => {
+        releaseP2PreLock = resolve;
+      });
+      let p2InsideLock!: () => void;
+      const p2InsideLockPromise = new Promise<void>((resolve) => {
+        p2InsideLock = resolve;
+      });
+      let releaseP2Commit!: () => void;
+      const p2CommitHold = new Promise<void>((resolve) => {
+        releaseP2Commit = resolve;
+      });
+
+      walletDebitService.disburseSettlement = (async (dto: any) => {
+        if (dto.paymentId === p2.id && dto.attemptNo === 1) {
+          p2DisburseEntered();
+          await p2PreLockHold;
+          return origDisburse(dto);
+        }
+        return origDisburse(dto);
+      }) as typeof walletDebitService.disburseSettlement;
+
+      let holdP2InTx = true;
+      walletStore.prisma.wallet.findUnique = async (args: any) => {
+        const res = await origWalletFindUnique(args);
+        if (holdP2InTx && args?.where?.userId === w2) {
+          holdP2InTx = false;
+          p2InsideLock();
+          await p2CommitHold;
+        }
+        return res;
+      };
+
+      sharedTestConfig.upstreamTimeoutMs = 250;
+      expect(await settlementDisbursement.processDueSettlements(20, new Date())).toBe(0);
+      await p2EnteredPromise;
+      sharedTestConfig.upstreamTimeoutMs = 3000;
+
+      const s2 = await paymentStore.client.paymentSettlement.findUnique({
+        where: { paymentId: p2.id },
+      });
+      expect(s2?.status).toBe('processing');
+
+      // Let in-flight POST acquire Wallet lock first, pausing right before commit
+      releaseP2PreLock();
+      await p2InsideLockPromise;
+
+      // Trigger reconciliation while POST holds lock (GET sees 404 missing, then POST /cancel queues behind lock!)
+      const sweep2P2Promise = settlementDisbursement.processDueSettlements(
+        20,
+        new Date(Date.now() + 60_000),
+      );
+      await new Promise((r) => setTimeout(r, 30));
+      releaseP2Commit();
+
+      expect(await sweep2P2Promise).toBe(1);
+      expect(s2?.status).toBe('settled');
+      expect(orderStore.orders.get(o2.id)!.settlementClaimState).toBe('settled');
+      expect(await walletBalance({ userId: w2 })).toBe(180000n);
+
+      // Post-settlement dispute & 100k refund recovers proportionally via Branch C (no double payout!)
+      await ordersService.dispute(o2.id, c2, { reason: 'Khiếu nại sau khi late commit đã giải ngân' });
+      await ordersService.resolveCompletedDispute(
+        o2.id,
+        adminId,
+        {
+          action: 'refund',
+          refundAmountVnd: '100000',
+          resolutionNote: 'Hoàn 50% hậu giải ngân',
+          idempotencyKey: `s12b-refund-${o2.id}`,
+        },
+        ['Admin'],
+      );
+      await drainEvents();
+      expect(await walletBalance({ userId: c2 })).toBe(200000n); // 300k - 200k + 100k
+      expect(await walletBalance({ userId: w2 })).toBe(90000n); // 180k - 90k
+
+      // 12c: Ready settlement where attempt 1 times out -> Sweep 2 fences attempt 1 AND immediately dispatches attempt 2 ->
+      // stalled late attempt 1 wakes up later and rejects 409 without double payout, while post-settlement Branch C refund uses attempt 2!
+      const c3 = randomUUID();
+      const w3 = randomUUID();
+      await walletStore.prisma.wallet.create({ data: { userId: c3, balance: 300000n } });
+      await walletStore.prisma.wallet.create({ data: { userId: w3, balance: 0n } });
+      const o3 = await createOrderThroughProposal(c3, w3, 200000);
+      await ordersService.confirmReadiness(o3.id, w3);
+      const p3 = await paymentOrders.open(c3, { orderId: o3.id, method: 'point' });
+      await paymentOrders.payWithPoints(c3, p3.id);
+      await drainEvents();
+      await ordersService.start(o3.id, w3);
+      await ordersService.addEvidence(o3.id, w3, {
+        mediaType: 'image',
+        mediaUrl: 'https://cdn.example.com/w12c.jpg',
+      });
+      await ordersService.finish(o3.id, w3);
+      await ordersService.confirmCompletion(o3.id, c3);
+      await drainEvents();
+      await new Promise((r) => setTimeout(r, HOLD_MS + 40));
+
+      let p3DisburseEntered!: () => void;
+      const p3EnteredPromise = new Promise<void>((resolve) => {
+        p3DisburseEntered = resolve;
+      });
+      let releaseP3LateAttempt1!: () => void;
+      const p3HoldPromise = new Promise<void>((resolve) => {
+        releaseP3LateAttempt1 = resolve;
+      });
+      let p3LateOutcome: Promise<unknown> | null = null;
+
+      walletDebitService.disburseSettlement = (async (dto: any) => {
+        if (dto.paymentId === p3.id && dto.attemptNo === 1) {
+          p3DisburseEntered();
+          const exec = (async () => {
+            await p3HoldPromise;
+            return origDisburse(dto);
+          })();
+          p3LateOutcome = exec.catch((err) => err);
+          return exec;
+        }
+        return origDisburse(dto);
+      }) as typeof walletDebitService.disburseSettlement;
+
+      sharedTestConfig.upstreamTimeoutMs = 250;
+      expect(await settlementDisbursement.processDueSettlements(20, new Date())).toBe(0);
+      await p3EnteredPromise;
+      sharedTestConfig.upstreamTimeoutMs = 3000;
+
+      // Sweep 2 fences attempt 1 AND dispatches attempt 2 -> settled once (180k)
+      expect(
+        await settlementDisbursement.processDueSettlements(
+          20,
+          new Date(Date.now() + 60_000),
+        ),
+      ).toBe(1);
+      const s3 = await paymentStore.client.paymentSettlement.findUnique({
+        where: { paymentId: p3.id },
+      });
+      expect(s3?.status).toBe('settled');
+      expect(s3?.disbursementOperationId).toBe(`settlement:${p3.id}:2`);
+      expect(await walletBalance({ userId: w3 })).toBe(180000n);
+
+      // Stalled attempt 1 finally wakes up -> rejected 409, zero double payout
+      releaseP3LateAttempt1();
+      const lateErr3 = (await p3LateOutcome) as { status?: number } | null;
+      expect(lateErr3?.status).toBe(409);
+      expect(await walletBalance({ userId: w3 })).toBe(180000n);
+
+      // Post-settlement dispute refund resolves via attempt 2 (Branch C)
+      await ordersService.dispute(o3.id, c3, { reason: 'Kiểm tra Branch C qua attempt 2' });
+      await ordersService.resolveCompletedDispute(
+        o3.id,
+        adminId,
+        {
+          action: 'refund',
+          refundAmountVnd: '100000',
+          resolutionNote: 'Hoàn 50% từ attempt 2',
+          idempotencyKey: `s12c-refund-${o3.id}`,
+        },
+        ['Admin'],
+      );
+      await drainEvents();
+      expect(await walletBalance({ userId: c3 })).toBe(200000n);
+      expect(await walletBalance({ userId: w3 })).toBe(90000n);
+    } finally {
+      walletDebitService.disburseSettlement = origDisburse;
+      walletStore.prisma.wallet.findUnique = origWalletFindUnique;
+      sharedTestConfig.upstreamTimeoutMs = 3000;
+    }
   });
 });

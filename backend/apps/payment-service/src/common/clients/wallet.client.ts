@@ -28,6 +28,17 @@ export interface WalletRefundCancelResult {
   idempotentReplay?: boolean;
 }
 
+export interface WalletSettlementCancelResult {
+  outcome: 'cancelled' | 'already_completed';
+  operationId: string;
+  transferId?: string;
+  kind?: string;
+  status: string;
+  amount?: string;
+  failureCode?: string;
+  idempotentReplay?: boolean;
+}
+
 @Injectable()
 export class WalletClient {
   private readonly logger = new Logger(WalletClient.name);
@@ -52,12 +63,27 @@ export class WalletClient {
 
   disburseSettlement(body: {
     paymentId: string;
+    attemptNo?: number;
     workerUserId: string;
     grossAmount: string;
     workerEarning: string;
     platformFee: string;
   }) {
     return this.post('/internal/wallets/settlements/disburse', body);
+  }
+
+  cancelSettlementOperation(body: {
+    paymentId: string;
+    operationId: string;
+    grossAmount: string;
+    reason: string;
+    failureCode?: string;
+  }) {
+    return this.call<WalletSettlementCancelResult>(
+      'POST',
+      '/internal/wallets/settlements/cancel',
+      body,
+    );
   }
 
   async getOperation(operationId: string): Promise<WalletCallResult<WalletOperationStatus> | { outcome: 'missing' }> {
