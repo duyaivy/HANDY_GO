@@ -5,6 +5,8 @@ export type ServiceResType = {
   description: string | null;
   iconUrl: string | null;
   isActive: boolean;
+  basePriceMin?: string | null;
+  basePriceMax?: string | null;
   createdAt: string;
   updatedAt: string;
   category: {
@@ -21,11 +23,7 @@ export type CreateServiceBodyType = {
   description: string | null;
   iconUrl: string | null;
   isActive: boolean;
+  basePriceMin?: number;
+  basePriceMax?: number;
 };
-export type UpdateServiceBodyType = {
-  categoryId: string;
-  name: string;
-  description: string | null;
-  iconUrl: string | null;
-  isActive: boolean;
-};
+export type UpdateServiceBodyType = Partial<CreateServiceBodyType>;

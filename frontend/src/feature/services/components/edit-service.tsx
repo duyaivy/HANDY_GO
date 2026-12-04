@@ -2,6 +2,10 @@
   "use client";
 
   import React, { useRef, useState } from "react";
+    import ServicePriceFields from "./service-price-fields";
+    import { validateServicePrices, hasValidServicePrices, type PriceErrors } from "../utils/service-price";
+    import type { UpdateServiceBodyType } from "../schema/service.schema";
+
   import { ArrowUp, X, Wrench } from "lucide-react";
   import { ServiceCategory, ServiceItem } from "../types";
   import { useUpdateServiceMutation } from "../hooks/use-services";
@@ -27,6 +31,9 @@
     const [selectedFile, setSelectedFile] = useState<File | null>(null);
     const [isActive, setIsActive] = useState(service?.isActive ?? true);
     const [error, setError] = useState("");
+    const [basePriceMin, setBasePriceMin] = useState(service?.basePriceMin ?? "");
+    const [basePriceMax, setBasePriceMax] = useState(service?.basePriceMax ?? "");
+    const [priceErrors, setPriceErrors] = useState<PriceErrors>({});
 
     const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -80,6 +87,11 @@
       }
 
       setError("");
+      const priceChanged = basePriceMin !== (service.basePriceMin ?? "") || basePriceMax !== (service.basePriceMax ?? "");
+      const activating = isActive && !service.isActive;
+      const errors = priceChanged || activating ? validateServicePrices(basePriceMin, basePriceMax, true) : {};
+      setPriceErrors(errors);
+      if (Object.keys(errors).length) return;
 
       try {
         // Giữ URL ảnh cũ nếu không chọn ảnh mới
@@ -97,16 +109,18 @@
         }
 
         // PATCH cập nhật Service
-        await updateService.mutateAsync({
-          id: service.id,
-          body: {
-            name: name.trim(),
-            categoryId,
-            description: description.trim() || null,
-            iconUrl: uploadedIconUrl,
-            isActive,
-          },
-        });
+        const body: UpdateServiceBodyType = {};
+        if (name.trim() !== service.name) body.name = name.trim();
+        if (categoryId !== service.categoryId) body.categoryId = categoryId;
+        if ((description.trim() || null) !== service.description) body.description = description.trim() || null;
+        if (uploadedIconUrl !== service.iconUrl) body.iconUrl = uploadedIconUrl;
+        if (isActive !== service.isActive) body.isActive = isActive;
+        if (priceChanged) {
+          const repair = !hasValidServicePrices(service.basePriceMin, service.basePriceMax);
+          if (repair || Number(basePriceMin) !== Number(service.basePriceMin)) body.basePriceMin = Number(basePriceMin);
+          if (repair || Number(basePriceMax) !== Number(service.basePriceMax)) body.basePriceMax = Number(basePriceMax);
+        }
+        if (Object.keys(body).length) await updateService.mutateAsync({ id: service.id, body });
 
         onClose();
       } catch (error) {
@@ -239,6 +253,8 @@
               />
             </div>
 
+            <ServicePriceFields min={basePriceMin} max={basePriceMax} onMinChange={value => { setBasePriceMin(value); setPriceErrors({}); }} onMaxChange={value => { setBasePriceMax(value); setPriceErrors({}); }} errors={priceErrors} disabled={isSubmitting} required={(isActive && !service.isActive) || basePriceMin !== (service.basePriceMin ?? "") || basePriceMax !== (service.basePriceMax ?? "")} />
+            {!hasValidServicePrices(service.basePriceMin, service.basePriceMax) && <p className="text-xs text-amber-700">Dịch vụ chưa có khoảng giá hợp lệ. Có thể chỉnh sửa thông tin khác mà không đổi giá hoặc trạng thái.</p>}
             {/* TRẠNG THÁI */}
             <div>
               <label className="mb-2 block text-xs font-bold text-slate-700">

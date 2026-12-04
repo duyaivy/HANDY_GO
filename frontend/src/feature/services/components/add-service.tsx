@@ -1,6 +1,9 @@
 "use client";
 
 import React, { useRef, useState } from "react";
+  import ServicePriceFields from "./service-price-fields";
+  import { validateServicePrices, type PriceErrors } from "../utils/service-price";
+
 import { ArrowUp, X, Wrench } from "lucide-react";
 import { ServiceCategory } from "../types";
 import { useCreateServiceMutation } from "../hooks/use-services";
@@ -24,6 +27,9 @@ export default function AddServiceModal({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isActive, setIsActive] = useState(true);
   const [error, setError] = useState("");
+  const [basePriceMin, setBasePriceMin] = useState("");
+  const [basePriceMax, setBasePriceMax] = useState("");
+  const [priceErrors, setPriceErrors] = useState<PriceErrors>({});
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -73,6 +79,9 @@ export default function AddServiceModal({
     }
 
     setError("");
+    const errors = validateServicePrices(basePriceMin, basePriceMax, isActive);
+    setPriceErrors(errors);
+    if (Object.keys(errors).length) return;
 
     try {
       let iconUrl: string | null = null;
@@ -95,6 +104,7 @@ export default function AddServiceModal({
         description: description.trim() || null,
         iconUrl,
         isActive,
+        ...(basePriceMin && basePriceMax ? { basePriceMin: Number(basePriceMin), basePriceMax: Number(basePriceMax) } : {}),
       });
 
       // 3. Reset form sau khi thành công
@@ -104,6 +114,9 @@ export default function AddServiceModal({
       setPreviewImage("");
       setSelectedFile(null);
       setIsActive(true);
+      setBasePriceMin("");
+      setBasePriceMax("");
+      setPriceErrors({});
       setError("");
 
       if (fileInputRef.current) {
@@ -245,7 +258,9 @@ export default function AddServiceModal({
             />
           </div>
 
-          {/* TRẠNG THÁI */}
+          <ServicePriceFields min={basePriceMin} max={basePriceMax} onMinChange={value => { setBasePriceMin(value); setPriceErrors({}); }} onMaxChange={value => { setBasePriceMax(value); setPriceErrors({}); }} errors={priceErrors} disabled={isSubmitting} required={isActive || !!basePriceMin || !!basePriceMax} />
+            
+            {/* TRẠNG THÁI */}
           <div>
             <label className="mb-2 block text-xs font-bold text-slate-700">
               Trạng thái
