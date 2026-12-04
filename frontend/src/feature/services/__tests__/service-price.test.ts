@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { HttpError } from "@/shared/api/http";
 import { ServiceItem } from "../types";
 import {
@@ -7,8 +7,10 @@ import {
   UNCONFIGURED_PRICE_LABEL,
   extractServiceApiError,
   formatServicePriceVnd,
+  hasServiceBaselineChanged,
   hasValidConfiguredPricePair,
   parseServicePriceInput,
+  resolveCachedImageUpload,
   resolveConflictBaselineState,
   validateAndBuildCreateServiceBody,
   validateAndBuildEditServiceBody,
@@ -512,7 +514,7 @@ describe("service-price utilities", () => {
       );
     });
 
-    it("maps 400 INVALID_CATALOG_PRICE_RANGE to basePriceMax inline error", () => {
+    it("maps 400 INVALID_CATALOG_PRICE_RANGE to basePriceMax inline error with shouldRefresh=true (P2-02)", () => {
       const rangeErr = new HttpError({
         status: 400,
         payload: {
@@ -524,6 +526,29 @@ describe("service-price utilities", () => {
       expect(rangeParsed.fieldErrors.basePriceMax).toBe(
         "Khoảng giá không hợp lệ",
       );
+      expect(rangeParsed.shouldRefresh).toBe(true);
+      expect(rangeParsed.isPriceRangeError).toBe(true);
+    });
+
+    it("detects baseline changes accurately via hasServiceBaselineChanged", () => {
+      expect(
+        hasServiceBaselineChanged(configuredService, {
+          ...configuredService,
+          basePriceMin: "0150000",
+        }),
+      ).toBe(false);
+      expect(
+        hasServiceBaselineChanged(configuredService, {
+          ...configuredService,
+          basePriceMax: "300000",
+        }),
+      ).toBe(true);
+      expect(
+        hasServiceBaselineChanged(baseLegacyService, {
+          ...baseLegacyService,
+          basePriceMin: "0",
+        }),
+      ).toBe(true);
     });
 
     it("maps 400 VALIDATION_ERROR fieldErrors for all fields", () => {
@@ -572,6 +597,45 @@ describe("service-price utilities", () => {
           basePriceMax: "150000",
         }),
       ).toBe(false);
+    });
+  });
+
+  describe("resolveCachedImageUpload (P3-01)", () => {
+    it("reuses cached URL for identical File and calls upload again for new File", async () => {
+      const fileA = new File(["a"], "a.png", { type: "image/png" });
+      const fileB = new File(["b"], "b.png", { type: "image/png" });
+      const upload = vi
+        .fn()
+        .mockResolvedValueOnce({
+          payload: { data: { url: "https://cdn.example.com/a.png" } },
+        })
+        .mockResolvedValueOnce({
+          payload: { data: { url: "https://cdn.example.com/b.png" } },
+        });
+
+      const first = await resolveCachedImageUpload({
+        selectedFile: fileA,
+        cache: null,
+        upload,
+      });
+      expect(first.url).toBe("https://cdn.example.com/a.png");
+      expect(upload).toHaveBeenCalledTimes(1);
+
+      const retry = await resolveCachedImageUpload({
+        selectedFile: fileA,
+        cache: first.nextCache,
+        upload,
+      });
+      expect(retry.url).toBe("https://cdn.example.com/a.png");
+      expect(upload).toHaveBeenCalledTimes(1);
+
+      const changed = await resolveCachedImageUpload({
+        selectedFile: fileB,
+        cache: first.nextCache,
+        upload,
+      });
+      expect(changed.url).toBe("https://cdn.example.com/b.png");
+      expect(upload).toHaveBeenCalledTimes(2);
     });
   });
 });

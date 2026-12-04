@@ -9,11 +9,14 @@ import { useUpdateServiceMutation } from "../hooks/use-services";
 import { useUploadImage } from "@/feature/uploads/hooks/use-upload";
 import ServicePriceFields from "./service-price-fields";
 import {
+  CachedImageUpload,
   ServiceFormFieldErrors,
   ServiceFormFieldName,
   extractServiceApiError,
   formatServicePriceVnd,
+  hasServiceBaselineChanged,
   parseStoredPriceNumber,
+  resolveCachedImageUpload,
   resolveConflictBaselineState,
   toEditablePriceString,
   validateAndBuildEditServiceBody,
@@ -65,6 +68,7 @@ export default function EditServiceModal({
     useState<ConflictResolutionState | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const uploadedImageCacheRef = useRef<CachedImageUpload | null>(null);
   const isMountedRef = useRef(true);
 
   useEffect(() => {
@@ -96,7 +100,13 @@ export default function EditServiceModal({
 
   if (!isOpen || !activeBaseline) return null;
 
-  const fetchLatestBaseline = async (conflictMessage: string) => {
+  const fetchLatestBaseline = async (
+    conflictMessage: string,
+    options?: {
+      isPriceRangeError?: boolean;
+      rangeFieldErrors?: ServiceFormFieldErrors;
+    },
+  ) => {
     setConflictState({ status: "loading", message: conflictMessage });
     void queryClient.invalidateQueries({ queryKey: ["services"] });
 
@@ -107,6 +117,16 @@ export default function EditServiceModal({
       const latest = response.payload?.data;
       if (!latest) {
         throw new Error("Không nhận được dữ liệu dịch vụ mới nhất.");
+      }
+
+      if (
+        options?.isPriceRangeError &&
+        !hasServiceBaselineChanged(activeBaseline, latest)
+      ) {
+        setConflictState(null);
+        setFieldErrors(options.rangeFieldErrors ?? {});
+        setError(conflictMessage);
+        return;
       }
 
       const merged = resolveConflictBaselineState({
@@ -157,6 +177,13 @@ export default function EditServiceModal({
     }
   };
 
+  const handleClose = () => {
+    uploadedImageCacheRef.current = null;
+    setSelectedFile(null);
+    setConflictState(null);
+    onClose();
+  };
+
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
 
@@ -168,6 +195,7 @@ export default function EditServiceModal({
       return;
     }
 
+    uploadedImageCacheRef.current = null;
     setSelectedFile(file);
     setError("");
 
@@ -216,16 +244,15 @@ export default function EditServiceModal({
     try {
       const patchBody = { ...validation.body };
 
-      // Chỉ upload và gửi iconUrl khi người dùng thay ảnh mới
+      // Chỉ upload và gửi iconUrl khi người dùng thay ảnh mới; tái sử dụng URL đã cache khi retry
       if (selectedFile) {
-        const uploadResponse = await uploadImage.mutateAsync(selectedFile);
-        const uploadedIconUrl = uploadResponse.payload.data.url;
-
-        if (!uploadedIconUrl) {
-          throw new Error("Không nhận được URL ảnh từ Backend.");
-        }
-
-        patchBody.iconUrl = uploadedIconUrl;
+        const resolved = await resolveCachedImageUpload({
+          selectedFile,
+          cache: uploadedImageCacheRef.current,
+          upload: uploadImage.mutateAsync,
+        });
+        uploadedImageCacheRef.current = resolved.nextCache;
+        patchBody.iconUrl = resolved.url;
       }
 
       // PATCH cập nhật Service (không auto-retry khi 409)
@@ -234,6 +261,8 @@ export default function EditServiceModal({
         body: patchBody,
       });
 
+      uploadedImageCacheRef.current = null;
+      setSelectedFile(null);
       setConflictState(null);
       onClose();
     } catch (err) {
@@ -243,8 +272,11 @@ export default function EditServiceModal({
         "Cập nhật dịch vụ thất bại. Vui lòng thử lại.",
       );
 
-      if (parsed.conflictType === "concurrent_update") {
-        await fetchLatestBaseline(parsed.formError);
+      if (parsed.conflictType === "concurrent_update" || parsed.isPriceRangeError) {
+        await fetchLatestBaseline(parsed.formError, {
+          isPriceRangeError: parsed.isPriceRangeError,
+          rangeFieldErrors: parsed.fieldErrors,
+        });
         return;
       }
 
@@ -273,7 +305,7 @@ export default function EditServiceModal({
       <button
         type="button"
         aria-label="Đóng modal"
-        onClick={onClose}
+        onClick={handleClose}
         disabled={isSubmitting || isConflictLoading}
         className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
       />
@@ -287,7 +319,7 @@ export default function EditServiceModal({
 
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleClose}
               disabled={isSubmitting || isConflictLoading}
               className="rounded-full p-1 text-slate-400 hover:bg-slate-100 disabled:opacity-50"
             >
@@ -653,7 +685,7 @@ export default function EditServiceModal({
             <div className="flex justify-end gap-3 border-t border-slate-100 pt-4">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleClose}
                 disabled={isSubmitting || isConflictLoading}
                 className="rounded-xl border border-slate-200 px-5 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >

@@ -574,11 +574,81 @@ function isDuplicateServiceName409(
   );
 }
 
+export interface CachedImageUpload {
+  file: File;
+  url: string;
+}
+
+/**
+ * Reuses a previously uploaded URL when retrying submission with the exact same File,
+ * preventing duplicate uploads to storage after failed POST/PATCH attempts.
+ */
+export async function resolveCachedImageUpload(params: {
+  selectedFile: File | null;
+  cache: CachedImageUpload | null;
+  upload: (file: File) => Promise<{ payload: { data: { url: string } } }>;
+}): Promise<{ url: string | null; nextCache: CachedImageUpload | null }> {
+  const { selectedFile, cache, upload } = params;
+
+  if (!selectedFile) {
+    return { url: null, nextCache: null };
+  }
+
+  if (cache && cache.file === selectedFile) {
+    return { url: cache.url, nextCache: cache };
+  }
+
+  const uploadResponse = await upload(selectedFile);
+  const url = uploadResponse.payload.data.url;
+
+  if (!url) {
+    throw new Error("Không nhận được URL ảnh từ Backend.");
+  }
+
+  return {
+    url,
+    nextCache: { file: selectedFile, url },
+  };
+}
+
 export interface ExtractedServiceError {
   formError: string;
   fieldErrors: ServiceFormFieldErrors;
   shouldRefresh: boolean;
   conflictType?: "concurrent_update" | "duplicate_name";
+  isPriceRangeError?: boolean;
+}
+
+function normalizeBaselineComparablePrice(
+  value: string | number | null | undefined,
+): number | string | null {
+  const num = parseStoredPriceNumber(value);
+  if (num !== null) return num;
+  const raw = toEditablePriceString(value);
+  return raw || null;
+}
+
+/**
+ * Checks whether key editable fields on the server record differ from the form's baseline.
+ */
+export function hasServiceBaselineChanged(
+  previousBaseline: ServiceItem,
+  latestService: ServiceItem,
+): boolean {
+  const prevDesc = (previousBaseline.description ?? "").trim() || null;
+  const nextDesc = (latestService.description ?? "").trim() || null;
+
+  return (
+    previousBaseline.name.trim() !== latestService.name.trim() ||
+    previousBaseline.categoryId !== latestService.categoryId ||
+    prevDesc !== nextDesc ||
+    (previousBaseline.iconUrl ?? null) !== (latestService.iconUrl ?? null) ||
+    previousBaseline.isActive !== latestService.isActive ||
+    normalizeBaselineComparablePrice(previousBaseline.basePriceMin) !==
+      normalizeBaselineComparablePrice(latestService.basePriceMin) ||
+    normalizeBaselineComparablePrice(previousBaseline.basePriceMax) !==
+      normalizeBaselineComparablePrice(latestService.basePriceMax)
+  );
 }
 
 /**
@@ -661,7 +731,8 @@ export function extractServiceApiError(
       return {
         formError: rangeMessage,
         fieldErrors,
-        shouldRefresh: false,
+        shouldRefresh: true,
+        isPriceRangeError: true,
       };
     }
 

@@ -36,11 +36,8 @@ export default function ServicePriceFields({
       key: "basePriceMin" as const,
       id: `${idPrefix}-base-price-min`,
       errorId: `${idPrefix}-base-price-min-error`,
-      helperId: `${idPrefix}-base-price-min-helper`,
       label: "Giá báo tối thiểu",
       placeholder: "Ví dụ: 150000",
-      helperText:
-        "Mức giá bắt buộc tối thiểu đối với báo giá và giá thỏa thuận (VND).",
       value: basePriceMin,
       onChange: onBasePriceMinChange,
       error: minError,
@@ -49,11 +46,8 @@ export default function ServicePriceFields({
       key: "basePriceMax" as const,
       id: `${idPrefix}-base-price-max`,
       errorId: `${idPrefix}-base-price-max-error`,
-      helperId: `${idPrefix}-base-price-max-helper`,
       label: "Giá tham khảo tối đa",
       placeholder: "Ví dụ: 450000",
-      helperText:
-        "Chỉ là cận trên ước tính tham khảo, không phải giá trần giới hạn thợ báo giá (VND).",
       value: basePriceMax,
       onChange: onBasePriceMaxChange,
       error: maxError,
@@ -70,9 +64,7 @@ export default function ServicePriceFields({
               ? formatServicePriceVnd(parsed.value)
               : null;
 
-          const describedBy = field.error
-            ? `${field.errorId} ${field.helperId}`
-            : field.helperId;
+          const describedBy = field.error ? field.errorId : undefined;
 
           return (
             <div key={field.key}>
@@ -95,11 +87,10 @@ export default function ServicePriceFields({
                 placeholder={field.placeholder}
                 aria-invalid={Boolean(field.error)}
                 aria-describedby={describedBy}
-                className={`w-full rounded-xl border px-3.5 py-2.5 text-sm outline-none transition disabled:opacity-50 ${
-                  field.error
-                    ? "border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
-                    : "border-slate-200 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
-                }`}
+                className={`w-full rounded-xl border px-3.5 py-2.5 text-sm outline-none transition disabled:opacity-50 ${field.error
+                  ? "border-rose-400 focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
+                  : "border-slate-200 focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
+                  }`}
               />
 
               {formattedPreview && (
@@ -117,13 +108,6 @@ export default function ServicePriceFields({
                   {field.error}
                 </p>
               )}
-
-              <p
-                id={field.helperId}
-                className="mt-1 text-[11px] leading-4 text-slate-500"
-              >
-                {field.helperText}
-              </p>
             </div>
           );
         })}

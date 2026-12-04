@@ -209,6 +209,58 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
       expect(mockToastError).toHaveBeenCalledTimes(1);
     });
 
+    it("refreshes services list when status toggle receives 400 INVALID_CATALOG_PRICE_RANGE from stale row cache (P2-02)", async () => {
+      const staleDisabledWithCachedPrices: ServiceItem = {
+        ...configuredService,
+        id: "svc-stale-toggle",
+        name: "Sửa ống nước",
+        isActive: false,
+      };
+      mockUseServiceListQuery.mockReturnValue({
+        isPending: false,
+        isError: false,
+        data: {
+          data: [staleDisabledWithCachedPrices],
+          meta: { total: 1, page: 1, limit: 10, totalPages: 1 },
+        },
+      });
+      mockUpdateStatusMutateAsync.mockRejectedValueOnce(
+        new HttpError({
+          status: 400,
+          payload: {
+            statusCode: 400,
+            code: "INVALID_CATALOG_PRICE_RANGE",
+            message: "Khoảng giá dịch vụ trên hệ thống không còn hợp lệ để kích hoạt.",
+          },
+        }),
+      );
+
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+      });
+      const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+      renderWithQueryClient(<ServiceTable />, queryClient);
+
+      const actionButtons = screen.getAllByRole("button", {
+        name: "Thao tác với Sửa ống nước",
+      });
+      fireEvent.click(actionButtons[0]);
+
+      const activateMenuItem = await screen.findByRole("menuitem", {
+        name: "Kích hoạt",
+      });
+      fireEvent.click(activateMenuItem);
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Khoảng giá dịch vụ trên hệ thống không còn hợp lệ để kích hoạt.",
+      );
+      expect(mockToastError).toHaveBeenCalledWith(
+        "Khoảng giá dịch vụ trên hệ thống không còn hợp lệ để kích hoạt.",
+      );
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["services"] });
+    });
+
     it("shows prices in DetailServiceModal (VND and Chưa cấu hình)", () => {
       mockUseServiceDetailQuery.mockReturnValue({
         isPending: false,
@@ -251,8 +303,8 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
     });
   });
 
-  describe("AddServiceModal (P3-02 & P3-03)", () => {
-    it("always shows explanatory helper text below price inputs even when formatted preview or errors are shown", () => {
+  describe("AddServiceModal (P3-03)", () => {
+    it("shows live formatted VND preview below price inputs", () => {
       renderWithQueryClient(
         <AddServiceModal isOpen onClose={vi.fn()} categories={categories} />,
       );
@@ -265,14 +317,7 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
       });
 
       expect(screen.getByText("Hiển thị: 150.000 ₫")).toBeInTheDocument();
-      expect(
-        screen.getByText(
-          /Mức giá bắt buộc tối thiểu đối với báo giá và giá thỏa thuận/i,
-        ),
-      ).toBeInTheDocument();
-      expect(
-        screen.getByText(/không phải giá trần giới hạn thợ báo giá/i),
-      ).toBeInTheDocument();
+      expect(screen.getByText("Hiển thị: 450.000 ₫")).toBeInTheDocument();
     });
 
     it("renders all inline backend VALIDATION_ERROR fieldErrors (including description & isActive), clears on edit, and preserves form data", async () => {
@@ -465,6 +510,70 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
         isActive: true,
         basePriceMin: 150000,
         basePriceMax: 450000,
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("reuses uploaded image URL when retrying AddServiceModal after failed POST (P3-01)", async () => {
+      const onClose = vi.fn();
+      const file = new File(["add-img"], "add-icon.png", { type: "image/png" });
+
+      mockUploadMutateAsync.mockResolvedValueOnce({
+        payload: { data: { url: "https://cdn.example.com/add-icon.png" } },
+      });
+      mockCreateMutateAsync
+        .mockRejectedValueOnce(
+          new HttpError({
+            status: 400,
+            payload: {
+              code: "VALIDATION_ERROR",
+              message: "Dữ liệu không hợp lệ",
+              data: { fieldErrors: { name: "Tên không hợp lệ" } },
+            },
+          }),
+        )
+        .mockResolvedValueOnce({ payload: { data: {} } });
+
+      const { container } = renderWithQueryClient(
+        <AddServiceModal isOpen onClose={onClose} categories={categories} />,
+      );
+
+      const fileInput = container.querySelector(
+        'input[type="file"]',
+      ) as HTMLInputElement;
+      fireEvent.change(fileInput, { target: { files: [file] } });
+      fireEvent.change(screen.getByLabelText(/Tên dịch vụ/i), {
+        target: { value: "Dịch vụ thử" },
+      });
+      fireEvent.change(screen.getByLabelText(/Danh mục/i), {
+        target: { value: "cat-1" },
+      });
+      fireEvent.change(screen.getByLabelText(/Giá báo tối thiểu/i), {
+        target: { value: "100000" },
+      });
+      fireEvent.change(screen.getByLabelText(/Giá tham khảo tối đa/i), {
+        target: { value: "300000" },
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Thêm dịch vụ" }));
+      await waitFor(() => {
+        expect(mockCreateMutateAsync).toHaveBeenCalledTimes(1);
+      });
+      expect(mockUploadMutateAsync).toHaveBeenCalledTimes(1);
+
+      // Fix name & retry submit -> uploadImage must NOT run a second time
+      fireEvent.change(screen.getByLabelText(/Tên dịch vụ/i), {
+        target: { value: "Dịch vụ hợp lệ" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Thêm dịch vụ" }));
+
+      await waitFor(() => {
+        expect(mockCreateMutateAsync).toHaveBeenCalledTimes(2);
+      });
+      expect(mockUploadMutateAsync).toHaveBeenCalledTimes(1);
+      expect(mockCreateMutateAsync.mock.calls[1][0]).toMatchObject({
+        name: "Dịch vụ hợp lệ",
+        iconUrl: "https://cdn.example.com/add-icon.png",
       });
       expect(onClose).toHaveBeenCalledTimes(1);
     });
@@ -853,6 +962,225 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
         body: {
           iconUrl: "https://cdn.example.com/new-icon.png",
         },
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("refreshes baseline and syncs untouched max when stale max + partial min PATCH returns 400 INVALID_CATALOG_PRICE_RANGE (P2-02)", async () => {
+      const onClose = vi.fn();
+      const onServiceRefreshed = vi.fn();
+      const latestStaleMaxService: ServiceItem = {
+        ...configuredService,
+        basePriceMin: "150000",
+        basePriceMax: "300000",
+      };
+
+      mockUpdateMutateAsync.mockRejectedValueOnce(
+        new HttpError({
+          status: 400,
+          payload: {
+            statusCode: 400,
+            code: "INVALID_CATALOG_PRICE_RANGE",
+            message: "basePriceMin must be less than basePriceMax",
+          },
+        }),
+      );
+      mockDetailApi.mockResolvedValueOnce({
+        payload: { data: latestStaleMaxService },
+      });
+
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+      });
+      const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+      renderWithQueryClient(
+        <EditServiceModal
+          isOpen
+          onClose={onClose}
+          service={configuredService}
+          categories={categories}
+          onServiceRefreshed={onServiceRefreshed}
+        />,
+        queryClient,
+      );
+
+      const minInput = screen.getByLabelText(
+        /Giá báo tối thiểu/i,
+      ) as HTMLInputElement;
+      const maxInput = screen.getByLabelText(
+        /Giá tham khảo tối đa/i,
+      ) as HTMLInputElement;
+
+      // User only edits min=350000 (valid vs stale 450000, invalid vs server 300000)
+      fireEvent.change(minInput, { target: { value: "350000" } });
+      fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+
+      await waitFor(() => {
+        expect(mockDetailApi).toHaveBeenCalledWith(configuredService.id);
+      });
+
+      // Never auto-retries PATCH; refreshes query & baseline, keeps dirty min, syncs max=300000
+      expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1);
+      expect(mockUpdateMutateAsync.mock.calls[0][0]).toEqual({
+        id: configuredService.id,
+        body: { basePriceMin: 350000 },
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["services"] });
+      expect(onServiceRefreshed).toHaveBeenCalledWith(latestStaleMaxService);
+      expect(await screen.findByText("300.000 ₫")).toBeInTheDocument();
+      expect(minInput.value).toBe("350000");
+      expect(maxInput.value).toBe("300000");
+      expect(
+        screen.getByText(
+          "Giá tham khảo tối đa phải lớn hơn giá báo tối thiểu.",
+        ),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Lưu thay đổi" }),
+      ).toBeDisabled();
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("shows normal validation error without conflict lock when 400 INVALID_CATALOG_PRICE_RANGE occurs with unchanged baseline (P2-02)", async () => {
+      mockUpdateMutateAsync.mockRejectedValueOnce(
+        new HttpError({
+          status: 400,
+          payload: {
+            statusCode: 400,
+            code: "INVALID_CATALOG_PRICE_RANGE",
+            message: "Khoảng giá không đạt quy định danh mục.",
+          },
+        }),
+      );
+      mockDetailApi.mockResolvedValueOnce({
+        payload: { data: configuredService },
+      });
+
+      renderWithQueryClient(
+        <EditServiceModal
+          isOpen
+          onClose={vi.fn()}
+          service={configuredService}
+          categories={categories}
+        />,
+      );
+
+      const minInput = screen.getByLabelText(
+        /Giá báo tối thiểu/i,
+      ) as HTMLInputElement;
+      fireEvent.change(minInput, { target: { value: "200000" } });
+      fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+
+      await waitFor(() => {
+        expect(mockDetailApi).toHaveBeenCalledWith(configuredService.id);
+      });
+
+      expect(
+        document.getElementById("edit-base-price-max-error"),
+      ).toHaveTextContent("Khoảng giá không đạt quy định danh mục.");
+      expect(
+        screen.queryByText("Xung đột dữ liệu cập nhật"),
+      ).not.toBeInTheDocument();
+      expect(minInput.value).toBe("200000");
+      expect(
+        screen.getByRole("button", { name: "Lưu thay đổi" }),
+      ).not.toBeDisabled();
+    });
+
+    it("caches uploaded image URL across 409 conflict retry and invalidates cache when selecting a different file (P3-01)", async () => {
+      const onClose = vi.fn();
+      const fileA = new File(["img-a"], "icon-a.png", { type: "image/png" });
+      const fileB = new File(["img-b"], "icon-b.png", { type: "image/png" });
+
+      mockUploadMutateAsync.mockResolvedValueOnce({
+        payload: { data: { url: "https://cdn.example.com/icon-a.png" } },
+      });
+      mockUpdateMutateAsync.mockRejectedValueOnce(
+        new HttpError({
+          status: 409,
+          payload: {
+            code: "CONFLICT",
+            message: "Dịch vụ vừa được cập nhật bởi quản trị viên khác.",
+          },
+        }),
+      );
+      mockDetailApi.mockResolvedValueOnce({
+        payload: {
+          data: {
+            ...configuredService,
+            basePriceMax: "500000",
+          },
+        },
+      });
+
+      const { container } = renderWithQueryClient(
+        <EditServiceModal
+          isOpen
+          onClose={onClose}
+          service={configuredService}
+          categories={categories}
+        />,
+      );
+
+      const fileInput = container.querySelector(
+        'input[type="file"]',
+      ) as HTMLInputElement;
+      fireEvent.change(fileInput, { target: { files: [fileA] } });
+
+      // Attempt 1: uploads fileA once, PATCH throws 409
+      fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+
+      await waitFor(() => {
+        expect(mockDetailApi).toHaveBeenCalledWith(configuredService.id);
+      });
+      expect(mockUploadMutateAsync).toHaveBeenCalledTimes(1);
+      expect(mockUploadMutateAsync).toHaveBeenCalledWith(fileA);
+
+      // Confirm conflict baseline and retry with same fileA -> reuses cached URL, NO second upload
+      fireEvent.click(
+        screen.getByLabelText(
+          /Tôi đã xem dữ liệu mới nhất trên hệ thống và xác nhận lưu/i,
+        ),
+      );
+      mockUpdateMutateAsync.mockRejectedValueOnce(
+        new HttpError({
+          status: 400,
+          payload: {
+            code: "VALIDATION_ERROR",
+            message: "Thử lỗi lần hai để kiểm tra đổi file",
+          },
+        }),
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+
+      await waitFor(() => {
+        expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(2);
+      });
+      expect(mockUploadMutateAsync).toHaveBeenCalledTimes(1);
+      expect(mockUpdateMutateAsync.mock.calls[1][0]).toEqual({
+        id: configuredService.id,
+        body: { iconUrl: "https://cdn.example.com/icon-a.png" },
+      });
+
+      // Selecting a different file invalidates cache and uploads fileB
+      mockUploadMutateAsync.mockResolvedValueOnce({
+        payload: { data: { url: "https://cdn.example.com/icon-b.png" } },
+      });
+      mockUpdateMutateAsync.mockResolvedValueOnce({ payload: { data: {} } });
+
+      fireEvent.change(fileInput, { target: { files: [fileB] } });
+      fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+
+      await waitFor(() => {
+        expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(3);
+      });
+      expect(mockUploadMutateAsync).toHaveBeenCalledTimes(2);
+      expect(mockUploadMutateAsync).toHaveBeenLastCalledWith(fileB);
+      expect(mockUpdateMutateAsync.mock.calls[2][0]).toEqual({
+        id: configuredService.id,
+        body: { iconUrl: "https://cdn.example.com/icon-b.png" },
       });
       expect(onClose).toHaveBeenCalledTimes(1);
     });
