@@ -1088,6 +1088,143 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
       ).not.toBeDisabled();
     });
 
+    it("preserves range-error context when initial detail fetch fails and retry reload returns unchanged baseline (P2-02)", async () => {
+      mockUpdateMutateAsync.mockRejectedValueOnce(
+        new HttpError({
+          status: 400,
+          payload: {
+            statusCode: 400,
+            code: "INVALID_CATALOG_PRICE_RANGE",
+            message: "Khoảng giá không đạt quy định danh mục.",
+          },
+        }),
+      );
+      mockDetailApi
+        .mockRejectedValueOnce(
+          new HttpError({
+            status: 500,
+            payload: { message: "Lỗi kết nối khi tải chi tiết" },
+          }),
+        )
+        .mockResolvedValueOnce({
+          payload: { data: configuredService },
+        });
+
+      renderWithQueryClient(
+        <EditServiceModal
+          isOpen
+          onClose={vi.fn()}
+          service={configuredService}
+          categories={categories}
+        />,
+      );
+
+      const minInput = screen.getByLabelText(
+        /Giá báo tối thiểu/i,
+      ) as HTMLInputElement;
+      const submitBtn = screen.getByRole("button", { name: "Lưu thay đổi" });
+
+      fireEvent.change(minInput, { target: { value: "200000" } });
+      fireEvent.click(submitBtn);
+
+      expect(
+        await screen.findByText("Lỗi kết nối khi tải chi tiết"),
+      ).toBeInTheDocument();
+      expect(submitBtn).toBeDisabled();
+      expect(minInput.value).toBe("200000");
+
+      fireEvent.click(
+        screen.getByRole("button", { name: /Tải lại dữ liệu mới nhất/i }),
+      );
+
+      await waitFor(() => {
+        expect(mockDetailApi).toHaveBeenCalledTimes(2);
+      });
+
+      expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1);
+      expect(
+        document.getElementById("edit-base-price-max-error"),
+      ).toHaveTextContent("Khoảng giá không đạt quy định danh mục.");
+      expect(
+        screen.queryByText("Xung đột dữ liệu cập nhật"),
+      ).not.toBeInTheDocument();
+      expect(minInput.value).toBe("200000");
+      expect(submitBtn).not.toBeDisabled();
+    });
+
+    it("syncs changed baseline and keeps dirty input when retry reload after failed detail fetch returns updated server prices (P2-02)", async () => {
+      const onServiceRefreshed = vi.fn();
+      const latestChanged: ServiceItem = {
+        ...configuredService,
+        basePriceMin: "150000",
+        basePriceMax: "300000",
+      };
+
+      mockUpdateMutateAsync.mockRejectedValueOnce(
+        new HttpError({
+          status: 400,
+          payload: {
+            statusCode: 400,
+            code: "INVALID_CATALOG_PRICE_RANGE",
+            message: "basePriceMin must be less than basePriceMax",
+          },
+        }),
+      );
+      mockDetailApi
+        .mockRejectedValueOnce(
+          new HttpError({
+            status: 500,
+            payload: { message: "Lỗi mạng tạm thời" },
+          }),
+        )
+        .mockResolvedValueOnce({
+          payload: { data: latestChanged },
+        });
+
+      renderWithQueryClient(
+        <EditServiceModal
+          isOpen
+          onClose={vi.fn()}
+          service={configuredService}
+          categories={categories}
+          onServiceRefreshed={onServiceRefreshed}
+        />,
+      );
+
+      const minInput = screen.getByLabelText(
+        /Giá báo tối thiểu/i,
+      ) as HTMLInputElement;
+      const maxInput = screen.getByLabelText(
+        /Giá tham khảo tối đa/i,
+      ) as HTMLInputElement;
+      const submitBtn = screen.getByRole("button", { name: "Lưu thay đổi" });
+
+      fireEvent.change(minInput, { target: { value: "350000" } });
+      fireEvent.click(submitBtn);
+
+      expect(await screen.findByText("Lỗi mạng tạm thời")).toBeInTheDocument();
+      expect(submitBtn).toBeDisabled();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: /Tải lại dữ liệu mới nhất/i }),
+      );
+
+      await waitFor(() => {
+        expect(onServiceRefreshed).toHaveBeenCalledWith(latestChanged);
+      });
+
+      expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1);
+      expect(minInput.value).toBe("350000");
+      expect(maxInput.value).toBe("300000");
+      expect(screen.getByText("300.000 ₫")).toBeInTheDocument();
+      expect(
+        screen.getByText(
+          "Giá tham khảo tối đa phải lớn hơn giá báo tối thiểu.",
+        ),
+      ).toBeInTheDocument();
+      expect(submitBtn).toBeDisabled();
+    });
+
     it("caches uploaded image URL across 409 conflict retry and invalidates cache when selecting a different file (P3-01)", async () => {
       const onClose = vi.fn();
       const fileA = new File(["img-a"], "icon-a.png", { type: "image/png" });

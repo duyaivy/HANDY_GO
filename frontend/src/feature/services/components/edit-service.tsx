@@ -30,6 +30,11 @@ interface EditServiceModalProps {
   onServiceRefreshed?: (service: ServiceItem) => void;
 }
 
+type BaselineRefreshOptions = {
+  isPriceRangeError?: boolean;
+  rangeFieldErrors?: ServiceFormFieldErrors;
+};
+
 type ConflictResolutionState =
   | { status: "loading"; message: string }
   | {
@@ -38,7 +43,12 @@ type ConflictResolutionState =
     latestService: ServiceItem;
     acknowledged: boolean;
   }
-  | { status: "fetch_failed"; message: string; fetchError: string };
+  | {
+    status: "fetch_failed";
+    message: string;
+    fetchError: string;
+    refreshOptions?: BaselineRefreshOptions;
+  };
 
 export default function EditServiceModal({
   isOpen,
@@ -102,10 +112,7 @@ export default function EditServiceModal({
 
   const fetchLatestBaseline = async (
     conflictMessage: string,
-    options?: {
-      isPriceRangeError?: boolean;
-      rangeFieldErrors?: ServiceFormFieldErrors;
-    },
+    options?: BaselineRefreshOptions,
   ) => {
     setConflictState({ status: "loading", message: conflictMessage });
     void queryClient.invalidateQueries({ queryKey: ["services"] });
@@ -173,6 +180,7 @@ export default function EditServiceModal({
         status: "fetch_failed",
         message: conflictMessage,
         fetchError: parsedFetch.formError,
+        refreshOptions: options,
       });
     }
   };
@@ -350,7 +358,12 @@ export default function EditServiceModal({
                     <p>{conflictState.fetchError}</p>
                     <button
                       type="button"
-                      onClick={() => void fetchLatestBaseline(conflictState.message)}
+                      onClick={() =>
+                        void fetchLatestBaseline(
+                          conflictState.message,
+                          conflictState.refreshOptions,
+                        )
+                      }
                       className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
                     >
                       <RefreshCw size={13} />
