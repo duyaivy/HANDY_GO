@@ -2,10 +2,19 @@
   "use client";
 
   import React, { useRef, useState } from "react";
+  import { useQueryClient } from "@tanstack/react-query";
   import { ArrowUp, X, Wrench } from "lucide-react";
   import { ServiceCategory, ServiceItem } from "../types";
   import { useUpdateServiceMutation } from "../hooks/use-services";
   import { useUploadImage } from "@/feature/uploads/hooks/use-upload";
+  import ServicePriceFields from "./service-price-fields";
+  import {
+    ServiceFormFieldErrors,
+    ServiceFormFieldName,
+    extractServiceApiError,
+    toEditablePriceString,
+    validateAndBuildEditServiceBody,
+  } from "../utils/service-price";
 
   interface EditServiceModalProps {
     isOpen: boolean;
@@ -23,15 +32,32 @@
     const [name, setName] = useState(service?.name ?? "");
     const [categoryId, setCategoryId] = useState(service?.categoryId ?? "");
     const [description, setDescription] = useState(service?.description ?? "");
+    const [basePriceMin, setBasePriceMin] = useState(
+      toEditablePriceString(service?.basePriceMin),
+    );
+    const [basePriceMax, setBasePriceMax] = useState(
+      toEditablePriceString(service?.basePriceMax),
+    );
     const [iconUrl, setIconUrl] = useState(service?.iconUrl ?? "");
     const [selectedFile, setSelectedFile] = useState<File | null>(null);
     const [isActive, setIsActive] = useState(service?.isActive ?? true);
     const [error, setError] = useState("");
+    const [fieldErrors, setFieldErrors] = useState<ServiceFormFieldErrors>({});
 
     const fileInputRef = useRef<HTMLInputElement>(null);
 
+    const queryClient = useQueryClient();
     const updateService = useUpdateServiceMutation();
     const uploadImage = useUploadImage();
+
+    const clearFieldError = (field: ServiceFormFieldName) => {
+      setFieldErrors((prev) => {
+        if (!prev[field]) return prev;
+        const next = { ...prev };
+        delete next[field];
+        return next;
+      });
+    };
 
     const isSubmitting = updateService.isPending || uploadImage.isPending;
 
@@ -69,17 +95,25 @@
 
       if (!service || isSubmitting) return;
 
-      if (!name.trim()) {
-        setError("Vui lòng nhập tên dịch vụ.");
-        return;
-      }
+      const validation = validateAndBuildEditServiceBody({
+        service,
+        name,
+        categoryId,
+        description,
+        iconUrl: service.iconUrl ?? null,
+        isActive,
+        basePriceMinInput: basePriceMin,
+        basePriceMaxInput: basePriceMax,
+      });
 
-      if (!categoryId) {
-        setError("Vui lòng chọn danh mục.");
+      if (!validation.success) {
+        setFieldErrors(validation.fieldErrors);
+        setError(validation.formError ?? "");
         return;
       }
 
       setError("");
+      setFieldErrors({});
 
       try {
         // Giữ URL ảnh cũ nếu không chọn ảnh mới
@@ -100,25 +134,30 @@
         await updateService.mutateAsync({
           id: service.id,
           body: {
-            name: name.trim(),
-            categoryId,
-            description: description.trim() || null,
+            ...validation.body,
             iconUrl: uploadedIconUrl,
-            isActive,
           },
         });
 
         onClose();
-      } catch (error) {
-        console.error("Lỗi cập nhật dịch vụ:", error);
-
-        setError(
-          error instanceof Error
-            ? error.message
-            : "Cập nhật dịch vụ thất bại. Vui lòng thử lại.",
+      } catch (err) {
+        console.error("Lỗi cập nhật dịch vụ:", err);
+        const parsed = extractServiceApiError(
+          err,
+          "Cập nhật dịch vụ thất bại. Vui lòng thử lại.",
         );
+        setFieldErrors(parsed.fieldErrors);
+        setError(parsed.formError);
+        if (parsed.shouldRefresh) {
+          await queryClient.invalidateQueries({ queryKey: ["services"] });
+        }
       }
     };
+
+    const requirePricePair =
+      (!service.isActive && isActive) ||
+      basePriceMin.trim() !== toEditablePriceString(service.basePriceMin) ||
+      basePriceMax.trim() !== toEditablePriceString(service.basePriceMax);
 
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-4 sm:p-6">
@@ -130,7 +169,7 @@
           className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
         />
 
-        <div className="relative z-10 my-auto w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl sm:p-7">
+        <div className="relative z-10 my-auto max-h-[90vh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl sm:p-7">
           <div className="flex items-center justify-between border-b border-slate-100 pb-4">
             <h2 className="text-lg font-bold text-slate-900">
               Chỉnh sửa dịch vụ
@@ -146,7 +185,7 @@
             </button>
           </div>
 
-          <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+          <form noValidate onSubmit={handleSubmit} className="mt-5 space-y-4">
             {/* HÌNH ẢNH */}
             <div>
               <label className="mb-2 block text-xs font-bold text-slate-700">
@@ -189,31 +228,61 @@
 
             {/* TÊN DỊCH VỤ */}
             <div>
-              <label className="mb-1.5 block text-xs font-bold text-slate-700">
-                Tên dịch vụ *
+              <label
+                htmlFor="edit-service-name"
+                className="mb-1.5 block text-xs font-bold text-slate-700"
+              >
+                Tên dịch vụ <span className="text-rose-500">*</span>
               </label>
 
               <input
+                id="edit-service-name"
                 required
                 value={name}
-                onChange={(event) => setName(event.target.value)}
+                onChange={(event) => {
+                  setName(event.target.value);
+                  clearFieldError("name");
+                }}
                 disabled={isSubmitting}
-                className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm outline-none focus:border-orange-500 disabled:opacity-50"
+                aria-invalid={Boolean(fieldErrors.name)}
+                className={`w-full rounded-xl border px-4 py-2.5 text-sm outline-none disabled:opacity-50 ${
+                  fieldErrors.name
+                    ? "border-rose-400 focus:border-rose-500"
+                    : "border-slate-200 focus:border-orange-500"
+                }`}
               />
+
+              {fieldErrors.name && (
+                <p role="alert" className="mt-1 text-xs font-medium text-rose-600">
+                  {fieldErrors.name}
+                </p>
+              )}
             </div>
 
             {/* DANH MỤC */}
             <div>
-              <label className="mb-1.5 block text-xs font-bold text-slate-700">
-                Danh mục *
+              <label
+                htmlFor="edit-service-category"
+                className="mb-1.5 block text-xs font-bold text-slate-700"
+              >
+                Danh mục <span className="text-rose-500">*</span>
               </label>
 
               <select
+                id="edit-service-category"
                 required
                 value={categoryId}
-                onChange={(event) => setCategoryId(event.target.value)}
+                onChange={(event) => {
+                  setCategoryId(event.target.value);
+                  clearFieldError("categoryId");
+                }}
                 disabled={isSubmitting}
-                className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm outline-none focus:border-orange-500 disabled:opacity-50"
+                aria-invalid={Boolean(fieldErrors.categoryId)}
+                className={`w-full rounded-xl border bg-white px-4 py-2.5 text-sm outline-none disabled:opacity-50 ${
+                  fieldErrors.categoryId
+                    ? "border-rose-400 focus:border-rose-500"
+                    : "border-slate-200 focus:border-orange-500"
+                }`}
               >
                 <option value="">Chọn danh mục</option>
                 {categories.map((category) => (
@@ -222,22 +291,55 @@
                   </option>
                 ))}
               </select>
+
+              {fieldErrors.categoryId && (
+                <p role="alert" className="mt-1 text-xs font-medium text-rose-600">
+                  {fieldErrors.categoryId}
+                </p>
+              )}
             </div>
 
             {/* MÔ TẢ */}
             <div>
-              <label className="mb-1.5 block text-xs font-bold text-slate-700">
+              <label
+                htmlFor="edit-service-description"
+                className="mb-1.5 block text-xs font-bold text-slate-700"
+              >
                 Mô tả
               </label>
 
               <textarea
+                id="edit-service-description"
                 rows={3}
                 value={description}
-                onChange={(event) => setDescription(event.target.value)}
+                onChange={(event) => {
+                  setDescription(event.target.value);
+                  clearFieldError("description");
+                }}
                 disabled={isSubmitting}
                 className="w-full resize-none rounded-xl border border-slate-200 px-4 py-2.5 text-sm outline-none focus:border-orange-500 disabled:opacity-50"
               />
             </div>
+
+            {/* KHOẢNG GIÁ CƠ SỞ */}
+            <ServicePriceFields
+              idPrefix="edit"
+              basePriceMin={basePriceMin}
+              basePriceMax={basePriceMax}
+              onBasePriceMinChange={(value) => {
+                setBasePriceMin(value);
+                clearFieldError("basePriceMin");
+                clearFieldError("basePriceMax");
+              }}
+              onBasePriceMaxChange={(value) => {
+                setBasePriceMax(value);
+                clearFieldError("basePriceMax");
+              }}
+              minError={fieldErrors.basePriceMin}
+              maxError={fieldErrors.basePriceMax}
+              required={requirePricePair}
+              disabled={isSubmitting}
+            />
 
             {/* TRẠNG THÁI */}
             <div>
@@ -251,7 +353,10 @@
                     type="radio"
                     name="edit-service-status"
                     checked={isActive}
-                    onChange={() => setIsActive(true)}
+                    onChange={() => {
+                      setIsActive(true);
+                      clearFieldError("isActive");
+                    }}
                     disabled={isSubmitting}
                     className="accent-[#FF5E14]"
                   />
@@ -263,7 +368,12 @@
                     type="radio"
                     name="edit-service-status"
                     checked={!isActive}
-                    onChange={() => setIsActive(false)}
+                    onChange={() => {
+                      setIsActive(false);
+                      clearFieldError("basePriceMin");
+                      clearFieldError("basePriceMax");
+                      clearFieldError("isActive");
+                    }}
                     disabled={isSubmitting}
                     className="accent-[#FF5E14]"
                   />

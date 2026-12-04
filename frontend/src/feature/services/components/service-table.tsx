@@ -3,6 +3,8 @@
 import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { usePathname, useRouter } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import {
   useServiceListQuery,
   useUpdateServiceStatusMutation,
@@ -34,6 +36,12 @@ import {
 } from "@/components/ui/pagination";
 
 import { ServiceCategory, ServiceItem } from "../types";
+import {
+  UNCONFIGURED_PRICE_LABEL,
+  extractServiceApiError,
+  formatServicePriceVnd,
+  hasValidConfiguredPricePair,
+} from "../utils/service-price";
 
 import AddServiceModal from "./add-service";
 import EditServiceModal from "./edit-service";
@@ -41,8 +49,26 @@ import DetailServiceModal from "./detail-service";
 
 type ModalMode = "add" | "edit" | "detail" | null;
 
+function PriceDisplayText({ value }: { value?: string | null }) {
+  const formatted = formatServicePriceVnd(value);
+  const isUnconfigured = formatted === UNCONFIGURED_PRICE_LABEL;
+
+  return (
+    <span
+      className={
+        isUnconfigured
+          ? "text-slate-400 italic"
+          : "font-medium tabular-nums text-slate-700"
+      }
+    >
+      {formatted}
+    </span>
+  );
+}
+
 export default function ServiceTable() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const updateServiceStatus = useUpdateServiceStatusMutation();
   const deleteService = useDeleteServiceMutation();
   const pathname = usePathname();
@@ -109,6 +135,7 @@ export default function ServiceTable() {
     null,
   );
   const [deleteError, setDeleteError] = useState("");
+  const [statusError, setStatusError] = useState("");
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 });
 
@@ -197,13 +224,34 @@ export default function ServiceTable() {
   };
 
   const handleToggleStatus = async (service: ServiceItem) => {
+    const nextIsActive = !service.isActive;
+
+    if (nextIsActive && !hasValidConfiguredPricePair(service)) {
+      const message =
+        "Dịch vụ cần có Giá báo tối thiểu và Giá tham khảo tối đa hợp lệ trước khi kích hoạt. Vui lòng chỉnh sửa giá trước.";
+      setStatusError(message);
+      toast.error(message);
+      return;
+    }
+
+    setStatusError("");
+
     try {
       await updateServiceStatus.mutateAsync({
         id: service.id,
-        isActive: !service.isActive,
+        isActive: nextIsActive,
       });
     } catch (error) {
       console.error("Lỗi cập nhật trạng thái dịch vụ:", error);
+      const parsed = extractServiceApiError(
+        error,
+        "Không thể cập nhật trạng thái dịch vụ. Vui lòng thử lại.",
+      );
+      setStatusError(parsed.formError);
+      toast.error(parsed.formError);
+      if (parsed.shouldRefresh) {
+        await queryClient.invalidateQueries({ queryKey: ["services"] });
+      }
     }
   };
 
@@ -362,12 +410,30 @@ export default function ServiceTable() {
 
         {/* SERVICE TABLE — layout theo CategoryTable; giữ nguyên dữ liệu và handlers */}
         <div className="p-4 sm:p-5">
+          {statusError && (
+            <div
+              role="alert"
+              className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700 sm:text-sm"
+            >
+              <span>{statusError}</span>
+              <button
+                type="button"
+                onClick={() => setStatusError("")}
+                className="shrink-0 font-semibold text-rose-800 hover:underline"
+              >
+                Đóng
+              </button>
+            </div>
+          )}
+
           <div className="hidden overflow-x-auto md:block">
-            <table className="w-full min-w-[850px] text-left">
+            <table className="w-full min-w-[960px] text-left">
               <thead>
                 <tr className="border-b border-slate-100 bg-slate-50/70 text-[13px] font-semibold text-[#0F172A]">
                   <th className="px-4 py-3.5 font-semibold">Dịch vụ</th>
                   <th className="px-4 py-3.5 font-semibold">Danh mục</th>
+                  <th className="px-4 py-3.5 font-semibold">Giá báo tối thiểu</th>
+                  <th className="px-4 py-3.5 font-semibold">Giá tham khảo tối đa</th>
                   <th className="px-4 py-3.5 font-semibold">Trạng thái</th>
                   <th className="px-4 py-3.5 text-right font-semibold">
                     Thao tác
@@ -385,6 +451,12 @@ export default function ServiceTable() {
                         <Skeleton className="h-4 w-28" />
                       </td>
                       <td className="px-4 py-4">
+                        <Skeleton className="h-4 w-24" />
+                      </td>
+                      <td className="px-4 py-4">
+                        <Skeleton className="h-4 w-24" />
+                      </td>
+                      <td className="px-4 py-4">
                         <Skeleton className="h-6 w-24 rounded-full" />
                       </td>
                       <td className="px-4 py-4">
@@ -397,7 +469,7 @@ export default function ServiceTable() {
                 ) : isError ? (
                   <tr>
                     <td
-                      colSpan={4}
+                      colSpan={6}
                       className="px-4 py-12 text-center text-sm text-red-500"
                     >
                       Không thể tải danh sách dịch vụ.
@@ -405,7 +477,7 @@ export default function ServiceTable() {
                   </tr>
                 ) : filteredServices.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="px-4 py-12 text-center">
+                    <td colSpan={6} className="px-4 py-12 text-center">
                       <p className="text-sm font-semibold text-gray-700">
                         Không tìm thấy dịch vụ
                       </p>
@@ -474,6 +546,12 @@ export default function ServiceTable() {
                         {categories.find(
                           (category) => category.id === service.categoryId,
                         )?.name ?? "—"}
+                      </td>
+                      <td className="px-4 py-4 text-sm">
+                        <PriceDisplayText value={service.basePriceMin} />
+                      </td>
+                      <td className="px-4 py-4 text-sm">
+                        <PriceDisplayText value={service.basePriceMax} />
                       </td>
                       <td className="px-4 py-4">
                         <span
@@ -600,6 +678,24 @@ export default function ServiceTable() {
                     >
                       <MoreVertical size={19} />
                     </button>
+                  </div>
+                  <div className="mt-3 grid grid-cols-2 gap-2 border-t border-slate-100 pt-2.5 text-xs">
+                    <div>
+                      <p className="text-[11px] text-slate-400">
+                        Giá báo tối thiểu
+                      </p>
+                      <p className="mt-0.5">
+                        <PriceDisplayText value={service.basePriceMin} />
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-slate-400">
+                        Giá tham khảo tối đa
+                      </p>
+                      <p className="mt-0.5">
+                        <PriceDisplayText value={service.basePriceMax} />
+                      </p>
+                    </div>
                   </div>
                 </div>
               ))

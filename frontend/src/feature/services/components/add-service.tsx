@@ -5,6 +5,13 @@ import { ArrowUp, X, Wrench } from "lucide-react";
 import { ServiceCategory } from "../types";
 import { useCreateServiceMutation } from "../hooks/use-services";
 import { useUploadImage } from "@/feature/uploads/hooks/use-upload";
+import ServicePriceFields from "./service-price-fields";
+import {
+  ServiceFormFieldErrors,
+  ServiceFormFieldName,
+  extractServiceApiError,
+  validateAndBuildCreateServiceBody,
+} from "../utils/service-price";
 
 interface AddServiceModalProps {
   isOpen: boolean;
@@ -20,10 +27,22 @@ export default function AddServiceModal({
   const [name, setName] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [description, setDescription] = useState("");
+  const [basePriceMin, setBasePriceMin] = useState("");
+  const [basePriceMax, setBasePriceMax] = useState("");
   const [previewImage, setPreviewImage] = useState("");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isActive, setIsActive] = useState(true);
   const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<ServiceFormFieldErrors>({});
+
+  const clearFieldError = (field: ServiceFormFieldName) => {
+    setFieldErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -62,17 +81,24 @@ export default function AddServiceModal({
 
     if (isSubmitting) return;
 
-    if (!name.trim()) {
-      setError("Vui lòng nhập tên dịch vụ.");
-      return;
-    }
+    const validation = validateAndBuildCreateServiceBody({
+      name,
+      categoryId,
+      description,
+      iconUrl: null,
+      isActive,
+      basePriceMinInput: basePriceMin,
+      basePriceMaxInput: basePriceMax,
+    });
 
-    if (!categoryId) {
-      setError("Vui lòng chọn danh mục.");
+    if (!validation.success) {
+      setFieldErrors(validation.fieldErrors);
+      setError(validation.formError ?? "");
       return;
     }
 
     setError("");
+    setFieldErrors({});
 
     try {
       let iconUrl: string | null = null;
@@ -90,21 +116,21 @@ export default function AddServiceModal({
 
       // 2. Gọi API POST tạo Service
       await createService.mutateAsync({
-        name: name.trim(),
-        categoryId,
-        description: description.trim() || null,
+        ...validation.body,
         iconUrl,
-        isActive,
       });
 
       // 3. Reset form sau khi thành công
       setName("");
       setCategoryId("");
       setDescription("");
+      setBasePriceMin("");
+      setBasePriceMax("");
       setPreviewImage("");
       setSelectedFile(null);
       setIsActive(true);
       setError("");
+      setFieldErrors({});
 
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
@@ -112,14 +138,14 @@ export default function AddServiceModal({
 
       // 4. Đóng modal
       onClose();
-    } catch (error) {
-      console.error("Lỗi thêm dịch vụ:", error);
-
-      setError(
-        error instanceof Error
-          ? error.message
-          : "Thêm dịch vụ thất bại. Vui lòng thử lại.",
+    } catch (err) {
+      console.error("Lỗi thêm dịch vụ:", err);
+      const parsed = extractServiceApiError(
+        err,
+        "Thêm dịch vụ thất bại. Vui lòng thử lại.",
       );
+      setFieldErrors(parsed.fieldErrors);
+      setError(parsed.formError);
     }
   };
 
@@ -133,7 +159,7 @@ export default function AddServiceModal({
         className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
       />
 
-      <div className="relative z-10 my-auto w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl sm:p-7">
+      <div className="relative z-10 my-auto max-h-[90vh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl sm:p-7">
         <div className="flex items-center justify-between border-b border-slate-100 pb-4">
           <h2 className="text-lg font-bold text-slate-900">Thêm dịch vụ</h2>
 
@@ -147,7 +173,7 @@ export default function AddServiceModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+        <form noValidate onSubmit={handleSubmit} className="mt-5 space-y-4">
           {/* HÌNH ẢNH */}
           <div>
             <label className="mb-2 block text-xs font-bold text-slate-700">
@@ -192,33 +218,63 @@ export default function AddServiceModal({
 
           {/* TÊN DỊCH VỤ */}
           <div>
-            <label className="mb-1.5 block text-xs font-bold text-slate-700">
+            <label
+              htmlFor="add-service-name"
+              className="mb-1.5 block text-xs font-bold text-slate-700"
+            >
               Tên dịch vụ <span className="text-rose-500">*</span>
             </label>
 
             <input
+              id="add-service-name"
               type="text"
               required
               value={name}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                setName(event.target.value);
+                clearFieldError("name");
+              }}
               disabled={isSubmitting}
+              aria-invalid={Boolean(fieldErrors.name)}
               placeholder="Nhập tên dịch vụ..."
-              className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100 disabled:opacity-50"
+              className={`w-full rounded-xl border px-4 py-2.5 text-sm outline-none focus:ring-2 disabled:opacity-50 ${
+                fieldErrors.name
+                  ? "border-rose-400 focus:border-rose-500 focus:ring-rose-100"
+                  : "border-slate-200 focus:border-orange-500 focus:ring-orange-100"
+              }`}
             />
+
+            {fieldErrors.name && (
+              <p role="alert" className="mt-1 text-xs font-medium text-rose-600">
+                {fieldErrors.name}
+              </p>
+            )}
           </div>
 
           {/* DANH MỤC */}
           <div>
-            <label className="mb-1.5 block text-xs font-bold text-slate-700">
+            <label
+              htmlFor="add-service-category"
+              className="mb-1.5 block text-xs font-bold text-slate-700"
+            >
               Danh mục <span className="text-rose-500">*</span>
             </label>
 
             <select
+              id="add-service-category"
               required
               value={categoryId}
-              onChange={(event) => setCategoryId(event.target.value)}
+              onChange={(event) => {
+                setCategoryId(event.target.value);
+                clearFieldError("categoryId");
+              }}
               disabled={isSubmitting}
-              className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm outline-none focus:border-orange-500 disabled:opacity-50"
+              aria-invalid={Boolean(fieldErrors.categoryId)}
+              className={`w-full rounded-xl border bg-white px-4 py-2.5 text-sm outline-none disabled:opacity-50 ${
+                fieldErrors.categoryId
+                  ? "border-rose-400 focus:border-rose-500"
+                  : "border-slate-200 focus:border-orange-500"
+              }`}
             >
               <option value="">Chọn danh mục</option>
               {categories.map((category) => (
@@ -227,23 +283,56 @@ export default function AddServiceModal({
                 </option>
               ))}
             </select>
+
+            {fieldErrors.categoryId && (
+              <p role="alert" className="mt-1 text-xs font-medium text-rose-600">
+                {fieldErrors.categoryId}
+              </p>
+            )}
           </div>
 
           {/* MÔ TẢ */}
           <div>
-            <label className="mb-1.5 block text-xs font-bold text-slate-700">
+            <label
+              htmlFor="add-service-description"
+              className="mb-1.5 block text-xs font-bold text-slate-700"
+            >
               Mô tả
             </label>
 
             <textarea
+              id="add-service-description"
               rows={3}
               value={description}
-              onChange={(event) => setDescription(event.target.value)}
+              onChange={(event) => {
+                setDescription(event.target.value);
+                clearFieldError("description");
+              }}
               disabled={isSubmitting}
               placeholder="Nhập mô tả dịch vụ..."
               className="w-full resize-none rounded-xl border border-slate-200 px-4 py-2.5 text-sm outline-none focus:border-orange-500 disabled:opacity-50"
             />
           </div>
+
+          {/* KHOẢNG GIÁ CƠ SỞ */}
+          <ServicePriceFields
+            idPrefix="add"
+            basePriceMin={basePriceMin}
+            basePriceMax={basePriceMax}
+            onBasePriceMinChange={(value) => {
+              setBasePriceMin(value);
+              clearFieldError("basePriceMin");
+              clearFieldError("basePriceMax");
+            }}
+            onBasePriceMaxChange={(value) => {
+              setBasePriceMax(value);
+              clearFieldError("basePriceMax");
+            }}
+            minError={fieldErrors.basePriceMin}
+            maxError={fieldErrors.basePriceMax}
+            required={isActive}
+            disabled={isSubmitting}
+          />
 
           {/* TRẠNG THÁI */}
           <div>
@@ -257,7 +346,10 @@ export default function AddServiceModal({
                   type="radio"
                   name="add-service-status"
                   checked={isActive}
-                  onChange={() => setIsActive(true)}
+                  onChange={() => {
+                    setIsActive(true);
+                    clearFieldError("isActive");
+                  }}
                   disabled={isSubmitting}
                   className="accent-[#FF5E14]"
                 />
@@ -269,7 +361,12 @@ export default function AddServiceModal({
                   type="radio"
                   name="add-service-status"
                   checked={!isActive}
-                  onChange={() => setIsActive(false)}
+                  onChange={() => {
+                    setIsActive(false);
+                    clearFieldError("basePriceMin");
+                    clearFieldError("basePriceMax");
+                    clearFieldError("isActive");
+                  }}
                   disabled={isSubmitting}
                   className="accent-[#FF5E14]"
                 />

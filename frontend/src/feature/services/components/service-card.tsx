@@ -11,6 +11,10 @@ import {
   Trash2,
 } from "lucide-react";
 import { ServiceItem } from "../types";
+import {
+  UNCONFIGURED_PRICE_LABEL,
+  formatServicePriceVnd,
+} from "../utils/service-price";
 
 interface ServiceCardProps {
   service: ServiceItem;
@@ -137,6 +141,33 @@ export default function ServiceCard({
           />
           {service.isActive ? "Active" : "Disabled"}
         </span>
+      </div>
+
+      <div className="mt-2.5 space-y-1 border-t border-slate-100 pt-2 text-[11px]">
+        {[
+          { label: "Giá báo tối thiểu", raw: service.basePriceMin },
+          { label: "Giá tham khảo tối đa", raw: service.basePriceMax },
+        ].map(({ label, raw }) => {
+          const formatted = formatServicePriceVnd(raw);
+          const isUnconfigured = formatted === UNCONFIGURED_PRICE_LABEL;
+          return (
+            <div
+              key={label}
+              className="flex items-center justify-between gap-2"
+            >
+              <span className="text-slate-400">{label}</span>
+              <span
+                className={
+                  isUnconfigured
+                    ? "italic text-slate-400"
+                    : "font-semibold tabular-nums text-slate-700"
+                }
+              >
+                {formatted}
+              </span>
+            </div>
+          );
+        })}
       </div>
     </div>
   );
