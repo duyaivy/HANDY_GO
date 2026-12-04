@@ -37,10 +37,10 @@ import {
 
 import { ServiceCategory, ServiceItem } from "../types";
 import {
-  UNCONFIGURED_PRICE_LABEL,
   extractServiceApiError,
   formatServicePriceVnd,
   hasValidConfiguredPricePair,
+  isPlaceholderPriceLabel,
 } from "../utils/service-price";
 
 import AddServiceModal from "./add-service";
@@ -51,13 +51,13 @@ type ModalMode = "add" | "edit" | "detail" | null;
 
 function PriceDisplayText({ value }: { value?: string | null }) {
   const formatted = formatServicePriceVnd(value);
-  const isUnconfigured = formatted === UNCONFIGURED_PRICE_LABEL;
+  const isMuted = isPlaceholderPriceLabel(formatted);
 
   return (
     <span
       className={
-        isUnconfigured
-          ? "text-slate-400 italic"
+        isMuted
+          ? "italic text-slate-400"
           : "font-medium tabular-nums text-slate-700"
       }
     >
@@ -942,6 +942,7 @@ export default function ServiceTable() {
           onClose={closeModal}
           service={selectedService}
           categories={categories}
+          onServiceRefreshed={setSelectedService}
         />
       )}
 

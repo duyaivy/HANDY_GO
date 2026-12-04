@@ -6,8 +6,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ServiceCategory, ServiceItem } from "../types";
 import { useServiceDetailQuery } from "../hooks/use-services";
 import {
-  UNCONFIGURED_PRICE_LABEL,
   formatServicePriceVnd,
+  isPlaceholderPriceLabel,
 } from "../utils/service-price";
 
 interface DetailServiceModalProps {
@@ -143,13 +143,13 @@ export default function DetailServiceModal({
             <DetailRow
               label="Giá báo tối thiểu"
               value={minPriceLabel}
-              muted={minPriceLabel === UNCONFIGURED_PRICE_LABEL}
+              muted={isPlaceholderPriceLabel(minPriceLabel)}
             />
 
             <DetailRow
               label="Giá tham khảo tối đa"
               value={maxPriceLabel}
-              muted={maxPriceLabel === UNCONFIGURED_PRICE_LABEL}
+              muted={isPlaceholderPriceLabel(maxPriceLabel)}
             />
 
             <DetailRow

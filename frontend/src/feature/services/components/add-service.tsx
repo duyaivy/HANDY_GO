@@ -236,6 +236,9 @@ export default function AddServiceModal({
               }}
               disabled={isSubmitting}
               aria-invalid={Boolean(fieldErrors.name)}
+              aria-describedby={
+                fieldErrors.name ? "add-service-name-error" : undefined
+              }
               placeholder="Nhập tên dịch vụ..."
               className={`w-full rounded-xl border px-4 py-2.5 text-sm outline-none focus:ring-2 disabled:opacity-50 ${
                 fieldErrors.name
@@ -245,7 +248,11 @@ export default function AddServiceModal({
             />
 
             {fieldErrors.name && (
-              <p role="alert" className="mt-1 text-xs font-medium text-rose-600">
+              <p
+                id="add-service-name-error"
+                role="alert"
+                className="mt-1 text-xs font-medium text-rose-600"
+              >
                 {fieldErrors.name}
               </p>
             )}
@@ -270,6 +277,11 @@ export default function AddServiceModal({
               }}
               disabled={isSubmitting}
               aria-invalid={Boolean(fieldErrors.categoryId)}
+              aria-describedby={
+                fieldErrors.categoryId
+                  ? "add-service-category-error"
+                  : undefined
+              }
               className={`w-full rounded-xl border bg-white px-4 py-2.5 text-sm outline-none disabled:opacity-50 ${
                 fieldErrors.categoryId
                   ? "border-rose-400 focus:border-rose-500"
@@ -285,7 +297,11 @@ export default function AddServiceModal({
             </select>
 
             {fieldErrors.categoryId && (
-              <p role="alert" className="mt-1 text-xs font-medium text-rose-600">
+              <p
+                id="add-service-category-error"
+                role="alert"
+                className="mt-1 text-xs font-medium text-rose-600"
+              >
                 {fieldErrors.categoryId}
               </p>
             )}
@@ -309,9 +325,29 @@ export default function AddServiceModal({
                 clearFieldError("description");
               }}
               disabled={isSubmitting}
+              aria-invalid={Boolean(fieldErrors.description)}
+              aria-describedby={
+                fieldErrors.description
+                  ? "add-service-description-error"
+                  : undefined
+              }
               placeholder="Nhập mô tả dịch vụ..."
-              className="w-full resize-none rounded-xl border border-slate-200 px-4 py-2.5 text-sm outline-none focus:border-orange-500 disabled:opacity-50"
+              className={`w-full resize-none rounded-xl border px-4 py-2.5 text-sm outline-none disabled:opacity-50 ${
+                fieldErrors.description
+                  ? "border-rose-400 focus:border-rose-500"
+                  : "border-slate-200 focus:border-orange-500"
+              }`}
             />
+
+            {fieldErrors.description && (
+              <p
+                id="add-service-description-error"
+                role="alert"
+                className="mt-1 text-xs font-medium text-rose-600"
+              >
+                {fieldErrors.description}
+              </p>
+            )}
           </div>
 
           {/* KHOẢNG GIÁ CƠ SỞ */}
@@ -336,11 +372,22 @@ export default function AddServiceModal({
 
           {/* TRẠNG THÁI */}
           <div>
-            <label className="mb-2 block text-xs font-bold text-slate-700">
+            <span
+              id="add-service-status-label"
+              className="mb-2 block text-xs font-bold text-slate-700"
+            >
               Trạng thái
-            </label>
+            </span>
 
-            <div className="flex items-center gap-6">
+            <div
+              role="radiogroup"
+              aria-labelledby="add-service-status-label"
+              aria-invalid={Boolean(fieldErrors.isActive)}
+              aria-describedby={
+                fieldErrors.isActive ? "add-service-status-error" : undefined
+              }
+              className="flex items-center gap-6"
+            >
               <label className="flex cursor-pointer items-center gap-2">
                 <input
                   type="radio"
@@ -351,6 +398,7 @@ export default function AddServiceModal({
                     clearFieldError("isActive");
                   }}
                   disabled={isSubmitting}
+                  aria-invalid={Boolean(fieldErrors.isActive)}
                   className="accent-[#FF5E14]"
                 />
                 <span className="text-sm">Active</span>
@@ -368,11 +416,22 @@ export default function AddServiceModal({
                     clearFieldError("isActive");
                   }}
                   disabled={isSubmitting}
+                  aria-invalid={Boolean(fieldErrors.isActive)}
                   className="accent-[#FF5E14]"
                 />
                 <span className="text-sm">Disabled</span>
               </label>
             </div>
+
+            {fieldErrors.isActive && (
+              <p
+                id="add-service-status-error"
+                role="alert"
+                className="mt-1 text-xs font-medium text-rose-600"
+              >
+                {fieldErrors.isActive}
+              </p>
+            )}
           </div>
 
           {/* THÔNG BÁO LỖI */}

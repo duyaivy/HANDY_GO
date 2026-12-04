@@ -5,6 +5,7 @@ import { CreateServiceBodyType, UpdateServiceBodyType } from "../schema/service.
 export const MIN_SERVICE_PRICE = 1;
 export const MAX_SERVICE_PRICE = 9_999_999_999;
 export const UNCONFIGURED_PRICE_LABEL = "Chưa cấu hình";
+export const INVALID_PRICE_LABEL = "Giá không hợp lệ";
 
 export type ServiceFormFieldName =
   | "name"
@@ -22,8 +23,9 @@ type ParsedPriceResult =
   | { isEmpty: false; error: string };
 
 /**
- * Formats a nullable service price string or number in VND (`150.000 ₫`)
- * or returns `"Chưa cấu hình"` when null, empty, or invalid.
+ * Formats a nullable service price string or number in VND (`150.000 ₫`),
+ * `"Chưa cấu hình"` when missing, or `"Giá không hợp lệ"` when outside
+ * the `1..9_999_999_999` whole-integer VND constraint.
  */
 export function formatServicePriceVnd(
   value: string | number | null | undefined,
@@ -32,17 +34,22 @@ export function formatServicePriceVnd(
     return UNCONFIGURED_PRICE_LABEL;
   }
 
-  const trimmed = String(value).trim();
-  if (!trimmed || !/^\d+$/.test(trimmed)) {
+  const parsed = parseServicePriceInput(String(value));
+  if (parsed.isEmpty) {
     return UNCONFIGURED_PRICE_LABEL;
   }
-
-  const parsed = Number(trimmed);
-  if (!Number.isSafeInteger(parsed) || parsed < 0) {
-    return UNCONFIGURED_PRICE_LABEL;
+  if ("error" in parsed) {
+    return INVALID_PRICE_LABEL;
   }
 
-  return `${new Intl.NumberFormat("vi-VN").format(parsed)} ₫`;
+  return `${new Intl.NumberFormat("vi-VN").format(parsed.value)} ₫`;
+}
+
+export function isPlaceholderPriceLabel(formatted: string): boolean {
+  return (
+    formatted === UNCONFIGURED_PRICE_LABEL ||
+    formatted === INVALID_PRICE_LABEL
+  );
 }
 
 /**
@@ -96,24 +103,28 @@ export function parseServicePriceInput(raw: string): ParsedPriceResult {
 }
 
 /**
+ * Parses a stored/nullable price value into a valid integer or null.
+ */
+export function parseStoredPriceNumber(
+  value: string | number | null | undefined,
+): number | null {
+  const parsed = parseServicePriceInput(toEditablePriceString(value));
+  if (parsed.isEmpty || "error" in parsed) {
+    return null;
+  }
+  return parsed.value;
+}
+
+/**
  * Returns true only when both prices are present, valid VND integers, and min < max.
  */
 export function hasValidConfiguredPricePair(
   service: Pick<ServiceItem, "basePriceMin" | "basePriceMax">,
 ): boolean {
-  const minParsed = parseServicePriceInput(toEditablePriceString(service.basePriceMin));
-  const maxParsed = parseServicePriceInput(toEditablePriceString(service.basePriceMax));
+  const minNum = parseStoredPriceNumber(service.basePriceMin);
+  const maxNum = parseStoredPriceNumber(service.basePriceMax);
 
-  if (
-    minParsed.isEmpty ||
-    "error" in minParsed ||
-    maxParsed.isEmpty ||
-    "error" in maxParsed
-  ) {
-    return false;
-  }
-
-  return minParsed.value < maxParsed.value;
+  return minNum !== null && maxNum !== null && minNum < maxNum;
 }
 
 function validatePricePair(params: {
@@ -240,22 +251,56 @@ export interface EditServiceValidationInput {
   categoryId: string;
   description: string;
   iconUrl: string | null;
+  iconChanged?: boolean;
   isActive: boolean;
   basePriceMinInput: string;
   basePriceMaxInput: string;
 }
 
+export type EditServiceValidationResult =
+  | { success: true; body: UpdateServiceBodyType; hasChanges: boolean }
+  | { success: false; fieldErrors: ServiceFormFieldErrors; formError?: string };
+
+function didSinglePriceChange(
+  rawInput: string,
+  baselineRaw: string,
+  baselineNum: number | null,
+): boolean {
+  const trimmedInput = rawInput.trim();
+  const parsed = parseServicePriceInput(trimmedInput);
+
+  if (parsed.isEmpty) {
+    return baselineRaw !== "";
+  }
+
+  if ("error" in parsed) {
+    return trimmedInput !== baselineRaw;
+  }
+
+  if (baselineNum !== null) {
+    return parsed.value !== baselineNum;
+  }
+
+  return true;
+}
+
 /**
- * Validates edit form values and builds a minimal PATCH payload:
- * - Omits unchanged prices and unchanged `isActive` so legacy records missing prices can update metadata.
- * - Requires a valid complete price pair when changing prices or activating the service.
+ * Validates edit form values and builds a truly minimal PATCH payload:
+ * - Starts from `{}` and includes only fields that actually changed vs `service` baseline.
+ * - Compares prices by numeric value (ignores leading zeros / whitespace differences).
+ * - Sends only the changed price (`basePriceMin` or `basePriceMax`) when baseline already
+ *   had a valid pair, or sends both when reconfiguring a legacy/invalid record.
+ * - Sets `hasChanges: false` when no field changed so callers skip PATCH entirely.
  */
 export function validateAndBuildEditServiceBody(
   input: EditServiceValidationInput,
-): ServiceValidationResult<UpdateServiceBodyType> {
+): EditServiceValidationResult {
   const { service } = input;
   const fieldErrors: ServiceFormFieldErrors = {};
   const trimmedName = input.name.trim();
+  const baselineName = service.name.trim();
+  const normalizedDescription = input.description.trim() || null;
+  const baselineDescription = (service.description ?? "").trim() || null;
 
   if (!trimmedName) {
     fieldErrors.name = "Vui lòng nhập tên dịch vụ.";
@@ -264,19 +309,29 @@ export function validateAndBuildEditServiceBody(
     fieldErrors.categoryId = "Vui lòng chọn danh mục.";
   }
 
-  const initialMinStr = toEditablePriceString(service.basePriceMin);
-  const initialMaxStr = toEditablePriceString(service.basePriceMax);
-  const currentMinStr = input.basePriceMinInput.trim();
-  const currentMaxStr = input.basePriceMaxInput.trim();
+  const baselineMinRaw = toEditablePriceString(service.basePriceMin);
+  const baselineMaxRaw = toEditablePriceString(service.basePriceMax);
+  const baselineMinNum = parseStoredPriceNumber(service.basePriceMin);
+  const baselineMaxNum = parseStoredPriceNumber(service.basePriceMax);
+  const baselineHasValidPair =
+    baselineMinNum !== null &&
+    baselineMaxNum !== null &&
+    baselineMinNum < baselineMaxNum;
 
-  const pricesChanged =
-    currentMinStr !== initialMinStr || currentMaxStr !== initialMaxStr;
+  const minChanged = didSinglePriceChange(
+    input.basePriceMinInput,
+    baselineMinRaw,
+    baselineMinNum,
+  );
+  const maxChanged = didSinglePriceChange(
+    input.basePriceMaxInput,
+    baselineMaxRaw,
+    baselineMaxNum,
+  );
+  const pricesChanged = minChanged || maxChanged;
   const isActiveChanged = input.isActive !== service.isActive;
   const isActivating = !service.isActive && input.isActive;
 
-  // Validate price fields whenever the user changes prices or activates the service.
-  // If both prices and activation are untouched on a legacy record, skip strict price
-  // requirement so name/description/icon edits succeed without sending price fields.
   let minValue: number | undefined;
   let maxValue: number | undefined;
 
@@ -286,8 +341,8 @@ export function validateAndBuildEditServiceBody(
       maxInput: input.basePriceMaxInput,
       requirePair: isActivating || pricesChanged,
       disallowClearingConfigured: {
-        hadMin: Boolean(initialMinStr),
-        hadMax: Boolean(initialMaxStr),
+        hadMin: Boolean(baselineMinRaw),
+        hadMax: Boolean(baselineMaxRaw),
       },
     });
     Object.assign(fieldErrors, priceCheck.fieldErrors);
@@ -299,23 +354,139 @@ export function validateAndBuildEditServiceBody(
     return { success: false, fieldErrors };
   }
 
-  const body: UpdateServiceBodyType = {
-    name: trimmedName,
-    categoryId: input.categoryId,
-    description: input.description.trim() || null,
-    iconUrl: input.iconUrl,
-  };
+  const body: UpdateServiceBodyType = {};
+
+  if (trimmedName !== baselineName) {
+    body.name = trimmedName;
+  }
+  if (input.categoryId !== service.categoryId) {
+    body.categoryId = input.categoryId;
+  }
+  if (normalizedDescription !== baselineDescription) {
+    body.description = normalizedDescription;
+  }
+
+  const iconChanged =
+    input.iconChanged !== undefined
+      ? input.iconChanged
+      : (input.iconUrl ?? null) !== (service.iconUrl ?? null);
+  if (iconChanged) {
+    body.iconUrl = input.iconUrl;
+  }
 
   if (isActiveChanged) {
     body.isActive = input.isActive;
   }
 
   if (pricesChanged && minValue !== undefined && maxValue !== undefined) {
-    body.basePriceMin = minValue;
-    body.basePriceMax = maxValue;
+    if (!baselineHasValidPair) {
+      // Legacy or corrupted baseline range: send complete valid pair on reconfiguration.
+      body.basePriceMin = minValue;
+      body.basePriceMax = maxValue;
+    } else {
+      if (minChanged) {
+        body.basePriceMin = minValue;
+      }
+      if (maxChanged) {
+        body.basePriceMax = maxValue;
+      }
+    }
   }
 
-  return { success: true, body };
+  return {
+    success: true,
+    body,
+    hasChanges: Object.keys(body).length > 0,
+  };
+}
+
+export interface ConflictDirtyFields {
+  name: boolean;
+  categoryId: boolean;
+  description: boolean;
+  isActive: boolean;
+  basePriceMin: boolean;
+  basePriceMax: boolean;
+}
+
+export interface ConflictMergeFormState {
+  name: string;
+  categoryId: string;
+  description: string;
+  isActive: boolean;
+  basePriceMinInput: string;
+  basePriceMaxInput: string;
+}
+
+/**
+ * Merges the latest server record with the user's unsaved form state after a 409 conflict:
+ * preserves fields edited by the user relative to `previousBaseline`, and updates untouched
+ * fields from `latestService` so unedited server updates are never overwritten.
+ */
+export function resolveConflictBaselineState(params: {
+  previousBaseline: ServiceItem;
+  latestService: ServiceItem;
+  currentForm: ConflictMergeFormState;
+}): {
+  dirtyFields: ConflictDirtyFields;
+  nextForm: ConflictMergeFormState;
+  fieldErrors: ServiceFormFieldErrors;
+} {
+  const { previousBaseline, latestService, currentForm } = params;
+
+  const dirtyFields: ConflictDirtyFields = {
+    name: currentForm.name.trim() !== previousBaseline.name.trim(),
+    categoryId: currentForm.categoryId !== previousBaseline.categoryId,
+    description:
+      (currentForm.description.trim() || null) !==
+      ((previousBaseline.description ?? "").trim() || null),
+    isActive: currentForm.isActive !== previousBaseline.isActive,
+    basePriceMin: didSinglePriceChange(
+      currentForm.basePriceMinInput,
+      toEditablePriceString(previousBaseline.basePriceMin),
+      parseStoredPriceNumber(previousBaseline.basePriceMin),
+    ),
+    basePriceMax: didSinglePriceChange(
+      currentForm.basePriceMaxInput,
+      toEditablePriceString(previousBaseline.basePriceMax),
+      parseStoredPriceNumber(previousBaseline.basePriceMax),
+    ),
+  };
+
+  const nextForm: ConflictMergeFormState = {
+    name: dirtyFields.name ? currentForm.name : latestService.name,
+    categoryId: dirtyFields.categoryId
+      ? currentForm.categoryId
+      : latestService.categoryId,
+    description: dirtyFields.description
+      ? currentForm.description
+      : (latestService.description ?? ""),
+    isActive: dirtyFields.isActive ? currentForm.isActive : latestService.isActive,
+    basePriceMinInput: dirtyFields.basePriceMin
+      ? currentForm.basePriceMinInput
+      : toEditablePriceString(latestService.basePriceMin),
+    basePriceMaxInput: dirtyFields.basePriceMax
+      ? currentForm.basePriceMaxInput
+      : toEditablePriceString(latestService.basePriceMax),
+  };
+
+  const revalidation = validateAndBuildEditServiceBody({
+    service: latestService,
+    name: nextForm.name,
+    categoryId: nextForm.categoryId,
+    description: nextForm.description,
+    iconUrl: latestService.iconUrl ?? null,
+    iconChanged: false,
+    isActive: nextForm.isActive,
+    basePriceMinInput: nextForm.basePriceMinInput,
+    basePriceMaxInput: nextForm.basePriceMaxInput,
+  });
+
+  return {
+    dirtyFields,
+    nextForm,
+    fieldErrors: revalidation.success ? {} : revalidation.fieldErrors,
+  };
 }
 
 function normalizeFieldErrorValue(raw: unknown): string | undefined {
@@ -381,16 +552,39 @@ function parseFieldErrorsFromPayload(data: unknown): ServiceFormFieldErrors {
   return result;
 }
 
+function isDuplicateServiceName409(
+  code: string | undefined,
+  message: string,
+  fieldErrors: ServiceFormFieldErrors,
+): boolean {
+  if (
+    code === "SERVICE_NAME_ALREADY_EXISTS" ||
+    code === "DUPLICATE_SERVICE_NAME" ||
+    code === "SERVICE_ALREADY_EXISTS"
+  ) {
+    return true;
+  }
+
+  if (fieldErrors.name && !fieldErrors.basePriceMin && !fieldErrors.basePriceMax) {
+    return true;
+  }
+
+  return /trùng tên|tên dịch vụ.*tồn tại|service.*name.*exists|name.*already exists/i.test(
+    message,
+  );
+}
+
 export interface ExtractedServiceError {
   formError: string;
   fieldErrors: ServiceFormFieldErrors;
   shouldRefresh: boolean;
+  conflictType?: "concurrent_update" | "duplicate_name";
 }
 
 /**
  * Extracts structured inline field errors and user-friendly alert messages
  * from backend HttpError payloads (400 VALIDATION_ERROR / INVALID_CATALOG_PRICE_RANGE,
- * 401, 403, 404, 409 CONFLICT).
+ * 401, 403, 404, 409 duplicate name vs concurrent update).
  */
 export function extractServiceApiError(
   error: unknown,
@@ -431,12 +625,29 @@ export function extractServiceApiError(
     }
 
     if (error.status === 409) {
+      if (isDuplicateServiceName409(code, message, fieldErrors)) {
+        const duplicateMessage =
+          fieldErrors.name ||
+          message ||
+          "Tên dịch vụ đã tồn tại. Vui lòng chọn tên khác.";
+        return {
+          formError: duplicateMessage,
+          fieldErrors: {
+            ...fieldErrors,
+            name: duplicateMessage,
+          },
+          shouldRefresh: false,
+          conflictType: "duplicate_name",
+        };
+      }
+
       return {
         formError:
           message ||
-          "Dữ liệu dịch vụ đã thay đổi hoặc bị xung đột. Vui lòng tải lại dữ liệu mới nhất trước khi lưu.",
+          "Dữ liệu dịch vụ vừa được cập nhật bởi quản trị viên khác. Vui lòng đối chiếu dữ liệu mới nhất trước khi lưu lại.",
         fieldErrors,
         shouldRefresh: true,
+        conflictType: "concurrent_update",
       };
     }
 

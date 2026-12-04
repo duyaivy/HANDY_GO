@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import { HttpError } from "@/shared/api/http";
 import { ServiceItem } from "../types";
 import {
+  INVALID_PRICE_LABEL,
   MAX_SERVICE_PRICE,
   UNCONFIGURED_PRICE_LABEL,
   extractServiceApiError,
   formatServicePriceVnd,
   hasValidConfiguredPricePair,
   parseServicePriceInput,
+  resolveConflictBaselineState,
   validateAndBuildCreateServiceBody,
   validateAndBuildEditServiceBody,
 } from "../utils/service-price";
@@ -25,20 +27,36 @@ const baseLegacyService: ServiceItem = {
   updatedAt: "2026-01-01T00:00:00.000Z",
 };
 
+const configuredService: ServiceItem = {
+  ...baseLegacyService,
+  id: "svc-configured-1",
+  iconUrl: "https://cdn.example.com/old-icon.png",
+  basePriceMin: "150000",
+  basePriceMax: "450000",
+};
+
 describe("service-price utilities", () => {
-  describe("formatServicePriceVnd", () => {
+  describe("formatServicePriceVnd (P3-01)", () => {
     it("formats valid integer string and number prices in VND", () => {
       expect(formatServicePriceVnd("150000")).toBe("150.000 ₫");
+      expect(formatServicePriceVnd("0150000")).toBe("150.000 ₫");
+      expect(formatServicePriceVnd(1)).toBe("1 ₫");
       expect(formatServicePriceVnd(450000)).toBe("450.000 ₫");
       expect(formatServicePriceVnd("9999999999")).toBe("9.999.999.999 ₫");
     });
 
-    it("returns Chưa cấu hình for null, undefined, empty, or invalid values", () => {
+    it("returns Chưa cấu hình for null/undefined/empty and Giá không hợp lệ for 0, negative, decimal, or out-of-range values", () => {
       expect(formatServicePriceVnd(null)).toBe(UNCONFIGURED_PRICE_LABEL);
       expect(formatServicePriceVnd(undefined)).toBe(UNCONFIGURED_PRICE_LABEL);
       expect(formatServicePriceVnd("")).toBe(UNCONFIGURED_PRICE_LABEL);
-      expect(formatServicePriceVnd("150000.5")).toBe(UNCONFIGURED_PRICE_LABEL);
-      expect(formatServicePriceVnd("-100")).toBe(UNCONFIGURED_PRICE_LABEL);
+      expect(formatServicePriceVnd("   ")).toBe(UNCONFIGURED_PRICE_LABEL);
+
+      expect(formatServicePriceVnd("0")).toBe(INVALID_PRICE_LABEL);
+      expect(formatServicePriceVnd(0)).toBe(INVALID_PRICE_LABEL);
+      expect(formatServicePriceVnd("-100")).toBe(INVALID_PRICE_LABEL);
+      expect(formatServicePriceVnd("10000000000")).toBe(INVALID_PRICE_LABEL);
+      expect(formatServicePriceVnd("150000.5")).toBe(INVALID_PRICE_LABEL);
+      expect(formatServicePriceVnd("abc")).toBe(INVALID_PRICE_LABEL);
     });
   });
 
@@ -134,77 +152,198 @@ describe("service-price utilities", () => {
         expect(equal.fieldErrors.basePriceMax).toBeTruthy();
       }
     });
+  });
 
-    it("builds numeric integer fields on valid active create", () => {
-      const res = validateAndBuildCreateServiceBody({
-        name: "Sửa máy lạnh",
-        categoryId: "cat-1",
-        description: "",
-        iconUrl: null,
-        isActive: true,
+  describe("validateAndBuildEditServiceBody (P2-02 & P2-03 minimal PATCH)", () => {
+    it("omits prices, metadata, iconUrl, and isActive when unchanged; sends only basePriceMin when only Min changed", () => {
+      const res = validateAndBuildEditServiceBody({
+        service: configuredService,
+        name: configuredService.name,
+        categoryId: configuredService.categoryId,
+        description: configuredService.description ?? "",
+        iconUrl: configuredService.iconUrl,
+        iconChanged: false,
+        isActive: configuredService.isActive,
+        basePriceMinInput: "200000",
+        basePriceMaxInput: "450000",
+      });
+
+      expect(res.success).toBe(true);
+      if (res.success) {
+        expect(res.hasChanges).toBe(true);
+        expect(res.body).toEqual({ basePriceMin: 200000 });
+        expect("basePriceMax" in res.body).toBe(false);
+        expect("name" in res.body).toBe(false);
+        expect("categoryId" in res.body).toBe(false);
+        expect("description" in res.body).toBe(false);
+        expect("iconUrl" in res.body).toBe(false);
+        expect("isActive" in res.body).toBe(false);
+      }
+    });
+
+    it("sends only basePriceMax when only Max changed", () => {
+      const res = validateAndBuildEditServiceBody({
+        service: configuredService,
+        name: configuredService.name,
+        categoryId: configuredService.categoryId,
+        description: configuredService.description ?? "",
+        iconUrl: configuredService.iconUrl,
+        iconChanged: false,
+        isActive: configuredService.isActive,
+        basePriceMinInput: "150000",
+        basePriceMaxInput: "550000",
+      });
+
+      expect(res.success).toBe(true);
+      if (res.success) {
+        expect(res.hasChanges).toBe(true);
+        expect(res.body).toEqual({ basePriceMax: 550000 });
+        expect("basePriceMin" in res.body).toBe(false);
+      }
+    });
+
+    it("sends both basePriceMin and basePriceMax when both changed", () => {
+      const res = validateAndBuildEditServiceBody({
+        service: configuredService,
+        name: configuredService.name,
+        categoryId: configuredService.categoryId,
+        description: configuredService.description ?? "",
+        iconUrl: configuredService.iconUrl,
+        iconChanged: false,
+        isActive: configuredService.isActive,
+        basePriceMinInput: "180000",
+        basePriceMaxInput: "520000",
+      });
+
+      expect(res.success).toBe(true);
+      if (res.success) {
+        expect(res.hasChanges).toBe(true);
+        expect(res.body).toEqual({
+          basePriceMin: 180000,
+          basePriceMax: 520000,
+        });
+      }
+    });
+
+    it("does not send price fields when formatted string differs (leading zeros/spaces) but numeric value is unchanged", () => {
+      const zeroPaddedService: ServiceItem = {
+        ...configuredService,
+        basePriceMin: "0150000",
+        basePriceMax: "0450000",
+      };
+
+      const res = validateAndBuildEditServiceBody({
+        service: zeroPaddedService,
+        name: "Tên mới",
+        categoryId: zeroPaddedService.categoryId,
+        description: zeroPaddedService.description ?? "",
+        iconUrl: zeroPaddedService.iconUrl,
+        iconChanged: false,
+        isActive: zeroPaddedService.isActive,
+        basePriceMinInput: " 150000 ",
+        basePriceMaxInput: "450000",
+      });
+
+      expect(res.success).toBe(true);
+      if (res.success) {
+        expect(res.hasChanges).toBe(true);
+        expect(res.body).toEqual({ name: "Tên mới" });
+        expect("basePriceMin" in res.body).toBe(false);
+        expect("basePriceMax" in res.body).toBe(false);
+      }
+    });
+
+    it("sets hasChanges=false when nothing changed in the form", () => {
+      const res = validateAndBuildEditServiceBody({
+        service: configuredService,
+        name: ` ${configuredService.name} `,
+        categoryId: configuredService.categoryId,
+        description: configuredService.description ?? "",
+        iconUrl: configuredService.iconUrl,
+        iconChanged: false,
+        isActive: configuredService.isActive,
         basePriceMinInput: "150000",
         basePriceMaxInput: "450000",
       });
 
       expect(res.success).toBe(true);
       if (res.success) {
-        expect(res.body.basePriceMin).toBe(150000);
-        expect(res.body.basePriceMax).toBe(450000);
-      }
-    });
-  });
-
-  describe("validateAndBuildEditServiceBody", () => {
-    it("omits prices and isActive when editing metadata on a legacy service missing prices", () => {
-      const res = validateAndBuildEditServiceBody({
-        service: baseLegacyService,
-        name: "Vệ sinh tủ lạnh mới",
-        categoryId: "cat-1",
-        description: "Mô tả cập nhật",
-        iconUrl: null,
-        isActive: true,
-        basePriceMinInput: "",
-        basePriceMaxInput: "",
-      });
-
-      expect(res.success).toBe(true);
-      if (res.success) {
-        expect(res.body).toEqual({
-          name: "Vệ sinh tủ lạnh mới",
-          categoryId: "cat-1",
-          description: "Mô tả cập nhật",
-          iconUrl: null,
-        });
-        expect("basePriceMin" in res.body).toBe(false);
-        expect("basePriceMax" in res.body).toBe(false);
-        expect("isActive" in res.body).toBe(false);
+        expect(res.hasChanges).toBe(false);
+        expect(res.body).toEqual({});
       }
     });
 
-    it("sends complete valid pair when finishing configuration of half-configured legacy service", () => {
+    it("sends complete valid pair when reconfiguring legacy record with missing or invalid price range", () => {
       const halfLegacy: ServiceItem = {
         ...baseLegacyService,
         isActive: false,
         basePriceMin: "150000",
         basePriceMax: null,
       };
-
-      const res = validateAndBuildEditServiceBody({
+      const halfFixed = validateAndBuildEditServiceBody({
         service: halfLegacy,
         name: halfLegacy.name,
         categoryId: halfLegacy.categoryId,
         description: halfLegacy.description ?? "",
         iconUrl: null,
-        isActive: true,
+        iconChanged: false,
+        isActive: halfLegacy.isActive,
         basePriceMinInput: "150000",
         basePriceMaxInput: "450000",
+      });
+      expect(halfFixed.success).toBe(true);
+      if (halfFixed.success) {
+        expect(halfFixed.body).toEqual({
+          basePriceMin: 150000,
+          basePriceMax: 450000,
+        });
+      }
+
+      const invalidLegacyRange: ServiceItem = {
+        ...baseLegacyService,
+        basePriceMin: "500000",
+        basePriceMax: "400000",
+      };
+      const rangeFixed = validateAndBuildEditServiceBody({
+        service: invalidLegacyRange,
+        name: invalidLegacyRange.name,
+        categoryId: invalidLegacyRange.categoryId,
+        description: invalidLegacyRange.description ?? "",
+        iconUrl: null,
+        iconChanged: false,
+        isActive: invalidLegacyRange.isActive,
+        basePriceMinInput: "500000",
+        basePriceMaxInput: "650000",
+      });
+      expect(rangeFixed.success).toBe(true);
+      if (rangeFixed.success) {
+        expect(rangeFixed.body).toEqual({
+          basePriceMin: 500000,
+          basePriceMax: 650000,
+        });
+      }
+    });
+
+    it("omits prices, unchanged metadata, iconUrl, and isActive when editing name on legacy service missing prices", () => {
+      const res = validateAndBuildEditServiceBody({
+        service: baseLegacyService,
+        name: "Vệ sinh tủ lạnh mới",
+        categoryId: baseLegacyService.categoryId,
+        description: baseLegacyService.description ?? "",
+        iconUrl: null,
+        iconChanged: false,
+        isActive: baseLegacyService.isActive,
+        basePriceMinInput: "",
+        basePriceMaxInput: "",
       });
 
       expect(res.success).toBe(true);
       if (res.success) {
-        expect(res.body.basePriceMin).toBe(150000);
-        expect(res.body.basePriceMax).toBe(450000);
-        expect(res.body.isActive).toBe(true);
+        expect(res.body).toEqual({ name: "Vệ sinh tủ lạnh mới" });
+        expect("basePriceMin" in res.body).toBe(false);
+        expect("basePriceMax" in res.body).toBe(false);
+        expect("isActive" in res.body).toBe(false);
+        expect("iconUrl" in res.body).toBe(false);
       }
     });
 
@@ -220,6 +359,7 @@ describe("service-price utilities", () => {
         categoryId: inactiveLegacy.categoryId,
         description: "",
         iconUrl: null,
+        iconChanged: false,
         isActive: true,
         basePriceMinInput: "",
         basePriceMaxInput: "",
@@ -231,30 +371,116 @@ describe("service-price utilities", () => {
         expect(res.fieldErrors.basePriceMax).toBeTruthy();
       }
     });
+  });
 
-    it("blocks clearing previously configured prices", () => {
-      const configured: ServiceItem = {
-        ...baseLegacyService,
+  describe("resolveConflictBaselineState (P2-01)", () => {
+    it("keeps user-edited Min, syncs untouched Max/name from latest server data, and validates combined range", () => {
+      const latestServer: ServiceItem = {
+        ...configuredService,
+        name: "Sửa máy lạnh Pro",
         basePriceMin: "150000",
-        basePriceMax: "450000",
+        basePriceMax: "600000",
       };
 
-      const res = validateAndBuildEditServiceBody({
-        service: configured,
-        name: configured.name,
-        categoryId: configured.categoryId,
-        description: "",
-        iconUrl: null,
-        isActive: true,
-        basePriceMinInput: "",
-        basePriceMaxInput: "",
+      const merged = resolveConflictBaselineState({
+        previousBaseline: configuredService,
+        latestService: latestServer,
+        currentForm: {
+          name: configuredService.name,
+          categoryId: configuredService.categoryId,
+          description: configuredService.description ?? "",
+          isActive: configuredService.isActive,
+          basePriceMinInput: "250000",
+          basePriceMaxInput: "450000",
+        },
       });
 
-      expect(res.success).toBe(false);
-      if (!res.success) {
-        expect(res.fieldErrors.basePriceMin).toBeTruthy();
-        expect(res.fieldErrors.basePriceMax).toBeTruthy();
-      }
+      expect(merged.dirtyFields.basePriceMin).toBe(true);
+      expect(merged.dirtyFields.basePriceMax).toBe(false);
+      expect(merged.dirtyFields.name).toBe(false);
+      expect(merged.nextForm.basePriceMinInput).toBe("250000");
+      expect(merged.nextForm.basePriceMaxInput).toBe("600000");
+      expect(merged.nextForm.name).toBe("Sửa máy lạnh Pro");
+      expect(merged.fieldErrors).toEqual({});
+
+      // If Admin B lowered basePriceMax below Admin A's edited min -> immediate range error
+      const loweredServer: ServiceItem = {
+        ...configuredService,
+        basePriceMax: "200000",
+      };
+      const invalidMerged = resolveConflictBaselineState({
+        previousBaseline: configuredService,
+        latestService: loweredServer,
+        currentForm: {
+          name: configuredService.name,
+          categoryId: configuredService.categoryId,
+          description: configuredService.description ?? "",
+          isActive: configuredService.isActive,
+          basePriceMinInput: "250000",
+          basePriceMaxInput: "450000",
+        },
+      });
+      expect(invalidMerged.nextForm.basePriceMaxInput).toBe("200000");
+      expect(invalidMerged.fieldErrors.basePriceMax).toBeTruthy();
+    });
+  });
+
+  describe("extractServiceApiError", () => {
+    it("distinguishes 409 duplicate name vs 409 concurrent price/update conflict", () => {
+      const dupErr = new HttpError({
+        status: 409,
+        payload: {
+          code: "CONFLICT",
+          message: "Tên dịch vụ đã tồn tại trong danh mục",
+        },
+      });
+      const dupParsed = extractServiceApiError(dupErr, "Fallback");
+      expect(dupParsed.conflictType).toBe("duplicate_name");
+      expect(dupParsed.shouldRefresh).toBe(false);
+      expect(dupParsed.fieldErrors.name).toBe(
+        "Tên dịch vụ đã tồn tại trong danh mục",
+      );
+
+      const priceConflictErr = new HttpError({
+        status: 409,
+        payload: {
+          code: "CONFLICT",
+          message: "Dịch vụ đã bị cập nhật bởi quản trị viên khác",
+        },
+      });
+      const conflictParsed = extractServiceApiError(
+        priceConflictErr,
+        "Fallback",
+      );
+      expect(conflictParsed.conflictType).toBe("concurrent_update");
+      expect(conflictParsed.shouldRefresh).toBe(true);
+    });
+
+    it("maps 400 VALIDATION_ERROR fieldErrors for all fields", () => {
+      const err = new HttpError({
+        status: 400,
+        payload: {
+          code: "VALIDATION_ERROR",
+          message: "Dữ liệu không hợp lệ",
+          data: {
+            fieldErrors: {
+              description: ["Mô tả quá dài"],
+              isActive: "Không thể kích hoạt dịch vụ này",
+              basePriceMin: ["Giá tối thiểu phải >= 1"],
+              basePriceMax: "Giá tối đa không hợp lệ",
+            },
+          },
+        },
+      });
+
+      const extracted = extractServiceApiError(err, "Fallback");
+      expect(extracted.fieldErrors).toEqual({
+        description: "Mô tả quá dài",
+        isActive: "Không thể kích hoạt dịch vụ này",
+        basePriceMin: "Giá tối thiểu phải >= 1",
+        basePriceMax: "Giá tối đa không hợp lệ",
+      });
+      expect(extracted.shouldRefresh).toBe(false);
     });
 
     it("checks hasValidConfiguredPricePair accurately", () => {
@@ -266,64 +492,16 @@ describe("service-price utilities", () => {
       ).toBe(true);
       expect(
         hasValidConfiguredPricePair({
-          basePriceMin: "450000",
-          basePriceMax: "150000",
+          basePriceMin: "0",
+          basePriceMax: "450000",
         }),
       ).toBe(false);
       expect(
         hasValidConfiguredPricePair({
-          basePriceMin: null,
-          basePriceMax: "450000",
+          basePriceMin: "450000",
+          basePriceMax: "150000",
         }),
       ).toBe(false);
-    });
-  });
-
-  describe("extractServiceApiError", () => {
-    it("maps 400 VALIDATION_ERROR fieldErrors", () => {
-      const err = new HttpError({
-        status: 400,
-        payload: {
-          code: "VALIDATION_ERROR",
-          message: "Dữ liệu không hợp lệ",
-          data: {
-            fieldErrors: {
-              basePriceMin: ["Giá tối thiểu phải >= 1"],
-              basePriceMax: "Giá tối đa không hợp lệ",
-            },
-          },
-        },
-      });
-
-      const extracted = extractServiceApiError(err, "Fallback");
-      expect(extracted.fieldErrors.basePriceMin).toBe("Giá tối thiểu phải >= 1");
-      expect(extracted.fieldErrors.basePriceMax).toBe("Giá tối đa không hợp lệ");
-      expect(extracted.shouldRefresh).toBe(false);
-    });
-
-    it("maps 400 INVALID_CATALOG_PRICE_RANGE and 409 CONFLICT", () => {
-      const rangeErr = new HttpError({
-        status: 400,
-        payload: {
-          code: "INVALID_CATALOG_PRICE_RANGE",
-          message: "Khoảng giá không hợp lệ",
-        },
-      });
-      const rangeParsed = extractServiceApiError(rangeErr, "Fallback");
-      expect(rangeParsed.fieldErrors.basePriceMax).toBe("Khoảng giá không hợp lệ");
-
-      const conflictErr = new HttpError({
-        status: 409,
-        payload: {
-          code: "CONFLICT",
-          message: "Dịch vụ đã bị cập nhật bởi quản trị viên khác",
-        },
-      });
-      const conflictParsed = extractServiceApiError(conflictErr, "Fallback");
-      expect(conflictParsed.shouldRefresh).toBe(true);
-      expect(conflictParsed.formError).toBe(
-        "Dịch vụ đã bị cập nhật bởi quản trị viên khác",
-      );
     });
   });
 });

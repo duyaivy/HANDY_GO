@@ -12,8 +12,8 @@ import {
 } from "lucide-react";
 import { ServiceItem } from "../types";
 import {
-  UNCONFIGURED_PRICE_LABEL,
   formatServicePriceVnd,
+  isPlaceholderPriceLabel,
 } from "../utils/service-price";
 
 interface ServiceCardProps {
@@ -149,7 +149,7 @@ export default function ServiceCard({
           { label: "Giá tham khảo tối đa", raw: service.basePriceMax },
         ].map(({ label, raw }) => {
           const formatted = formatServicePriceVnd(raw);
-          const isUnconfigured = formatted === UNCONFIGURED_PRICE_LABEL;
+          const isMuted = isPlaceholderPriceLabel(formatted);
           return (
             <div
               key={label}
@@ -158,7 +158,7 @@ export default function ServiceCard({
               <span className="text-slate-400">{label}</span>
               <span
                 className={
-                  isUnconfigured
+                  isMuted
                     ? "italic text-slate-400"
                     : "font-semibold tabular-nums text-slate-700"
                 }
