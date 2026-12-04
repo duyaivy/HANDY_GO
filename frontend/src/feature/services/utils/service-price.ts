@@ -569,7 +569,7 @@ function isDuplicateServiceName409(
     return true;
   }
 
-  return /trùng tên|tên dịch vụ.*tồn tại|service.*name.*exists|name.*already exists/i.test(
+  return /trùng tên|tên dịch vụ.*tồn tại|service\b.*already exists|service.*name.*exists|name.*already exists/i.test(
     message,
   );
 }

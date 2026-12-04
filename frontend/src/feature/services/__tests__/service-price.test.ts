@@ -152,6 +152,24 @@ describe("service-price utilities", () => {
         expect(equal.fieldErrors.basePriceMax).toBeTruthy();
       }
     });
+
+    it("builds numeric integer fields on valid active create", () => {
+      const res = validateAndBuildCreateServiceBody({
+        name: "Sửa máy lạnh",
+        categoryId: "cat-1",
+        description: "",
+        iconUrl: null,
+        isActive: true,
+        basePriceMinInput: "150000",
+        basePriceMaxInput: "450000",
+      });
+
+      expect(res.success).toBe(true);
+      if (res.success) {
+        expect(res.body.basePriceMin).toBe(150000);
+        expect(res.body.basePriceMax).toBe(450000);
+      }
+    });
   });
 
   describe("validateAndBuildEditServiceBody (P2-02 & P2-03 minimal PATCH)", () => {
@@ -371,6 +389,26 @@ describe("service-price utilities", () => {
         expect(res.fieldErrors.basePriceMax).toBeTruthy();
       }
     });
+
+    it("blocks clearing previously configured prices", () => {
+      const res = validateAndBuildEditServiceBody({
+        service: configuredService,
+        name: configuredService.name,
+        categoryId: configuredService.categoryId,
+        description: configuredService.description ?? "",
+        iconUrl: configuredService.iconUrl,
+        iconChanged: false,
+        isActive: configuredService.isActive,
+        basePriceMinInput: "",
+        basePriceMaxInput: "",
+      });
+
+      expect(res.success).toBe(false);
+      if (!res.success) {
+        expect(res.fieldErrors.basePriceMin).toBeTruthy();
+        expect(res.fieldErrors.basePriceMax).toBeTruthy();
+      }
+    });
   });
 
   describe("resolveConflictBaselineState (P2-01)", () => {
@@ -454,6 +492,38 @@ describe("service-price utilities", () => {
       );
       expect(conflictParsed.conflictType).toBe("concurrent_update");
       expect(conflictParsed.shouldRefresh).toBe(true);
+    });
+
+    it("recognizes exact backend duplicate name message as duplicate_name instead of concurrent conflict", () => {
+      const backendDupErr = new HttpError({
+        status: 409,
+        payload: {
+          statusCode: 409,
+          code: "CONFLICT",
+          message: "Service 'Sửa máy lạnh' already exists in this category",
+        },
+      });
+
+      const parsed = extractServiceApiError(backendDupErr, "Fallback");
+      expect(parsed.conflictType).toBe("duplicate_name");
+      expect(parsed.shouldRefresh).toBe(false);
+      expect(parsed.fieldErrors.name).toBe(
+        "Service 'Sửa máy lạnh' already exists in this category",
+      );
+    });
+
+    it("maps 400 INVALID_CATALOG_PRICE_RANGE to basePriceMax inline error", () => {
+      const rangeErr = new HttpError({
+        status: 400,
+        payload: {
+          code: "INVALID_CATALOG_PRICE_RANGE",
+          message: "Khoảng giá không hợp lệ",
+        },
+      });
+      const rangeParsed = extractServiceApiError(rangeErr, "Fallback");
+      expect(rangeParsed.fieldErrors.basePriceMax).toBe(
+        "Khoảng giá không hợp lệ",
+      );
     });
 
     it("maps 400 VALIDATION_ERROR fieldErrors for all fields", () => {
