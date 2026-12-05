@@ -11,12 +11,15 @@ import {
 } from "../utils/service-price";
 import { SuggestionGroupsPreview } from "@/components/catalog/suggestion-groups-editor";
 import { normalizeStoredSuggestionGroups } from "@/shared/validators/suggestion-groups.schema";
+import { useResolvedParentCategorySuggestions } from "../hooks/use-resolved-category-suggestions";
 
 interface DetailServiceModalProps {
   isOpen: boolean;
   onClose: () => void;
   service: ServiceItem | null;
   categories: ServiceCategory[];
+  serviceUpdatedAt?: number;
+  categoriesUpdatedAt?: number;
   onEdit: (service: ServiceItem) => void;
 }
 
@@ -31,19 +34,34 @@ export default function DetailServiceModal({
   onClose,
   service,
   categories,
+  serviceUpdatedAt,
+  categoriesUpdatedAt,
   onEdit,
 }: DetailServiceModalProps) {
   const {
     data: serviceDetail,
+    dataUpdatedAt: serviceDetailUpdatedAt,
     isPending,
     isError,
   } = useServiceDetailQuery(service?.id ?? "", isOpen && !!service);
 
-  if (!isOpen || !service) return null;
-
   const currentService = serviceDetail ?? service;
 
+  const resolvedParentCategory = useResolvedParentCategorySuggestions({
+    targetCategoryId: currentService?.categoryId ?? "",
+    enabled: isOpen && Boolean(currentService?.categoryId),
+    serviceDetail,
+    serviceDetailUpdatedAt,
+    service,
+    serviceUpdatedAt,
+    categories,
+    categoriesUpdatedAt,
+  });
+
+  if (!isOpen || !service || !currentService) return null;
+
   const categoryName =
+    resolvedParentCategory.categoryName ??
     serviceDetail?.category?.name ??
     categories.find((category) => category.id === currentService.categoryId)
       ?.name ??
@@ -55,10 +73,7 @@ export default function DetailServiceModal({
     currentService.suggestionGroups,
   );
   const inheritedSuggestionGroups = normalizeStoredSuggestionGroups(
-    currentService.category?.suggestionGroups !== undefined
-      ? currentService.category.suggestionGroups
-      : categories.find((category) => category.id === currentService.categoryId)
-          ?.suggestionGroups,
+    resolvedParentCategory.suggestionGroups,
   );
 
   return (

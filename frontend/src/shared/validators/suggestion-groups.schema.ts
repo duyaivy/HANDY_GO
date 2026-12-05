@@ -373,6 +373,7 @@ export function parseSuggestionGroupsJson(
     const candidate = item as Record<string, unknown>;
     if (
       candidate.selectionMode !== undefined &&
+      candidate.selectionMode !== null &&
       candidate.selectionMode !== "single" &&
       candidate.selectionMode !== "multiple"
     ) {

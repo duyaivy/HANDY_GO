@@ -18,12 +18,12 @@ export const useCategoryListQuery = (queryConfig: QueryCategoryConfig) => {
     staleTime: 1000 * 60 * 5,
   });
 };
-export const useCategoryDetailQuery = (id?: string) =>
+export const useCategoryDetailQuery = (id?: string, enabled = true) =>
   useQuery({
     queryKey: ["categories", "detail", id],
     queryFn: async () => (await categoryApiRequest.detail(id!)).payload.data,
-    enabled: !!id,
-    staleTime: 1000 * 60 * 5,
+    enabled: Boolean(id) && enabled,
+    staleTime: 0,
   });
 
 export const useCreateCategory = () => {

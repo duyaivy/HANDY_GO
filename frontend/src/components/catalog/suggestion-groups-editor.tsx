@@ -125,8 +125,9 @@ export function SuggestionGroupsEditor({
   const [jsonError, setJsonError] = useState("");
 
   const isInheriting = Boolean(inheritance?.isInheriting);
-  // Keep unsaved custom groups only for the lifetime of this editor.
+  // Keep unsaved custom groups and pending chip text only for the lifetime of this editor.
   const customDraftRef = useRef<SuggestionGroupDraft[] | null>(null);
+  const customPendingChipsRef = useRef<Record<number, string> | null>(null);
 
   const handleChangeSource = (useDefault: boolean) => {
     if (disabled || !inheritance || useDefault === isInheriting) return;
@@ -138,6 +139,7 @@ export function SuggestionGroupsEditor({
         ...group,
         options: [...group.options],
       }));
+      customPendingChipsRef.current = { ...chipInputs };
       setChipInputs({});
       setChipErrors({});
       inheritance.onUseDefaultCategory();
@@ -146,6 +148,10 @@ export function SuggestionGroupsEditor({
       if (customDraftRef.current !== null) {
         onChange(customDraftRef.current);
         customDraftRef.current = null;
+      }
+      if (customPendingChipsRef.current !== null) {
+        setChipInputs(customPendingChipsRef.current);
+        customPendingChipsRef.current = null;
       }
     }
   };

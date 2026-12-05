@@ -16,6 +16,7 @@ const {
   mockDeleteMutateAsync,
   mockDetailApi,
   mockUploadMutateAsync,
+  mockUseCategoryDetailQuery,
   mockUseServiceListQuery,
   mockUseServiceDetailQuery,
   mockToastError,
@@ -27,6 +28,7 @@ const {
   mockDeleteMutateAsync: vi.fn(),
   mockDetailApi: vi.fn(),
   mockUploadMutateAsync: vi.fn(),
+  mockUseCategoryDetailQuery: vi.fn(),
   mockUseServiceListQuery: vi.fn(),
   mockUseServiceDetailQuery: vi.fn(),
   mockToastError: vi.fn(),
@@ -56,6 +58,7 @@ vi.mock("../hooks/use-service-query-config", () => ({
 vi.mock("@/feature/catagories/hooks/use-categories", () => ({
   useCategoryListQuery: () => ({
     isPending: false,
+    dataUpdatedAt: 0,
     data: {
       data: [
         { id: "cat-1", name: "Điện lạnh" },
@@ -63,6 +66,7 @@ vi.mock("@/feature/catagories/hooks/use-categories", () => ({
       ],
     },
   }),
+  useCategoryDetailQuery: mockUseCategoryDetailQuery,
 }));
 
 vi.mock("@/feature/uploads/hooks/use-upload", () => ({
@@ -192,9 +196,16 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
         meta: { total: 3, page: 1, limit: 10, totalPages: 1 },
       },
     });
+    mockUseCategoryDetailQuery.mockReturnValue({
+      isPending: false,
+      isError: false,
+      dataUpdatedAt: 0,
+      data: undefined,
+    });
     mockUseServiceDetailQuery.mockReturnValue({
       isPending: false,
       isError: false,
+      dataUpdatedAt: 0,
       data: undefined,
     });
   });
@@ -1666,6 +1677,205 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
       });
       expect(mockCreateMutateAsync.mock.calls[0][0].suggestionGroups).toBeNull();
       expect(onCloseAdd).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps inherited preview consistent across DetailServiceModal and EditServiceModal (P2-06)", () => {
+      const freshGroupsB = [
+        {
+          key: "issue",
+          label: "Nhóm mới từ API",
+          selectionMode: "single" as const,
+          options: ["Option B mới nhất"],
+        },
+      ];
+      const freshDetail: ServiceItem = {
+        ...configuredService,
+        suggestionGroups: null,
+        category: {
+          id: "cat-1",
+          name: "Điện lạnh",
+          imageUrl: null,
+          suggestionGroups: freshGroupsB,
+        },
+      };
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isError: false,
+        dataUpdatedAt: 2000,
+        data: freshDetail,
+      });
+
+      const onEdit = vi.fn();
+      const { unmount } = renderWithQueryClient(
+        <DetailServiceModal
+          isOpen
+          onClose={vi.fn()}
+          service={configuredService}
+          categories={categories}
+          categoriesUpdatedAt={1000}
+          onEdit={onEdit}
+        />,
+      );
+
+      expect(screen.getByText("Option B mới nhất")).toBeInTheDocument();
+      expect(screen.queryByText("Không lạnh / yếu lạnh")).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Chỉnh sửa" }));
+      expect(onEdit).toHaveBeenCalledWith(freshDetail);
+      unmount();
+
+      // Open EditServiceModal with Detail's service and older categories cache (A)
+      renderWithQueryClient(
+        <EditServiceModal
+          isOpen
+          onClose={vi.fn()}
+          service={freshDetail}
+          categories={categories}
+          categoriesUpdatedAt={1000}
+        />,
+      );
+
+      expect(screen.getByText("Option B mới nhất")).toBeInTheDocument();
+      expect(screen.queryByText("Không lạnh / yếu lạnh")).not.toBeInTheDocument();
+    });
+
+    it("uses newer category data over older service snapshot, respects explicit null, and updates preview on category switch (P2-06)", () => {
+      // 1. Detail explicitly sets category.suggestionGroups: null while cache has A -> Edit shows empty
+      const clearedCategoryService: ServiceItem = {
+        ...configuredService,
+        suggestionGroups: null,
+        category: {
+          id: "cat-1",
+          name: "Điện lạnh",
+          imageUrl: null,
+          suggestionGroups: null,
+        },
+      };
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isError: false,
+        dataUpdatedAt: 2000,
+        data: clearedCategoryService,
+      });
+
+      const { unmount } = renderWithQueryClient(
+        <EditServiceModal
+          isOpen
+          onClose={vi.fn()}
+          service={clearedCategoryService}
+          categories={categories}
+          categoriesUpdatedAt={1000}
+        />,
+      );
+      expect(
+        screen.getByText(/Danh mục cha chưa cấu hình bộ gợi ý mặc định/i),
+      ).toBeInTheDocument();
+      expect(screen.queryByText("Không lạnh / yếu lạnh")).not.toBeInTheDocument();
+      unmount();
+
+      // 2. Category list / categoryDetail is NEWER (3000 > 2000) -> newer category C wins
+      const newerCategories: ServiceCategory[] = [
+        {
+          id: "cat-1",
+          name: "Điện lạnh",
+          suggestionGroups: [
+            {
+              key: "severity",
+              label: "Cập nhật mới",
+              selectionMode: "single",
+              options: ["Chip C mới hơn"],
+            },
+          ],
+        },
+        {
+          id: "cat-2",
+          name: "Điện nước",
+          suggestionGroups: [
+            {
+              key: "pipe",
+              label: "Ống nước",
+              selectionMode: "single",
+              options: ["Rò rỉ ống"],
+            },
+          ],
+        },
+      ];
+      mockUseCategoryDetailQuery.mockImplementation((catId?: string) => ({
+        isPending: false,
+        isError: false,
+        dataUpdatedAt: catId ? 3000 : 0,
+        data: newerCategories.find((c) => c.id === catId),
+      }));
+
+      renderWithQueryClient(
+        <EditServiceModal
+          isOpen
+          onClose={vi.fn()}
+          service={clearedCategoryService}
+          categories={newerCategories}
+          categoriesUpdatedAt={3000}
+        />,
+      );
+
+      expect(screen.getByText("Chip C mới hơn")).toBeInTheDocument();
+
+      // 3. Switching to another category updates preview to target category (cat-2)
+      fireEvent.change(screen.getByRole("combobox", { name: /Danh mục/i }), {
+        target: { value: "cat-2" },
+      });
+      expect(screen.getByText("Rò rỉ ống")).toBeInTheDocument();
+      expect(screen.queryByText("Chip C mới hơn")).not.toBeInTheDocument();
+    });
+
+    it("preserves draft custom groups and pending chip text when toggling source back before saving (P3-09)", async () => {
+      const onClose = vi.fn();
+      mockUpdateMutateAsync.mockResolvedValueOnce({ payload: { data: {} } });
+
+      renderWithQueryClient(
+        <EditServiceModal
+          isOpen
+          onClose={onClose}
+          service={{
+            ...configuredService,
+            suggestionGroups: [
+              {
+                key: "issue",
+                label: "Lỗi riêng",
+                selectionMode: "single",
+                options: ["Lỗi bo mạch"],
+              },
+            ],
+          }}
+          categories={categories}
+        />,
+      );
+
+      const chipInput = screen.getByLabelText(/Danh sách lựa chọn/i);
+      fireEvent.change(chipInput, { target: { value: "Chờ thêm" } });
+
+      // Toggle to inherit then back to custom -> pending chip restored
+      fireEvent.click(
+        screen.getByRole("radio", { name: "Mặc định danh mục" }),
+      );
+      fireEvent.click(
+        screen.getByRole("radio", { name: "Cấu hình riêng" }),
+      );
+      expect(screen.getByLabelText(/Danh sách lựa chọn/i)).toHaveValue(
+        "Chờ thêm",
+      );
+
+      // Toggle back to inherit and save -> submits suggestionGroups: null without blocking
+      fireEvent.click(
+        screen.getByRole("radio", { name: "Mặc định danh mục" }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+
+      await waitFor(() => {
+        expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1);
+      });
+      expect(mockUpdateMutateAsync.mock.calls[0][0].body).toEqual({
+        suggestionGroups: null,
+      });
     });
   });
 });

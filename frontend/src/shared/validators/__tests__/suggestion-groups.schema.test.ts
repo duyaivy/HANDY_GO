@@ -233,6 +233,21 @@ describe("suggestion-groups.schema", () => {
     if (nullPrefix.success) {
       expect(nullPrefix.groups[0].descriptionPrefix).toBeUndefined();
     }
+
+    const nullSelectionMode = parseSuggestionGroupsJson(
+      JSON.stringify([
+        {
+          key: "issue",
+          label: "Tình trạng",
+          selectionMode: null,
+          options: ["A"],
+        },
+      ]),
+    );
+    expect(nullSelectionMode.success).toBe(true);
+    if (nullSelectionMode.success) {
+      expect(nullSelectionMode.groups[0].selectionMode).toBe("single");
+    }
   });
 
   it("blocks submit on uncommitted chip text for active groups and ignores removed group keys", () => {

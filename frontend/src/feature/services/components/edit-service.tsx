@@ -5,7 +5,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ArrowUp, RefreshCw, X, Wrench } from "lucide-react";
 import { ServiceCategory, ServiceItem } from "../types";
 import serviceApiRequest from "../api/service.api";
-import { useUpdateServiceMutation } from "../hooks/use-services";
+import {
+  useServiceDetailQuery,
+  useUpdateServiceMutation,
+} from "../hooks/use-services";
+import { useResolvedParentCategorySuggestions } from "../hooks/use-resolved-category-suggestions";
 import { useUploadImage } from "@/feature/uploads/hooks/use-upload";
 import ServicePriceFields from "./service-price-fields";
 import {
@@ -37,6 +41,8 @@ interface EditServiceModalProps {
   onClose: () => void;
   service: ServiceItem | null;
   categories: ServiceCategory[];
+  serviceUpdatedAt?: number;
+  categoriesUpdatedAt?: number;
   onServiceRefreshed?: (service: ServiceItem) => void;
 }
 
@@ -65,11 +71,14 @@ export default function EditServiceModal({
   onClose,
   service,
   categories,
+  serviceUpdatedAt,
+  categoriesUpdatedAt,
   onServiceRefreshed,
 }: EditServiceModalProps) {
   const [baselineService, setBaselineService] = useState<ServiceItem | null>(
     service,
   );
+  const [baselineFetchedAt, setBaselineFetchedAt] = useState(0);
   const [name, setName] = useState(service?.name ?? "");
   const [categoryId, setCategoryId] = useState(service?.categoryId ?? "");
   const [description, setDescription] = useState(service?.description ?? "");
@@ -128,6 +137,24 @@ export default function EditServiceModal({
   };
 
   const activeBaseline = baselineService ?? service;
+  const serviceDetailQuery = useServiceDetailQuery(
+    activeBaseline?.id ?? "",
+    isOpen && Boolean(activeBaseline),
+  );
+  const resolvedParentCategory = useResolvedParentCategorySuggestions({
+    targetCategoryId: categoryId,
+    enabled: isOpen && Boolean(categoryId),
+    serviceDetail: serviceDetailQuery?.data ?? baselineService,
+    serviceDetailUpdatedAt: Math.max(
+      serviceDetailQuery?.dataUpdatedAt ?? 0,
+      baselineFetchedAt,
+    ),
+    service,
+    serviceUpdatedAt,
+    categories,
+    categoriesUpdatedAt,
+  });
+
   const isSubmitting = updateService.isPending || uploadImage.isPending;
   const isConflictLoading = conflictState?.status === "loading";
   const isConflictBlocked =
@@ -206,6 +233,8 @@ export default function EditServiceModal({
       }
 
       setBaselineService(latest);
+      setBaselineFetchedAt(Date.now());
+      queryClient.setQueryData(["services", "detail", latest.id], latest);
       onServiceRefreshed?.(latest);
       setFieldErrors(merged.fieldErrors);
       setError("");
@@ -372,18 +401,9 @@ export default function EditServiceModal({
     Boolean(basePriceMin.trim()) !== Boolean(toEditablePriceString(activeBaseline.basePriceMin)) ||
     Boolean(basePriceMax.trim()) !== Boolean(toEditablePriceString(activeBaseline.basePriceMax));
 
-  const selectedCategory = categories.find((cat) => cat.id === categoryId);
   const parentSuggestionGroups =
-    selectedCategory?.suggestionGroups !== undefined
-      ? selectedCategory.suggestionGroups
-      : activeBaseline.categoryId === categoryId
-        ? (activeBaseline.category?.suggestionGroups ?? null)
-        : null;
-  const parentCategoryName =
-    selectedCategory?.name ??
-    (activeBaseline.categoryId === categoryId
-      ? activeBaseline.category?.name
-      : undefined);
+    resolvedParentCategory.suggestionGroups ?? null;
+  const parentCategoryName = resolvedParentCategory.categoryName;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-4 sm:p-6">

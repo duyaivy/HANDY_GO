@@ -210,8 +210,9 @@ export default function AddServiceModal({
         className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
       />
 
-      <div className="relative z-10 my-auto max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl sm:p-7">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-4">
+      <div className="relative z-10 my-auto w-full max-w-2xl overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
+        <div className="max-h-[90vh] overflow-y-auto p-6 sm:p-7">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-4">
           <h2 className="text-lg font-bold text-slate-900">Thêm dịch vụ</h2>
 
           <button
@@ -559,6 +560,7 @@ export default function AddServiceModal({
             </button>
           </div>
         </form>
+        </div>
       </div>
     </div>
   );
