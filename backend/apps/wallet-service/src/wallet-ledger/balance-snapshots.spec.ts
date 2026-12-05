@@ -24,7 +24,7 @@ describe('Immutable wallet balance snapshots', () => {
       walletTransaction: { create: vi.fn(async ({ data }) => { entries.push(data); return data; }) },
       outboxEvent: { create: vi.fn() },
     };
-    const service = new WalletLedgerService({ $transaction: (run) => run(tx) } as never);
+    const service = new WalletLedgerService({ $transaction: (run: (client: typeof tx) => unknown) => run(tx) } as never);
     const input = { operationId: 'op', idempotencyKey: 'key', kind: 'payment', postings: [
       { walletId: 'a', direction: 'debit' as const, amount: 200n, type: 'payment_debit' },
       { walletId: 'b', direction: 'credit' as const, amount: 100n, type: 'worker_earning' },
@@ -57,7 +57,7 @@ describe('Immutable wallet balance snapshots', () => {
       },
       outboxEvent: { createMany: vi.fn() },
     };
-    const service = new TopupSettlementService({ $transaction: (run) => run(tx) } as never);
+    const service = new TopupSettlementService({ $transaction: (run: (client: typeof tx) => unknown) => run(tx) } as never);
     const input = { userId: 'user', paymentId: 'payment', amount: '50', idempotencyKey: 'key' };
     await expect(service.settle(input)).resolves.toMatchObject({ balanceBefore: 0n, balanceAfter: 50n });
     await expect(service.settle(input)).resolves.toMatchObject({ balanceBefore: 0n, balanceAfter: 50n });
@@ -74,7 +74,7 @@ describe('Immutable wallet balance snapshots', () => {
       walletTransaction: { create: vi.fn() },
       outboxEvent: { create: vi.fn() },
     };
-    const service = new WithdrawalService({ $transaction: (run) => run(tx) } as never, {} as never);
+    const service = new WithdrawalService({ $transaction: (run: (client: typeof tx) => unknown) => run(tx) } as never, {} as never);
     await service.finish('withdrawal', { payoutOperationId: 'payout', status: 'succeeded' });
     expect(tx.walletTransaction.create).toHaveBeenCalledWith({ data: expect.objectContaining({ balanceBefore: 1000n, balanceAfter: 950n }) });
   });

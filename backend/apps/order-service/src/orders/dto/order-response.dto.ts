@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { OrderEvidenceResponseDto } from './order-evidence-response.dto.js';
+import { OrderExtraCostResponseDto } from './order-extra-cost-response.dto.js';
 
 export class OrderStatusHistoryItemDto {
   @ApiProperty({ description: 'Status history entry UUID' })
@@ -59,10 +60,27 @@ export class OrderResponseDto {
   selectedMatchResultId?: string | null;
 
   @ApiProperty({
-    description: 'Agreed final price (decimal string)',
+    description: 'Agreed initial base price (decimal string)',
     example: '350000.00',
   })
   agreedPrice: string;
+
+  @ApiProperty({
+    description: 'Cumulative total of paid upfront extra costs (decimal string)',
+    example: '0',
+  })
+  extraCostsTotal: string;
+
+  @ApiProperty({
+    description: 'Final total order amount = agreedPrice + extraCostsTotal (decimal string)',
+    example: '350000.00',
+  })
+  finalTotalAmount: string;
+
+  @ApiProperty({
+    description: 'Whether the order currently has any approved extra costs awaiting payment',
+  })
+  hasUnpaidApprovedExtraCosts: boolean;
 
   @ApiProperty({ description: 'Agreed scope of work description' })
   agreedScope: string;
@@ -149,6 +167,12 @@ export class OrderResponseDto {
     type: [OrderEvidenceResponseDto],
   })
   evidences?: OrderEvidenceResponseDto[];
+
+  @ApiPropertyOptional({
+    description: 'Upfront extra costs recorded during execution',
+    type: [OrderExtraCostResponseDto],
+  })
+  extraCosts?: OrderExtraCostResponseDto[];
 
   @ApiProperty({ description: 'Order creation timestamp' })
   createdAt: Date;
