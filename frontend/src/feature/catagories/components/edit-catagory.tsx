@@ -10,8 +10,9 @@ import { SuggestionGroupsEditor } from "@/components/catalog/suggestion-groups-e
 import {
   SuggestionGroupDraft,
   SuggestionGroupErrors,
+  areSuggestionGroupsEqual,
   toSuggestionGroupDrafts,
-  validateAndNormalizeSuggestionGroups,
+  validateSuggestionDraftsForSubmit,
 } from "@/shared/validators/suggestion-groups.schema";
 
 export interface EditCatalogModalProps {
@@ -54,6 +55,9 @@ const EditCatalogForm: React.FC<EditCatalogFormProps> = ({
   const [suggestionGroupErrors, setSuggestionGroupErrors] = useState<
     Record<number, SuggestionGroupErrors>
   >({});
+  const [pendingSuggestionChips, setPendingSuggestionChips] = useState<
+    Record<number, string>
+  >({});
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -95,8 +99,10 @@ const EditCatalogForm: React.FC<EditCatalogFormProps> = ({
       return;
     }
 
-    const suggestionValidation =
-      validateAndNormalizeSuggestionGroups(suggestionDrafts);
+    const suggestionValidation = validateSuggestionDraftsForSubmit(
+      suggestionDrafts,
+      pendingSuggestionChips,
+    );
     if (!suggestionValidation.success) {
       setSuggestionError(suggestionValidation.error);
       setSuggestionGroupErrors(suggestionValidation.groupErrors);
@@ -105,6 +111,11 @@ const EditCatalogForm: React.FC<EditCatalogFormProps> = ({
 
     setSuggestionError("");
     setSuggestionGroupErrors({});
+
+    const suggestionChanged = !areSuggestionGroupsEqual(
+      category.suggestionGroups,
+      suggestionValidation.groups,
+    );
 
     try {
       // Giữ ảnh cũ nếu không thay ảnh
@@ -121,7 +132,7 @@ const EditCatalogForm: React.FC<EditCatalogFormProps> = ({
         }
       }
 
-      // Gọi API PATCH cập nhật danh mục
+      // Gọi API PATCH cập nhật danh mục (chỉ gửi suggestionGroups khi có thay đổi)
       await updateCategory.mutateAsync({
         id: category.id,
         body: {
@@ -130,7 +141,9 @@ const EditCatalogForm: React.FC<EditCatalogFormProps> = ({
           imageUrl,
           parentId: category.parentId ?? null,
           isActive: status === "Active",
-          suggestionGroups: suggestionValidation.groups,
+          ...(suggestionChanged
+            ? { suggestionGroups: suggestionValidation.groups }
+            : {}),
         },
       });
 
@@ -321,6 +334,14 @@ const EditCatalogForm: React.FC<EditCatalogFormProps> = ({
               drafts={suggestionDrafts}
               onChange={(next) => {
                 setSuggestionDrafts(next);
+                if (suggestionError) setSuggestionError("");
+                if (Object.keys(suggestionGroupErrors).length > 0) {
+                  setSuggestionGroupErrors({});
+                }
+              }}
+              pendingChipInputs={pendingSuggestionChips}
+              onPendingChipInputsChange={(next) => {
+                setPendingSuggestionChips(next);
                 if (suggestionError) setSuggestionError("");
                 if (Object.keys(suggestionGroupErrors).length > 0) {
                   setSuggestionGroupErrors({});

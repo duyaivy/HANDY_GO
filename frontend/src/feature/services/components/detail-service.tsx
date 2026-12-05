@@ -55,9 +55,10 @@ export default function DetailServiceModal({
     currentService.suggestionGroups,
   );
   const inheritedSuggestionGroups = normalizeStoredSuggestionGroups(
-    currentService.category?.suggestionGroups ??
-    categories.find((category) => category.id === currentService.categoryId)
-      ?.suggestionGroups,
+    currentService.category?.suggestionGroups !== undefined
+      ? currentService.category.suggestionGroups
+      : categories.find((category) => category.id === currentService.categoryId)
+          ?.suggestionGroups,
   );
 
   return (

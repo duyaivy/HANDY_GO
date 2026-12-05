@@ -10,6 +10,7 @@ import {
   SuggestionGroupDraft,
   SuggestionGroupErrors,
   createEmptySuggestionGroupDraft,
+  normalizeSuggestionOptionKey,
   parseSuggestionGroupsJson,
   toSuggestionGroupDrafts,
 } from "@/shared/validators/suggestion-groups.schema";
@@ -75,6 +76,9 @@ interface SuggestionGroupsEditorProps {
   groupErrors?: Record<number, SuggestionGroupErrors>;
   error?: string;
   disabled?: boolean;
+  /** Optional controlled map of uncommitted chip input text per group index. */
+  pendingChipInputs?: Record<number, string>;
+  onPendingChipInputsChange?: (nextPendingChipInputs: Record<number, string>) => void;
   /** Enables inherit vs custom override controls when used in Service modals. */
   inheritance?: {
     isInheriting: boolean;
@@ -95,10 +99,26 @@ export function SuggestionGroupsEditor({
   groupErrors = {},
   error,
   disabled = false,
+  pendingChipInputs,
+  onPendingChipInputsChange,
   inheritance,
 }: SuggestionGroupsEditorProps) {
   const [expandedIndex, setExpandedIndex] = useState<number | null>(0);
-  const [chipInputs, setChipInputs] = useState<Record<number, string>>({});
+  const [uncontrolledChipInputs, setUncontrolledChipInputs] = useState<
+    Record<number, string>
+  >({});
+  const chipInputs = pendingChipInputs ?? uncontrolledChipInputs;
+  const setChipInputs = (
+    updater:
+      | Record<number, string>
+      | ((prev: Record<number, string>) => Record<number, string>),
+  ) => {
+    const next = typeof updater === "function" ? updater(chipInputs) : updater;
+    if (pendingChipInputs === undefined) {
+      setUncontrolledChipInputs(next);
+    }
+    onPendingChipInputsChange?.(next);
+  };
   const [chipErrors, setChipErrors] = useState<Record<number, string>>({});
   const [showJsonPanel, setShowJsonPanel] = useState(false);
   const [jsonText, setJsonText] = useState("");
@@ -118,6 +138,8 @@ export function SuggestionGroupsEditor({
         ...group,
         options: [...group.options],
       }));
+      setChipInputs({});
+      setChipErrors({});
       inheritance.onUseDefaultCategory();
     } else {
       inheritance.onEnableOverride();
@@ -191,7 +213,12 @@ export function SuggestionGroupsEditor({
       }));
       return;
     }
-    if (currentGroup.options.includes(raw)) {
+    const rawKey = normalizeSuggestionOptionKey(raw);
+    if (
+      currentGroup.options.some(
+        (opt) => normalizeSuggestionOptionKey(opt) === rawKey,
+      )
+    ) {
       setChipErrors((prev) => ({
         ...prev,
         [groupIndex]: `Chip "${raw}" đã tồn tại trong nhóm.`,

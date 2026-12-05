@@ -118,6 +118,86 @@ export function createEmptySuggestionGroupDraft(): SuggestionGroupDraft {
   };
 }
 
+export function normalizeSuggestionOptionKey(value: string): string {
+  return value.trim().toLocaleLowerCase("vi-VN");
+}
+
+export interface PendingChipValidationResult {
+  hasPending: boolean;
+  error: string;
+  groupErrors: Record<number, SuggestionGroupErrors>;
+}
+
+/**
+ * Checks whether any active suggestion group has uncommitted text in its chip input.
+ */
+export function validatePendingSuggestionChips(
+  drafts: Array<SuggestionGroupDraft | ServiceSuggestionGroup>,
+  pendingChipInputs: Record<number, string>,
+): PendingChipValidationResult {
+  const groupErrors: Record<number, SuggestionGroupErrors> = {};
+  let firstPendingNumber: number | null = null;
+
+  drafts.forEach((_, index) => {
+    const pending = pendingChipInputs[index];
+    if (typeof pending === "string" && pending.trim().length > 0) {
+      if (firstPendingNumber === null) {
+        firstPendingNumber = index + 1;
+      }
+      groupErrors[index] = {
+        options:
+          'Bạn đang nhập dở chip gợi ý. Hãy bấm "Thêm" (hoặc nhấn Enter) hoặc xóa nội dung trong ô nhập trước khi lưu.',
+      };
+    }
+  });
+
+  if (firstPendingNumber === null) {
+    return { hasPending: false, error: "", groupErrors: {} };
+  }
+
+  return {
+    hasPending: true,
+    error: `Nhóm thứ ${firstPendingNumber} còn chip gợi ý chưa được thêm vào danh sách.`,
+    groupErrors,
+  };
+}
+
+/**
+ * Validates uncommitted chip inputs together with draft group validation.
+ */
+export function validateSuggestionDraftsForSubmit(
+  drafts: Array<SuggestionGroupDraft | ServiceSuggestionGroup>,
+  pendingChipInputs: Record<number, string>,
+): SuggestionGroupsValidationResult {
+  const pendingValidation = validatePendingSuggestionChips(
+    drafts,
+    pendingChipInputs,
+  );
+  const groupValidation = validateAndNormalizeSuggestionGroups(drafts);
+
+  if (!pendingValidation.hasPending) {
+    return groupValidation;
+  }
+
+  const mergedErrors: Record<number, SuggestionGroupErrors> = groupValidation.success
+    ? {}
+    : { ...groupValidation.groupErrors };
+
+  Object.entries(pendingValidation.groupErrors).forEach(([idxKey, errs]) => {
+    const idx = Number(idxKey);
+    mergedErrors[idx] = {
+      ...(mergedErrors[idx] ?? {}),
+      ...errs,
+    };
+  });
+
+  return {
+    success: false,
+    error: pendingValidation.error,
+    groupErrors: mergedErrors,
+  };
+}
+
 /**
  * Validates and normalizes suggestion group drafts according to backend DTO rules.
  * Empty draft arrays normalize to `null` (never `[]`).
@@ -198,11 +278,12 @@ export function validateAndNormalizeSuggestionGroups(
           errors.options = `Mỗi chip gợi ý tối đa ${MAX_OPTION_LENGTH} ký tự.`;
           break;
         }
-        if (seenOptions.has(trimmedOption)) {
+        const optionKey = normalizeSuggestionOptionKey(trimmedOption);
+        if (seenOptions.has(optionKey)) {
           errors.options = `Chip "${trimmedOption}" bị trùng lặp trong nhóm.`;
           break;
         }
-        seenOptions.add(trimmedOption);
+        seenOptions.add(optionKey);
         normalizedOptions.push(trimmedOption);
       }
     }
@@ -299,6 +380,23 @@ export function parseSuggestionGroupsJson(
         success: false,
         error: `Nhóm thứ ${i + 1}: selectionMode chỉ nhận "single" hoặc "multiple".`,
       };
+    }
+    if (
+      candidate.descriptionPrefix !== undefined &&
+      candidate.descriptionPrefix !== null
+    ) {
+      if (typeof candidate.descriptionPrefix !== "string") {
+        return {
+          success: false,
+          error: `Nhóm thứ ${i + 1}: Tiền tố mô tả (descriptionPrefix) phải là chuỗi.`,
+        };
+      }
+      if (!candidate.descriptionPrefix.trim()) {
+        return {
+          success: false,
+          error: `Nhóm thứ ${i + 1}: Tiền tố mô tả (descriptionPrefix) không được để trống.`,
+        };
+      }
     }
   }
 

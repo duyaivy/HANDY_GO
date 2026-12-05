@@ -1521,5 +1521,151 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
       expect(screen.getByText("Cấu hình riêng")).toBeInTheDocument();
       expect(screen.getByText("Chip riêng")).toBeInTheDocument();
     });
+
+    it("does not fall back to stale categories list when serviceDetail.category.suggestionGroups is explicitly null", () => {
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isError: false,
+        data: {
+          ...configuredService,
+          suggestionGroups: null,
+          category: {
+            id: "cat-1",
+            name: "Điện lạnh",
+            imageUrl: null,
+            suggestionGroups: null,
+          },
+        },
+      });
+
+      renderWithQueryClient(
+        <DetailServiceModal
+          isOpen
+          onClose={vi.fn()}
+          service={configuredService}
+          categories={categories}
+          onEdit={vi.fn()}
+        />,
+      );
+
+      expect(
+        screen.getByText("Đang kế thừa từ danh mục"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("Danh mục cha chưa cấu hình bộ gợi ý mặc định."),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText("Không lạnh / yếu lạnh"),
+      ).not.toBeInTheDocument();
+    });
+
+    it("blocks EditServiceModal submit on pending chip input even without other changes", async () => {
+      const onCloseEdit = vi.fn();
+      mockUpdateMutateAsync.mockResolvedValueOnce({ payload: { data: {} } });
+
+      const overriddenService: ServiceItem = {
+        ...configuredService,
+        suggestionGroups: [
+          {
+            key: "issue",
+            label: "Lỗi riêng",
+            selectionMode: "single",
+            options: ["Lỗi bo mạch"],
+          },
+        ],
+      };
+
+      renderWithQueryClient(
+        <EditServiceModal
+          isOpen
+          onClose={onCloseEdit}
+          service={overriddenService}
+          categories={categories}
+        />,
+      );
+
+      // Type a pending chip without clicking "Thêm", without other field changes
+      const editChipInput = screen.getByLabelText(/Danh sách lựa chọn/i);
+      fireEvent.change(editChipInput, { target: { value: "Chập điện" } });
+      fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+
+      expect(mockUpdateMutateAsync).not.toHaveBeenCalled();
+      expect(onCloseEdit).not.toHaveBeenCalled();
+      expect(
+        screen.getByText(/Nhóm thứ 1 còn chip gợi ý chưa được thêm/i),
+      ).toBeInTheDocument();
+      expect(editChipInput).toHaveValue("Chập điện");
+
+      // Commit chip with Enter then submit succeeds with updated chip list
+      fireEvent.keyDown(editChipInput, { key: "Enter" });
+      fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+
+      await waitFor(() => {
+        expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1);
+      });
+      expect(mockUpdateMutateAsync.mock.calls[0][0].body.suggestionGroups).toEqual([
+        {
+          key: "issue",
+          label: "Lỗi riêng",
+          selectionMode: "single",
+          options: ["Lỗi bo mạch", "Chập điện"],
+        },
+      ]);
+      expect(onCloseEdit).toHaveBeenCalledTimes(1);
+    });
+
+    it("blocks AddServiceModal submit on pending chip in custom mode and ignores it when switching to inherit", async () => {
+      const onCloseAdd = vi.fn();
+      mockCreateMutateAsync.mockResolvedValueOnce({ payload: { data: {} } });
+
+      renderWithQueryClient(
+        <AddServiceModal isOpen onClose={onCloseAdd} categories={categories} />,
+      );
+
+      fireEvent.change(screen.getByLabelText(/Tên dịch vụ/i), {
+        target: { value: "Bảo trì tủ lạnh" },
+      });
+      fireEvent.change(screen.getByRole("combobox", { name: /Danh mục/i }), {
+        target: { value: "cat-1" },
+      });
+      fireEvent.change(screen.getByLabelText(/Giá báo tối thiểu/i), {
+        target: { value: "100000" },
+      });
+      fireEvent.change(screen.getByLabelText(/Giá tham khảo tối đa/i), {
+        target: { value: "200000" },
+      });
+
+      fireEvent.click(
+        screen.getByRole("radio", { name: "Cấu hình riêng" }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: /Thêm nhóm gợi ý/i }));
+      fireEvent.change(screen.getByLabelText(/Tên nhóm \*/i), {
+        target: { value: "Tình trạng" },
+      });
+      fireEvent.change(screen.getByLabelText(/Mã nhóm \(Key\)/i), {
+        target: { value: "issue" },
+      });
+      fireEvent.change(screen.getByLabelText(/Danh sách lựa chọn/i), {
+        target: { value: "Không đông đá" },
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Thêm dịch vụ" }));
+      expect(mockCreateMutateAsync).not.toHaveBeenCalled();
+      expect(
+        screen.getByText(/Nhóm thứ 1 còn chip gợi ý chưa được thêm/i),
+      ).toBeInTheDocument();
+
+      // Switch back to inherit -> should clear block and submit suggestionGroups: null
+      fireEvent.click(
+        screen.getByRole("radio", { name: "Mặc định danh mục" }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Thêm dịch vụ" }));
+
+      await waitFor(() => {
+        expect(mockCreateMutateAsync).toHaveBeenCalledTimes(1);
+      });
+      expect(mockCreateMutateAsync.mock.calls[0][0].suggestionGroups).toBeNull();
+      expect(onCloseAdd).toHaveBeenCalledTimes(1);
+    });
   });
 });

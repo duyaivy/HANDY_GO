@@ -165,4 +165,120 @@ describe("Category suggestionGroups UI (HG-95)", () => {
     expect(screen.getByText("Không lạnh")).toBeInTheDocument();
     expect(screen.getByText("Chảy nước")).toBeInTheDocument();
   });
+
+  it("omits suggestionGroups from EditCatalogModal PATCH when unchanged and preserves non-null changes", async () => {
+    const onClose = vi.fn();
+    mockUpdateMutateAsync.mockResolvedValue({ payload: { data: {} } });
+
+    renderWithClient(
+      <EditCatalogModal isOpen category={sampleCategory} onClose={onClose} />,
+    );
+
+    fireEvent.change(screen.getByDisplayValue("Điện lạnh"), {
+      target: { value: "Điện lạnh gia dụng" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+
+    await waitFor(() => {
+      expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1);
+    });
+
+    const patchBody = mockUpdateMutateAsync.mock.calls[0][0].body;
+    expect(patchBody.name).toBe("Điện lạnh gia dụng");
+    expect("suggestionGroups" in patchBody).toBe(false);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("detects case-insensitive duplicate chips and preserves form on invalid JSON paste", () => {
+    renderWithClient(
+      <EditCatalogModal isOpen category={sampleCategory} onClose={vi.fn()} />,
+    );
+
+    // P2-02: case-variant duplicate check in editor chip input
+    const chipInput = screen.getByLabelText(/Danh sách lựa chọn/i);
+    fireEvent.change(chipInput, { target: { value: "KHÔNG LẠNH" } });
+    fireEvent.keyDown(chipInput, { key: "Enter" });
+
+    expect(
+      screen.getByText(/Chip "KHÔNG LẠNH" đã tồn tại trong nhóm\./i),
+    ).toBeInTheDocument();
+
+    // P2-03: invalid JSON descriptionPrefix keeps existing drafts & JSON input intact
+    fireEvent.click(screen.getByRole("button", { name: /Dán JSON/i }));
+    const jsonTextarea = screen.getByLabelText(/Dán mảng JSON suggestionGroups/i);
+    const badJson = JSON.stringify([
+      {
+        key: "severity",
+        label: "Mức độ",
+        descriptionPrefix: 123,
+        options: ["Bình thường"],
+      },
+    ]);
+    fireEvent.change(jsonTextarea, { target: { value: badJson } });
+    fireEvent.click(screen.getByRole("button", { name: "Áp dụng JSON" }));
+
+    expect(
+      screen.getByText(/Tiền tố mô tả \(descriptionPrefix\) phải là chuỗi/i),
+    ).toBeInTheDocument();
+    expect(jsonTextarea).toHaveValue(badJson);
+    expect(screen.getByDisplayValue("Tình trạng thiết bị")).toBeInTheDocument();
+  });
+
+  it("blocks submit on uncommitted chip text in AddCatalogModal even when collapsed, then succeeds after adding", async () => {
+    const onClose = vi.fn();
+    mockCreateMutateAsync.mockResolvedValue({ payload: { data: {} } });
+
+    renderWithClient(<AddCatalogModal isOpen onClose={onClose} />);
+
+    fireEvent.change(screen.getByPlaceholderText("Nhập tên danh mục..."), {
+      target: { value: "Vệ sinh máy lạnh" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Thêm nhóm gợi ý/i }));
+    fireEvent.change(screen.getByLabelText(/Tên nhóm \*/i), {
+      target: { value: "Tình trạng" },
+    });
+    fireEvent.change(screen.getByLabelText(/Mã nhóm \(Key\)/i), {
+      target: { value: "issue" },
+    });
+
+    const chipInput = screen.getByLabelText(/Danh sách lựa chọn/i);
+    fireEvent.change(chipInput, { target: { value: "Chảy nước" } });
+
+    // Collapse group before submit to verify auto-expand on error
+    const collapseBtn = screen.getByRole("button", { name: /Tình trạng/i });
+    fireEvent.click(collapseBtn);
+    expect(collapseBtn).toHaveAttribute("aria-expanded", "false");
+
+    const addButtons = screen.getAllByRole("button", { name: "Thêm" });
+    fireEvent.click(addButtons[addButtons.length - 1]);
+
+    expect(mockCreateMutateAsync).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(collapseBtn).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByText(/Nhóm thứ 1 còn chip gợi ý chưa được thêm/i),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText(/Danh sách lựa chọn/i)).toHaveValue(
+      "Chảy nước",
+    );
+
+    // Click inline "Thêm" chip button inside editor then submit
+    fireEvent.keyDown(screen.getByLabelText(/Danh sách lựa chọn/i), {
+      key: "Enter",
+    });
+    const submitButtons = screen.getAllByRole("button", { name: "Thêm" });
+    fireEvent.click(submitButtons[submitButtons.length - 1]);
+
+    await waitFor(() => {
+      expect(mockCreateMutateAsync).toHaveBeenCalledTimes(1);
+    });
+    expect(mockCreateMutateAsync.mock.calls[0][0].suggestionGroups).toEqual([
+      {
+        key: "issue",
+        label: "Tình trạng",
+        selectionMode: "single",
+        options: ["Chảy nước"],
+      },
+    ]);
+  });
 });

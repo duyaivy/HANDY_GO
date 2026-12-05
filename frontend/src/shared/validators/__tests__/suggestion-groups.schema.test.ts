@@ -5,6 +5,7 @@ import {
   areSuggestionGroupsEqual,
   parseSuggestionGroupsJson,
   validateAndNormalizeSuggestionGroups,
+  validateSuggestionDraftsForSubmit,
 } from "../suggestion-groups.schema";
 
 describe("suggestion-groups.schema", () => {
@@ -142,5 +143,128 @@ describe("suggestion-groups.schema", () => {
         ],
       ),
     ).toBe(true);
+  });
+
+  it("rejects case-variant duplicate options (vi-VN) while preserving original casing", () => {
+    const dupCase = validateAndNormalizeSuggestionGroups([
+      {
+        key: "issue",
+        label: "Tình trạng",
+        descriptionPrefix: "",
+        selectionMode: "single",
+        options: ["Chảy nước", "CHẢY NƯỚC"],
+      },
+    ]);
+    expect(dupCase.success).toBe(false);
+    if (!dupCase.success) {
+      expect(dupCase.groupErrors[0]?.options).toContain("trùng");
+    }
+
+    const dupSamsung = validateAndNormalizeSuggestionGroups([
+      {
+        key: "brand",
+        label: "Hãng",
+        descriptionPrefix: "",
+        selectionMode: "single",
+        options: ["Samsung", "samsung"],
+      },
+    ]);
+    expect(dupSamsung.success).toBe(false);
+
+    const distinctCase = validateAndNormalizeSuggestionGroups([
+      {
+        key: "issue",
+        label: "Tình trạng",
+        descriptionPrefix: "",
+        selectionMode: "single",
+        options: ["Không Lạnh", "Chảy Nước"],
+      },
+    ]);
+    expect(distinctCase.success).toBe(true);
+    if (distinctCase.success) {
+      expect(distinctCase.groups?.[0].options).toEqual([
+        "Không Lạnh",
+        "Chảy Nước",
+      ]);
+    }
+  });
+
+  it("rejects non-string or empty descriptionPrefix in JSON while allowing null/undefined", () => {
+    for (const badPrefix of [123, true, {}, []]) {
+      const res = parseSuggestionGroupsJson(
+        JSON.stringify([
+          {
+            key: "issue",
+            label: "Tình trạng",
+            descriptionPrefix: badPrefix,
+            options: ["A"],
+          },
+        ]),
+      );
+      expect(res.success).toBe(false);
+      if (!res.success) {
+        expect(res.error).toContain("descriptionPrefix");
+      }
+    }
+
+    const emptyPrefix = parseSuggestionGroupsJson(
+      JSON.stringify([
+        {
+          key: "issue",
+          label: "Tình trạng",
+          descriptionPrefix: "   ",
+          options: ["A"],
+        },
+      ]),
+    );
+    expect(emptyPrefix.success).toBe(false);
+
+    const nullPrefix = parseSuggestionGroupsJson(
+      JSON.stringify([
+        {
+          key: "issue",
+          label: "Tình trạng",
+          descriptionPrefix: null,
+          options: ["A"],
+        },
+      ]),
+    );
+    expect(nullPrefix.success).toBe(true);
+    if (nullPrefix.success) {
+      expect(nullPrefix.groups[0].descriptionPrefix).toBeUndefined();
+    }
+  });
+
+  it("blocks submit on uncommitted chip text for active groups and ignores removed group keys", () => {
+    const blocked = validateSuggestionDraftsForSubmit(
+      [
+        {
+          key: "issue",
+          label: "Tình trạng",
+          descriptionPrefix: "",
+          selectionMode: "single",
+          options: ["Không lạnh"],
+        },
+      ],
+      { 0: "Chưa bấm thêm" },
+    );
+    expect(blocked.success).toBe(false);
+    if (!blocked.success) {
+      expect(blocked.groupErrors[0]?.options).toBeTruthy();
+    }
+
+    const ignoredDeleted = validateSuggestionDraftsForSubmit(
+      [
+        {
+          key: "issue",
+          label: "Tình trạng",
+          descriptionPrefix: "",
+          selectionMode: "single",
+          options: ["Không lạnh"],
+        },
+      ],
+      { 1: "Text ở nhóm đã xóa" },
+    );
+    expect(ignoredDeleted.success).toBe(true);
   });
 });

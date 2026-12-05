@@ -19,7 +19,7 @@ import {
   ServiceSuggestionGroup,
   SuggestionGroupDraft,
   SuggestionGroupErrors,
-  validateAndNormalizeSuggestionGroups,
+  validateSuggestionDraftsForSubmit,
 } from "@/shared/validators/suggestion-groups.schema";
 
 interface AddServiceModalProps {
@@ -50,6 +50,9 @@ export default function AddServiceModal({
   const [suggestionError, setSuggestionError] = useState("");
   const [suggestionGroupErrors, setSuggestionGroupErrors] = useState<
     Record<number, SuggestionGroupErrors>
+  >({});
+  const [pendingSuggestionChips, setPendingSuggestionChips] = useState<
+    Record<number, string>
   >({});
 
   const clearFieldError = (field: ServiceFormFieldName) => {
@@ -109,8 +112,10 @@ export default function AddServiceModal({
     let normalizedSuggestionGroups: ServiceSuggestionGroup[] | null = null;
 
     if (!isInheritingSuggestions) {
-      const suggestionValidation =
-        validateAndNormalizeSuggestionGroups(suggestionDrafts);
+      const suggestionValidation = validateSuggestionDraftsForSubmit(
+        suggestionDrafts,
+        pendingSuggestionChips,
+      );
       if (!suggestionValidation.success) {
         setSuggestionError(suggestionValidation.error);
         setSuggestionGroupErrors(suggestionValidation.groupErrors);
@@ -172,6 +177,7 @@ export default function AddServiceModal({
       setSuggestionDrafts([]);
       setSuggestionError("");
       setSuggestionGroupErrors({});
+      setPendingSuggestionChips({});
       setError("");
       setFieldErrors({});
 
@@ -427,6 +433,15 @@ export default function AddServiceModal({
               }
               clearFieldError("suggestionGroups");
             }}
+            pendingChipInputs={pendingSuggestionChips}
+            onPendingChipInputsChange={(next) => {
+              setPendingSuggestionChips(next);
+              if (suggestionError) setSuggestionError("");
+              if (Object.keys(suggestionGroupErrors).length > 0) {
+                setSuggestionGroupErrors({});
+              }
+              clearFieldError("suggestionGroups");
+            }}
             groupErrors={suggestionGroupErrors}
             error={suggestionError || fieldErrors.suggestionGroups}
             disabled={isSubmitting}
@@ -437,6 +452,7 @@ export default function AddServiceModal({
               onUseDefaultCategory: () => {
                 setIsInheritingSuggestions(true);
                 setSuggestionDrafts([]);
+                setPendingSuggestionChips({});
                 setSuggestionError("");
                 setSuggestionGroupErrors({});
                 clearFieldError("suggestionGroups");
