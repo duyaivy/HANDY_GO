@@ -5,6 +5,10 @@ import { X, Wrench, Pencil } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ServiceCategory, ServiceItem } from "../types";
 import { useServiceDetailQuery } from "../hooks/use-services";
+import {
+  formatServicePriceVnd,
+  isPlaceholderPriceLabel,
+} from "../utils/service-price";
 
 interface DetailServiceModalProps {
   isOpen: boolean;
@@ -43,6 +47,9 @@ export default function DetailServiceModal({
       ?.name ??
     "Chưa xác định";
 
+  const minPriceLabel = formatServicePriceVnd(currentService.basePriceMin);
+  const maxPriceLabel = formatServicePriceVnd(currentService.basePriceMax);
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-4">
       <button
@@ -80,7 +87,7 @@ export default function DetailServiceModal({
               <Skeleton className="h-5 w-16 rounded-full" />
             </div>
 
-            {Array.from({ length: 4 }).map((_, index) => (
+            {Array.from({ length: 6 }).map((_, index) => (
               <div
                 key={index}
                 className="flex items-center justify-between gap-3 border-b border-slate-100 pb-3"
@@ -134,6 +141,18 @@ export default function DetailServiceModal({
             />
 
             <DetailRow
+              label="Giá báo tối thiểu"
+              value={minPriceLabel}
+              muted={isPlaceholderPriceLabel(minPriceLabel)}
+            />
+
+            <DetailRow
+              label="Giá tham khảo tối đa"
+              value={maxPriceLabel}
+              muted={isPlaceholderPriceLabel(maxPriceLabel)}
+            />
+
+            <DetailRow
               label="Ngày tạo"
               value={formatDate(currentService.createdAt)}
             />
@@ -168,12 +187,24 @@ export default function DetailServiceModal({
   );
 }
 
-function DetailRow({ label, value }: { label: string; value: string }) {
+function DetailRow({
+  label,
+  value,
+  muted = false,
+}: {
+  label: string;
+  value: string;
+  muted?: boolean;
+}) {
   return (
-    <div className="grid grid-cols-[120px_1fr] gap-3 border-b border-slate-100 pb-3 last:border-0">
+    <div className="grid grid-cols-[140px_1fr] gap-3 border-b border-slate-100 pb-3 last:border-0">
       <span className="text-xs font-medium text-slate-400">{label}</span>
 
-      <span className="break-words text-sm font-medium text-slate-700">
+      <span
+        className={`break-words text-sm font-medium ${
+          muted ? "italic text-slate-400" : "tabular-nums text-slate-700"
+        }`}
+      >
         {value}
       </span>
     </div>

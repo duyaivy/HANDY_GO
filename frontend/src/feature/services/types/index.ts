@@ -6,6 +6,8 @@ export interface ServiceItem {
   description: string | null;
   iconUrl: string | null;
   isActive: boolean;
+  basePriceMin?: string | null;
+  basePriceMax?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -21,4 +23,6 @@ export interface ServiceFormData {
   description: string | null;
   iconUrl: string | null;
   isActive: boolean;
+  basePriceMin?: number;
+  basePriceMax?: number;
 }

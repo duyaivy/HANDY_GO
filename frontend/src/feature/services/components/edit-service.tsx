@@ -1,136 +1,325 @@
+"use client";
 
-  "use client";
+import React, { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { ArrowUp, RefreshCw, X, Wrench } from "lucide-react";
+import { ServiceCategory, ServiceItem } from "../types";
+import serviceApiRequest from "../api/service.api";
+import { useUpdateServiceMutation } from "../hooks/use-services";
+import { useUploadImage } from "@/feature/uploads/hooks/use-upload";
+import ServicePriceFields from "./service-price-fields";
+import {
+  CachedImageUpload,
+  ServiceFormFieldErrors,
+  ServiceFormFieldName,
+  extractServiceApiError,
+  formatServicePriceVnd,
+  hasServiceBaselineChanged,
+  parseStoredPriceNumber,
+  resolveCachedImageUpload,
+  resolveConflictBaselineState,
+  toEditablePriceString,
+  validateAndBuildEditServiceBody,
+} from "../utils/service-price";
 
-  import React, { useRef, useState } from "react";
-  import { ArrowUp, X, Wrench } from "lucide-react";
-  import { ServiceCategory, ServiceItem } from "../types";
-  import { useUpdateServiceMutation } from "../hooks/use-services";
-  import { useUploadImage } from "@/feature/uploads/hooks/use-upload";
+interface EditServiceModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  service: ServiceItem | null;
+  categories: ServiceCategory[];
+  onServiceRefreshed?: (service: ServiceItem) => void;
+}
 
-  interface EditServiceModalProps {
-    isOpen: boolean;
-    onClose: () => void;
-    service: ServiceItem | null;
-    categories: ServiceCategory[];
+type BaselineRefreshOptions = {
+  isPriceRangeError?: boolean;
+  rangeFieldErrors?: ServiceFormFieldErrors;
+};
+
+type ConflictResolutionState =
+  | { status: "loading"; message: string }
+  | {
+    status: "loaded";
+    message: string;
+    latestService: ServiceItem;
+    acknowledged: boolean;
   }
+  | {
+    status: "fetch_failed";
+    message: string;
+    fetchError: string;
+    refreshOptions?: BaselineRefreshOptions;
+  };
 
-  export default function EditServiceModal({
-    isOpen,
-    onClose,
+export default function EditServiceModal({
+  isOpen,
+  onClose,
+  service,
+  categories,
+  onServiceRefreshed,
+}: EditServiceModalProps) {
+  const [baselineService, setBaselineService] = useState<ServiceItem | null>(
     service,
-    categories,
-  }: EditServiceModalProps) {
-    const [name, setName] = useState(service?.name ?? "");
-    const [categoryId, setCategoryId] = useState(service?.categoryId ?? "");
-    const [description, setDescription] = useState(service?.description ?? "");
-    const [iconUrl, setIconUrl] = useState(service?.iconUrl ?? "");
-    const [selectedFile, setSelectedFile] = useState<File | null>(null);
-    const [isActive, setIsActive] = useState(service?.isActive ?? true);
-    const [error, setError] = useState("");
+  );
+  const [name, setName] = useState(service?.name ?? "");
+  const [categoryId, setCategoryId] = useState(service?.categoryId ?? "");
+  const [description, setDescription] = useState(service?.description ?? "");
+  const [basePriceMin, setBasePriceMin] = useState(
+    toEditablePriceString(service?.basePriceMin),
+  );
+  const [basePriceMax, setBasePriceMax] = useState(
+    toEditablePriceString(service?.basePriceMax),
+  );
+  const [iconUrl, setIconUrl] = useState(service?.iconUrl ?? "");
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [isActive, setIsActive] = useState(service?.isActive ?? true);
+  const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<ServiceFormFieldErrors>({});
+  const [conflictState, setConflictState] =
+    useState<ConflictResolutionState | null>(null);
 
-    const fileInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const uploadedImageCacheRef = useRef<CachedImageUpload | null>(null);
+  const isMountedRef = useRef(true);
 
-    const updateService = useUpdateServiceMutation();
-    const uploadImage = useUploadImage();
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
-    const isSubmitting = updateService.isPending || uploadImage.isPending;
+  const queryClient = useQueryClient();
+  const updateService = useUpdateServiceMutation();
+  const uploadImage = useUploadImage();
 
-    if (!isOpen || !service) return null;
+  const clearFieldError = (field: ServiceFormFieldName) => {
+    setFieldErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
 
-    const handleFileChange = (
-      event: React.ChangeEvent<HTMLInputElement>,
-    ) => {
-      const file = event.target.files?.[0];
+  const activeBaseline = baselineService ?? service;
+  const isSubmitting = updateService.isPending || uploadImage.isPending;
+  const isConflictLoading = conflictState?.status === "loading";
+  const isConflictBlocked =
+    conflictState !== null &&
+    (conflictState.status !== "loaded" || !conflictState.acknowledged);
 
-      if (!file) return;
+  if (!isOpen || !activeBaseline) return null;
 
-      if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
-        setError("Chỉ hỗ trợ ảnh JPEG, PNG hoặc WebP.");
-        event.target.value = "";
+  const fetchLatestBaseline = async (
+    conflictMessage: string,
+    options?: BaselineRefreshOptions,
+  ) => {
+    setConflictState({ status: "loading", message: conflictMessage });
+    void queryClient.invalidateQueries({ queryKey: ["services"] });
+
+    try {
+      const response = await serviceApiRequest.detail(activeBaseline.id);
+      if (!isMountedRef.current) return;
+
+      const latest = response.payload?.data;
+      if (!latest) {
+        throw new Error("Không nhận được dữ liệu dịch vụ mới nhất.");
+      }
+
+      if (
+        options?.isPriceRangeError &&
+        !hasServiceBaselineChanged(activeBaseline, latest)
+      ) {
+        setConflictState(null);
+        setFieldErrors(options.rangeFieldErrors ?? {});
+        setError(conflictMessage);
         return;
       }
 
-      setSelectedFile(file);
+      const merged = resolveConflictBaselineState({
+        previousBaseline: activeBaseline,
+        latestService: latest,
+        currentForm: {
+          name,
+          categoryId,
+          description,
+          isActive,
+          basePriceMinInput: basePriceMin,
+          basePriceMaxInput: basePriceMax,
+        },
+      });
+
+      setName(merged.nextForm.name);
+      setCategoryId(merged.nextForm.categoryId);
+      setDescription(merged.nextForm.description);
+      setIsActive(merged.nextForm.isActive);
+      setBasePriceMin(merged.nextForm.basePriceMinInput);
+      setBasePriceMax(merged.nextForm.basePriceMaxInput);
+
+      if (!selectedFile) {
+        setIconUrl(latest.iconUrl ?? "");
+      }
+
+      setBaselineService(latest);
+      onServiceRefreshed?.(latest);
+      setFieldErrors(merged.fieldErrors);
       setError("");
+      setConflictState({
+        status: "loaded",
+        message: conflictMessage,
+        latestService: latest,
+        acknowledged: false,
+      });
+    } catch (fetchErr) {
+      if (!isMountedRef.current) return;
+      const parsedFetch = extractServiceApiError(
+        fetchErr,
+        "Không thể tải dữ liệu mới nhất từ hệ thống. Vui lòng thử tải lại.",
+      );
+      setConflictState({
+        status: "fetch_failed",
+        message: conflictMessage,
+        fetchError: parsedFetch.formError,
+        refreshOptions: options,
+      });
+    }
+  };
 
-      const reader = new FileReader();
+  const handleClose = () => {
+    uploadedImageCacheRef.current = null;
+    setSelectedFile(null);
+    setConflictState(null);
+    onClose();
+  };
 
-      reader.onloadend = () => {
-        setIconUrl(reader.result as string);
-      };
+  const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
 
-      reader.readAsDataURL(file);
+    if (!file) return;
+
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      setError("Chỉ hỗ trợ ảnh JPEG, PNG hoặc WebP.");
+      event.target.value = "";
+      return;
+    }
+
+    uploadedImageCacheRef.current = null;
+    setSelectedFile(file);
+    setError("");
+
+    const reader = new FileReader();
+
+    reader.onloadend = () => {
+      setIconUrl(reader.result as string);
     };
 
-    const handleSubmit = async (
-      event: React.FormEvent<HTMLFormElement>,
-    ) => {
-      event.preventDefault();
+    reader.readAsDataURL(file);
+  };
 
-      if (!service || isSubmitting) return;
+  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
 
-      if (!name.trim()) {
-        setError("Vui lòng nhập tên dịch vụ.");
-        return;
-      }
+    if (!activeBaseline || isSubmitting || isConflictBlocked) return;
 
-      if (!categoryId) {
-        setError("Vui lòng chọn danh mục.");
-        return;
-      }
+    const validation = validateAndBuildEditServiceBody({
+      service: activeBaseline,
+      name,
+      categoryId,
+      description,
+      iconUrl: activeBaseline.iconUrl ?? null,
+      iconChanged: Boolean(selectedFile),
+      isActive,
+      basePriceMinInput: basePriceMin,
+      basePriceMaxInput: basePriceMax,
+    });
 
-      setError("");
+    if (!validation.success) {
+      setFieldErrors(validation.fieldErrors);
+      setError(validation.formError ?? "");
+      return;
+    }
 
-      try {
-        // Giữ URL ảnh cũ nếu không chọn ảnh mới
-        let uploadedIconUrl: string | null = service.iconUrl ?? null;
+    setError("");
+    setFieldErrors({});
 
-        // Upload ảnh mới nếu người dùng thay ảnh
-        if (selectedFile) {
-          const uploadResponse = await uploadImage.mutateAsync(selectedFile);
+    // Không gọi PATCH nếu người dùng chưa thay đổi bất kỳ trường nào
+    if (!validation.hasChanges && !selectedFile) {
+      setConflictState(null);
+      onClose();
+      return;
+    }
 
-          uploadedIconUrl = uploadResponse.payload.data.url;
+    try {
+      const patchBody = { ...validation.body };
 
-          if (!uploadedIconUrl) {
-            throw new Error("Không nhận được URL ảnh từ Backend.");
-          }
-        }
-
-        // PATCH cập nhật Service
-        await updateService.mutateAsync({
-          id: service.id,
-          body: {
-            name: name.trim(),
-            categoryId,
-            description: description.trim() || null,
-            iconUrl: uploadedIconUrl,
-            isActive,
-          },
+      // Chỉ upload và gửi iconUrl khi người dùng thay ảnh mới; tái sử dụng URL đã cache khi retry
+      if (selectedFile) {
+        const resolved = await resolveCachedImageUpload({
+          selectedFile,
+          cache: uploadedImageCacheRef.current,
+          upload: uploadImage.mutateAsync,
         });
-
-        onClose();
-      } catch (error) {
-        console.error("Lỗi cập nhật dịch vụ:", error);
-
-        setError(
-          error instanceof Error
-            ? error.message
-            : "Cập nhật dịch vụ thất bại. Vui lòng thử lại.",
-        );
+        uploadedImageCacheRef.current = resolved.nextCache;
+        patchBody.iconUrl = resolved.url;
       }
-    };
 
-    return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-4 sm:p-6">
-        <button
-          type="button"
-          aria-label="Đóng modal"
-          onClick={onClose}
-          disabled={isSubmitting}
-          className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
-        />
+      // PATCH cập nhật Service (không auto-retry khi 409)
+      await updateService.mutateAsync({
+        id: activeBaseline.id,
+        body: patchBody,
+      });
 
-        <div className="relative z-10 my-auto w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl sm:p-7">
+      uploadedImageCacheRef.current = null;
+      setSelectedFile(null);
+      setConflictState(null);
+      onClose();
+    } catch (err) {
+      console.error("Lỗi cập nhật dịch vụ:", err);
+      const parsed = extractServiceApiError(
+        err,
+        "Cập nhật dịch vụ thất bại. Vui lòng thử lại.",
+      );
+
+      if (parsed.conflictType === "concurrent_update" || parsed.isPriceRangeError) {
+        await fetchLatestBaseline(parsed.formError, {
+          isPriceRangeError: parsed.isPriceRangeError,
+          rangeFieldErrors: parsed.fieldErrors,
+        });
+        return;
+      }
+
+      setFieldErrors(parsed.fieldErrors);
+      setError(parsed.formError);
+      if (parsed.shouldRefresh) {
+        void queryClient.invalidateQueries({ queryKey: ["services"] });
+      }
+    }
+  };
+
+  const baselineMinNum = parseStoredPriceNumber(activeBaseline.basePriceMin);
+  const baselineMaxNum = parseStoredPriceNumber(activeBaseline.basePriceMax);
+  const currentMinNum = parseStoredPriceNumber(basePriceMin);
+  const currentMaxNum = parseStoredPriceNumber(basePriceMax);
+
+  const requirePricePair =
+    (!activeBaseline.isActive && isActive) ||
+    currentMinNum !== baselineMinNum ||
+    currentMaxNum !== baselineMaxNum ||
+    Boolean(basePriceMin.trim()) !== Boolean(toEditablePriceString(activeBaseline.basePriceMin)) ||
+    Boolean(basePriceMax.trim()) !== Boolean(toEditablePriceString(activeBaseline.basePriceMax));
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-4 sm:p-6">
+      <button
+        type="button"
+        aria-label="Đóng modal"
+        onClick={handleClose}
+        disabled={isSubmitting || isConflictLoading}
+        className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
+      />
+
+      <div className="relative z-10 my-auto w-full max-w-md overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
+        <div className="max-h-[90vh] overflow-y-auto p-6 sm:p-7 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-300 [&::-webkit-scrollbar-thumb:hover]:bg-slate-400">
           <div className="flex items-center justify-between border-b border-slate-100 pb-4">
             <h2 className="text-lg font-bold text-slate-900">
               Chỉnh sửa dịch vụ
@@ -138,15 +327,112 @@
 
             <button
               type="button"
-              onClick={onClose}
-              disabled={isSubmitting}
+              onClick={handleClose}
+              disabled={isSubmitting || isConflictLoading}
               className="rounded-full p-1 text-slate-400 hover:bg-slate-100 disabled:opacity-50"
             >
               <X size={20} />
             </button>
           </div>
 
-          <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+          <form noValidate onSubmit={handleSubmit} className="mt-5 space-y-4">
+            {/* CẢNH BÁO XUNG ĐỘT CẬP NHẬT (409) */}
+            {conflictState && (
+              <div
+                role="alert"
+                className="space-y-2.5 rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950"
+              >
+                <p className="font-bold text-amber-900">
+                  Xung đột dữ liệu cập nhật
+                </p>
+                <p className="leading-5">{conflictState.message}</p>
+
+                {conflictState.status === "loading" && (
+                  <p className="font-medium text-amber-800">
+                    Đang tải dữ liệu mới nhất từ hệ thống...
+                  </p>
+                )}
+
+                {conflictState.status === "fetch_failed" && (
+                  <div className="space-y-2 rounded-xl border border-rose-200 bg-rose-50 p-2.5 text-rose-700">
+                    <p>{conflictState.fetchError}</p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void fetchLatestBaseline(
+                          conflictState.message,
+                          conflictState.refreshOptions,
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
+                    >
+                      <RefreshCw size={13} />
+                      Tải lại dữ liệu mới nhất
+                    </button>
+                  </div>
+                )}
+
+                {conflictState.status === "loaded" && (
+                  <div className="space-y-2 rounded-xl border border-amber-200 bg-white p-2.5 text-slate-700">
+                    <p className="font-semibold text-slate-900">
+                      Dữ liệu hiện tại trên hệ thống:
+                    </p>
+                    <div className="grid grid-cols-1 gap-1 text-[11px]">
+                      <p>
+                        Tên dịch vụ:{" "}
+                        <span className="font-semibold text-slate-900">
+                          {conflictState.latestService.name}
+                        </span>
+                      </p>
+                      <p>
+                        Giá báo tối thiểu hiện tại:{" "}
+                        <span className="font-semibold tabular-nums text-slate-900">
+                          {formatServicePriceVnd(
+                            conflictState.latestService.basePriceMin,
+                          )}
+                        </span>
+                      </p>
+                      <p>
+                        Giá tham khảo tối đa hiện tại:{" "}
+                        <span className="font-semibold tabular-nums text-slate-900">
+                          {formatServicePriceVnd(
+                            conflictState.latestService.basePriceMax,
+                          )}
+                        </span>
+                      </p>
+                      <p>
+                        Trạng thái hiện tại:{" "}
+                        <span className="font-semibold text-slate-900">
+                          {conflictState.latestService.isActive
+                            ? "Active"
+                            : "Disabled"}
+                        </span>
+                      </p>
+                    </div>
+
+                    <label className="flex cursor-pointer items-start gap-2 border-t border-slate-100 pt-2 text-[11px] font-medium text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={conflictState.acknowledged}
+                        onChange={(event) =>
+                          setConflictState((prev) =>
+                            prev && prev.status === "loaded"
+                              ? { ...prev, acknowledged: event.target.checked }
+                              : prev,
+                          )
+                        }
+                        className="mt-0.5 accent-[#FF5E14]"
+                      />
+                      <span>
+                        Tôi đã xem dữ liệu mới nhất trên hệ thống và xác nhận lưu
+                        thay đổi của mình.
+                      </span>
+                    </label>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* HÌNH ẢNH */}
             <div>
               <label className="mb-2 block text-xs font-bold text-slate-700">
@@ -168,7 +454,7 @@
 
                 <button
                   type="button"
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || isConflictLoading}
                   onClick={() => fileInputRef.current?.click()}
                   className="flex h-24 w-24 flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-orange-300 hover:bg-orange-50 disabled:opacity-50"
                 >
@@ -181,7 +467,7 @@
                   type="file"
                   accept="image/jpeg,image/png,image/webp"
                   onChange={handleFileChange}
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || isConflictLoading}
                   className="hidden"
                 />
               </div>
@@ -189,31 +475,69 @@
 
             {/* TÊN DỊCH VỤ */}
             <div>
-              <label className="mb-1.5 block text-xs font-bold text-slate-700">
-                Tên dịch vụ *
+              <label
+                htmlFor="edit-service-name"
+                className="mb-1.5 block text-xs font-bold text-slate-700"
+              >
+                Tên dịch vụ <span className="text-rose-500">*</span>
               </label>
 
               <input
+                id="edit-service-name"
                 required
                 value={name}
-                onChange={(event) => setName(event.target.value)}
-                disabled={isSubmitting}
-                className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm outline-none focus:border-orange-500 disabled:opacity-50"
+                onChange={(event) => {
+                  setName(event.target.value);
+                  clearFieldError("name");
+                }}
+                disabled={isSubmitting || isConflictLoading}
+                aria-invalid={Boolean(fieldErrors.name)}
+                aria-describedby={
+                  fieldErrors.name ? "edit-service-name-error" : undefined
+                }
+                className={`w-full rounded-xl border px-4 py-2.5 text-sm outline-none disabled:opacity-50 ${fieldErrors.name
+                    ? "border-rose-400 focus:border-rose-500"
+                    : "border-slate-200 focus:border-orange-500"
+                  }`}
               />
+
+              {fieldErrors.name && (
+                <p
+                  id="edit-service-name-error"
+                  role="alert"
+                  className="mt-1 text-xs font-medium text-rose-600"
+                >
+                  {fieldErrors.name}
+                </p>
+              )}
             </div>
 
             {/* DANH MỤC */}
             <div>
-              <label className="mb-1.5 block text-xs font-bold text-slate-700">
-                Danh mục *
+              <label
+                htmlFor="edit-service-category"
+                className="mb-1.5 block text-xs font-bold text-slate-700"
+              >
+                Danh mục <span className="text-rose-500">*</span>
               </label>
 
               <select
+                id="edit-service-category"
                 required
                 value={categoryId}
-                onChange={(event) => setCategoryId(event.target.value)}
-                disabled={isSubmitting}
-                className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm outline-none focus:border-orange-500 disabled:opacity-50"
+                onChange={(event) => {
+                  setCategoryId(event.target.value);
+                  clearFieldError("categoryId");
+                }}
+                disabled={isSubmitting || isConflictLoading}
+                aria-invalid={Boolean(fieldErrors.categoryId)}
+                aria-describedby={
+                  fieldErrors.categoryId ? "edit-service-category-error" : undefined
+                }
+                className={`w-full rounded-xl border bg-white px-4 py-2.5 text-sm outline-none disabled:opacity-50 ${fieldErrors.categoryId
+                    ? "border-rose-400 focus:border-rose-500"
+                    : "border-slate-200 focus:border-orange-500"
+                  }`}
               >
                 <option value="">Chọn danh mục</option>
                 {categories.map((category) => (
@@ -222,37 +546,109 @@
                   </option>
                 ))}
               </select>
+
+              {fieldErrors.categoryId && (
+                <p
+                  id="edit-service-category-error"
+                  role="alert"
+                  className="mt-1 text-xs font-medium text-rose-600"
+                >
+                  {fieldErrors.categoryId}
+                </p>
+              )}
             </div>
 
             {/* MÔ TẢ */}
             <div>
-              <label className="mb-1.5 block text-xs font-bold text-slate-700">
+              <label
+                htmlFor="edit-service-description"
+                className="mb-1.5 block text-xs font-bold text-slate-700"
+              >
                 Mô tả
               </label>
 
               <textarea
+                id="edit-service-description"
                 rows={3}
                 value={description}
-                onChange={(event) => setDescription(event.target.value)}
-                disabled={isSubmitting}
-                className="w-full resize-none rounded-xl border border-slate-200 px-4 py-2.5 text-sm outline-none focus:border-orange-500 disabled:opacity-50"
+                onChange={(event) => {
+                  setDescription(event.target.value);
+                  clearFieldError("description");
+                }}
+                disabled={isSubmitting || isConflictLoading}
+                aria-invalid={Boolean(fieldErrors.description)}
+                aria-describedby={
+                  fieldErrors.description
+                    ? "edit-service-description-error"
+                    : undefined
+                }
+                className={`w-full resize-none rounded-xl border px-4 py-2.5 text-sm outline-none disabled:opacity-50 ${fieldErrors.description
+                    ? "border-rose-400 focus:border-rose-500"
+                    : "border-slate-200 focus:border-orange-500"
+                  }`}
               />
+
+              {fieldErrors.description && (
+                <p
+                  id="edit-service-description-error"
+                  role="alert"
+                  className="mt-1 text-xs font-medium text-rose-600"
+                >
+                  {fieldErrors.description}
+                </p>
+              )}
             </div>
+
+            {/* KHOẢNG GIÁ CƠ SỞ */}
+            <ServicePriceFields
+              idPrefix="edit"
+              basePriceMin={basePriceMin}
+              basePriceMax={basePriceMax}
+              onBasePriceMinChange={(value) => {
+                setBasePriceMin(value);
+                clearFieldError("basePriceMin");
+                clearFieldError("basePriceMax");
+              }}
+              onBasePriceMaxChange={(value) => {
+                setBasePriceMax(value);
+                clearFieldError("basePriceMax");
+              }}
+              minError={fieldErrors.basePriceMin}
+              maxError={fieldErrors.basePriceMax}
+              required={requirePricePair}
+              disabled={isSubmitting || isConflictLoading}
+              showEditScopeNote
+            />
 
             {/* TRẠNG THÁI */}
             <div>
-              <label className="mb-2 block text-xs font-bold text-slate-700">
+              <span
+                id="edit-service-status-label"
+                className="mb-2 block text-xs font-bold text-slate-700"
+              >
                 Trạng thái
-              </label>
+              </span>
 
-              <div className="flex gap-6">
+              <div
+                role="radiogroup"
+                aria-labelledby="edit-service-status-label"
+                aria-invalid={Boolean(fieldErrors.isActive)}
+                aria-describedby={
+                  fieldErrors.isActive ? "edit-service-status-error" : undefined
+                }
+                className="flex gap-6"
+              >
                 <label className="flex cursor-pointer items-center gap-2">
                   <input
                     type="radio"
                     name="edit-service-status"
                     checked={isActive}
-                    onChange={() => setIsActive(true)}
-                    disabled={isSubmitting}
+                    onChange={() => {
+                      setIsActive(true);
+                      clearFieldError("isActive");
+                    }}
+                    disabled={isSubmitting || isConflictLoading}
+                    aria-invalid={Boolean(fieldErrors.isActive)}
                     className="accent-[#FF5E14]"
                   />
                   <span className="text-sm">Active</span>
@@ -263,13 +659,29 @@
                     type="radio"
                     name="edit-service-status"
                     checked={!isActive}
-                    onChange={() => setIsActive(false)}
-                    disabled={isSubmitting}
+                    onChange={() => {
+                      setIsActive(false);
+                      clearFieldError("basePriceMin");
+                      clearFieldError("basePriceMax");
+                      clearFieldError("isActive");
+                    }}
+                    disabled={isSubmitting || isConflictLoading}
+                    aria-invalid={Boolean(fieldErrors.isActive)}
                     className="accent-[#FF5E14]"
                   />
                   <span className="text-sm">Disabled</span>
                 </label>
               </div>
+
+              {fieldErrors.isActive && (
+                <p
+                  id="edit-service-status-error"
+                  role="alert"
+                  className="mt-1 text-xs font-medium text-rose-600"
+                >
+                  {fieldErrors.isActive}
+                </p>
+              )}
             </div>
 
             {/* LỖI */}
@@ -286,8 +698,8 @@
             <div className="flex justify-end gap-3 border-t border-slate-100 pt-4">
               <button
                 type="button"
-                onClick={onClose}
-                disabled={isSubmitting}
+                onClick={handleClose}
+                disabled={isSubmitting || isConflictLoading}
                 className="rounded-xl border border-slate-200 px-5 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >
                 Hủy
@@ -295,7 +707,7 @@
 
               <button
                 type="submit"
-                disabled={isSubmitting}
+                disabled={isSubmitting || isConflictBlocked}
                 className="rounded-xl bg-[#FF5E14] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#E9510D] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Lưu thay đổi
@@ -304,5 +716,6 @@
           </form>
         </div>
       </div>
-    );
-  }
+    </div>
+  );
+}
