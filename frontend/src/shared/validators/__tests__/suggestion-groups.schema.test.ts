@@ -282,4 +282,20 @@ describe("suggestion-groups.schema", () => {
     );
     expect(ignoredDeleted.success).toBe(true);
   });
+
+  it("blocks submit when unapplied JSON text is still present (P2-01)", () => {
+    const blockedEmpty = validateSuggestionDraftsForSubmit(
+      [],
+      {},
+      '[{"key":"issue","label":"Tình trạng","options":["A"]}]',
+    );
+    expect(blockedEmpty.success).toBe(false);
+    if (!blockedEmpty.success) {
+      expect(blockedEmpty.hasPendingJson).toBe(true);
+      expect(blockedEmpty.error).toContain("Áp dụng JSON");
+    }
+
+    const cleared = validateSuggestionDraftsForSubmit([], {}, "   ");
+    expect(cleared).toEqual({ success: true, groups: null });
+  });
 });

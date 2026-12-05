@@ -19,9 +19,16 @@ export interface UseResolvedParentCategorySuggestionsParams {
   categoriesUpdatedAt?: number;
 }
 
+export interface UseResolvedParentCategorySuggestionsResult
+  extends ResolvedParentCategorySuggestions {
+  isLoading: boolean;
+  isError: boolean;
+  refetch: () => void;
+}
+
 /**
- * Shared hook ensuring DetailServiceModal and EditServiceModal resolve
- * parent category suggestionGroups consistently across category detail,
+ * Shared hook ensuring AddServiceModal, DetailServiceModal, and EditServiceModal
+ * resolve parent category suggestionGroups consistently across category detail,
  * service detail, and categories list caches.
  */
 export function useResolvedParentCategorySuggestions({
@@ -33,7 +40,7 @@ export function useResolvedParentCategorySuggestions({
   serviceUpdatedAt = 0,
   categories,
   categoriesUpdatedAt,
-}: UseResolvedParentCategorySuggestionsParams): ResolvedParentCategorySuggestions {
+}: UseResolvedParentCategorySuggestionsParams): UseResolvedParentCategorySuggestionsResult {
   const queryClient = useQueryClient();
 
   const categoryDetailQuery = useCategoryDetailQuery(
@@ -57,7 +64,7 @@ export function useResolvedParentCategorySuggestions({
     }
   }
 
-  return resolveParentCategorySuggestions({
+  const resolved = resolveParentCategorySuggestions({
     targetCategoryId,
     categoryDetail: categoryDetailQuery?.data,
     categoryDetailUpdatedAt: categoryDetailQuery?.dataUpdatedAt ?? 0,
@@ -68,4 +75,25 @@ export function useResolvedParentCategorySuggestions({
     categories,
     categoriesUpdatedAt: effectiveCategoriesUpdatedAt,
   });
+
+  const hasResolvedGroups = resolved.suggestionGroups !== undefined;
+
+  return {
+    ...resolved,
+    isLoading: Boolean(
+      enabled &&
+        targetCategoryId &&
+        !hasResolvedGroups &&
+        categoryDetailQuery?.isPending,
+    ),
+    isError: Boolean(
+      enabled &&
+        targetCategoryId &&
+        !hasResolvedGroups &&
+        categoryDetailQuery?.isError,
+    ),
+    refetch: () => {
+      void categoryDetailQuery?.refetch?.();
+    },
+  };
 }

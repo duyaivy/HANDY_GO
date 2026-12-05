@@ -72,9 +72,6 @@ export default function DetailServiceModal({
   const ownSuggestionGroups = normalizeStoredSuggestionGroups(
     currentService.suggestionGroups,
   );
-  const inheritedSuggestionGroups = normalizeStoredSuggestionGroups(
-    resolvedParentCategory.suggestionGroups,
-  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-4">
@@ -206,7 +203,20 @@ export default function DetailServiceModal({
                 </div>
 
                 <SuggestionGroupsPreview
-                  groups={ownSuggestionGroups ?? inheritedSuggestionGroups}
+                  groups={
+                    ownSuggestionGroups ??
+                    resolvedParentCategory.suggestionGroups
+                  }
+                  isLoading={
+                    !ownSuggestionGroups &&
+                    resolvedParentCategory.isLoading
+                  }
+                  isError={
+                    !ownSuggestionGroups &&
+                    resolvedParentCategory.isError
+                  }
+                  onRetry={resolvedParentCategory.refetch}
+                  unknownText="Chưa có dữ liệu bộ gợi ý của danh mục cha."
                   emptyText="Danh mục cha chưa cấu hình bộ gợi ý mặc định."
                 />
               </div>

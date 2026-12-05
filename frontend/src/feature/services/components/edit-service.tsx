@@ -76,32 +76,25 @@ export default function EditServiceModal({
   onServiceRefreshed,
 }: EditServiceModalProps) {
   const [baselineService, setBaselineService] = useState<ServiceItem | null>(
-    service,
+    null,
   );
   const [baselineFetchedAt, setBaselineFetchedAt] = useState(0);
-  const [name, setName] = useState(service?.name ?? "");
-  const [categoryId, setCategoryId] = useState(service?.categoryId ?? "");
-  const [description, setDescription] = useState(service?.description ?? "");
-  const [basePriceMin, setBasePriceMin] = useState(
-    toEditablePriceString(service?.basePriceMin),
-  );
-  const [basePriceMax, setBasePriceMax] = useState(
-    toEditablePriceString(service?.basePriceMax),
-  );
-  const [iconUrl, setIconUrl] = useState(service?.iconUrl ?? "");
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
+  const [categoryIdDraft, setCategoryIdDraft] = useState<string | null>(null);
+  const [descriptionDraft, setDescriptionDraft] = useState<string | null>(null);
+  const [basePriceMinDraft, setBasePriceMinDraft] = useState<string | null>(null);
+  const [basePriceMaxDraft, setBasePriceMaxDraft] = useState<string | null>(null);
+  const [iconPreviewUrl, setIconPreviewUrl] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [isActive, setIsActive] = useState(service?.isActive ?? true);
+  const [isActiveDraft, setIsActiveDraft] = useState<boolean | null>(null);
   const [error, setError] = useState("");
   const [fieldErrors, setFieldErrors] = useState<ServiceFormFieldErrors>({});
-  const initialNormalizedGroups = normalizeStoredSuggestionGroups(
-    service?.suggestionGroups,
+  const [isInheritingDraft, setIsInheritingDraft] = useState<boolean | null>(
+    null,
   );
-  const [isInheritingSuggestions, setIsInheritingSuggestions] = useState(
-    initialNormalizedGroups === null,
-  );
-  const [suggestionDrafts, setSuggestionDrafts] = useState<
-    SuggestionGroupDraft[]
-  >(toSuggestionGroupDrafts(initialNormalizedGroups));
+  const [suggestionDraftsOverride, setSuggestionDraftsOverride] = useState<
+    SuggestionGroupDraft[] | null
+  >(null);
   const [suggestionError, setSuggestionError] = useState("");
   const [suggestionGroupErrors, setSuggestionGroupErrors] = useState<
     Record<number, SuggestionGroupErrors>
@@ -109,6 +102,8 @@ export default function EditServiceModal({
   const [pendingSuggestionChips, setPendingSuggestionChips] = useState<
     Record<number, string>
   >({});
+  const [pendingJsonText, setPendingJsonText] = useState("");
+  const [hasPendingJsonError, setHasPendingJsonError] = useState(false);
   const [conflictState, setConflictState] =
     useState<ConflictResolutionState | null>(null);
 
@@ -136,11 +131,30 @@ export default function EditServiceModal({
     });
   };
 
-  const activeBaseline = baselineService ?? service;
+  const targetServiceId = baselineService?.id ?? service?.id ?? "";
   const serviceDetailQuery = useServiceDetailQuery(
-    activeBaseline?.id ?? "",
-    isOpen && Boolean(activeBaseline),
+    targetServiceId,
+    isOpen && Boolean(targetServiceId),
   );
+  const activeBaseline = baselineService ?? serviceDetailQuery?.data ?? service;
+
+  const name = nameDraft ?? activeBaseline?.name ?? "";
+  const categoryId = categoryIdDraft ?? activeBaseline?.categoryId ?? "";
+  const description = descriptionDraft ?? activeBaseline?.description ?? "";
+  const basePriceMin =
+    basePriceMinDraft ?? toEditablePriceString(activeBaseline?.basePriceMin);
+  const basePriceMax =
+    basePriceMaxDraft ?? toEditablePriceString(activeBaseline?.basePriceMax);
+  const iconUrl = iconPreviewUrl ?? activeBaseline?.iconUrl ?? "";
+  const isActive = isActiveDraft ?? activeBaseline?.isActive ?? true;
+  const baselineNormalizedGroups = normalizeStoredSuggestionGroups(
+    activeBaseline?.suggestionGroups,
+  );
+  const isInheritingSuggestions =
+    isInheritingDraft ?? baselineNormalizedGroups === null;
+  const suggestionDrafts =
+    suggestionDraftsOverride ?? toSuggestionGroupDrafts(baselineNormalizedGroups);
+
   const resolvedParentCategory = useResolvedParentCategorySuggestions({
     targetCategoryId: categoryId,
     enabled: isOpen && Boolean(categoryId),
@@ -155,8 +169,94 @@ export default function EditServiceModal({
     categoriesUpdatedAt,
   });
 
+  const syncUneditedFieldsFromLatest = (
+    currentBaseline: ServiceItem,
+    latest: ServiceItem,
+  ) => {
+    const currentNormalizedGroups = isInheritingSuggestions
+      ? null
+      : validateAndNormalizeSuggestionGroups(suggestionDrafts);
+    const currentGroupsForMerge = isInheritingSuggestions
+      ? null
+      : currentNormalizedGroups && currentNormalizedGroups.success
+        ? currentNormalizedGroups.groups
+        : undefined;
+
+    const baselineIsInheriting =
+      normalizeStoredSuggestionGroups(currentBaseline.suggestionGroups) === null;
+    const hasPendingChips = Object.values(pendingSuggestionChips).some(
+      (value) => value.trim().length > 0,
+    );
+    const hasUncommittedSuggestionEdits =
+      hasPendingChips ||
+      Boolean(pendingJsonText.trim()) ||
+      isInheritingSuggestions !== baselineIsInheriting ||
+      (suggestionDrafts.length > 0 && !currentNormalizedGroups?.success);
+
+    const merged = resolveConflictBaselineState({
+      previousBaseline: currentBaseline,
+      latestService: latest,
+      currentForm: {
+        name,
+        categoryId,
+        description,
+        isActive,
+        basePriceMinInput: basePriceMin,
+        basePriceMaxInput: basePriceMax,
+        suggestionGroups: currentGroupsForMerge,
+      },
+    });
+
+    setNameDraft(merged.dirtyFields.name ? merged.nextForm.name : null);
+    setCategoryIdDraft(
+      merged.dirtyFields.categoryId ? merged.nextForm.categoryId : null,
+    );
+    setDescriptionDraft(
+      merged.dirtyFields.description ? merged.nextForm.description : null,
+    );
+    setIsActiveDraft(
+      merged.dirtyFields.isActive ? merged.nextForm.isActive : null,
+    );
+    setBasePriceMinDraft(
+      merged.dirtyFields.basePriceMin ? merged.nextForm.basePriceMinInput : null,
+    );
+    setBasePriceMaxDraft(
+      merged.dirtyFields.basePriceMax ? merged.nextForm.basePriceMaxInput : null,
+    );
+
+    if (!merged.dirtyFields.suggestionGroups && !hasUncommittedSuggestionEdits) {
+      setIsInheritingDraft(null);
+      setSuggestionDraftsOverride(null);
+      setPendingSuggestionChips({});
+      setPendingJsonText("");
+      setHasPendingJsonError(false);
+      setSuggestionError("");
+      setSuggestionGroupErrors({});
+    }
+
+    if (!selectedFile) {
+      setIconPreviewUrl(null);
+    }
+
+    setBaselineService(latest);
+    onServiceRefreshed?.(latest);
+    setFieldErrors(merged.fieldErrors);
+    return merged;
+  };
+
+  const hasDetailBaseline = Boolean(
+    serviceDetailQuery?.data || baselineFetchedAt > 0,
+  );
+  const isInitialDetailLoading = Boolean(
+    isOpen && serviceDetailQuery?.isPending && !hasDetailBaseline,
+  );
+  const isInitialDetailError = Boolean(
+    isOpen && serviceDetailQuery?.isError && !hasDetailBaseline,
+  );
+  const isDetailSyncBlocked = isInitialDetailLoading || isInitialDetailError;
   const isSubmitting = updateService.isPending || uploadImage.isPending;
   const isConflictLoading = conflictState?.status === "loading";
+  const isFormDisabled = isSubmitting || isConflictLoading || isDetailSyncBlocked;
   const isConflictBlocked =
     conflictState !== null &&
     (conflictState.status !== "loaded" || !conflictState.acknowledged);
@@ -189,54 +289,9 @@ export default function EditServiceModal({
         return;
       }
 
-      const currentNormalizedGroups = isInheritingSuggestions
-        ? null
-        : validateAndNormalizeSuggestionGroups(suggestionDrafts);
-      const currentGroupsForMerge =
-        isInheritingSuggestions
-          ? null
-          : currentNormalizedGroups && currentNormalizedGroups.success
-            ? currentNormalizedGroups.groups
-            : undefined;
-
-      const merged = resolveConflictBaselineState({
-        previousBaseline: activeBaseline,
-        latestService: latest,
-        currentForm: {
-          name,
-          categoryId,
-          description,
-          isActive,
-          basePriceMinInput: basePriceMin,
-          basePriceMaxInput: basePriceMax,
-          suggestionGroups: currentGroupsForMerge,
-        },
-      });
-
-      setName(merged.nextForm.name);
-      setCategoryId(merged.nextForm.categoryId);
-      setDescription(merged.nextForm.description);
-      setIsActive(merged.nextForm.isActive);
-      setBasePriceMin(merged.nextForm.basePriceMinInput);
-      setBasePriceMax(merged.nextForm.basePriceMaxInput);
-      if (!merged.dirtyFields.suggestionGroups) {
-        const latestNorm = normalizeStoredSuggestionGroups(
-          latest.suggestionGroups,
-        );
-        setIsInheritingSuggestions(latestNorm === null);
-        setSuggestionDrafts(toSuggestionGroupDrafts(latestNorm));
-        setPendingSuggestionChips({});
-      }
-
-      if (!selectedFile) {
-        setIconUrl(latest.iconUrl ?? "");
-      }
-
-      setBaselineService(latest);
       setBaselineFetchedAt(Date.now());
       queryClient.setQueryData(["services", "detail", latest.id], latest);
-      onServiceRefreshed?.(latest);
-      setFieldErrors(merged.fieldErrors);
+      syncUneditedFieldsFromLatest(activeBaseline, latest);
       setError("");
       setConflictState({
         status: "loaded",
@@ -284,7 +339,7 @@ export default function EditServiceModal({
     const reader = new FileReader();
 
     reader.onloadend = () => {
-      setIconUrl(reader.result as string);
+      setIconPreviewUrl(reader.result as string);
     };
 
     reader.readAsDataURL(file);
@@ -293,7 +348,13 @@ export default function EditServiceModal({
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
-    if (!activeBaseline || isSubmitting || isConflictBlocked) return;
+    if (
+      !activeBaseline ||
+      isSubmitting ||
+      isConflictBlocked ||
+      isDetailSyncBlocked
+    )
+      return;
 
     let normalizedSuggestionGroups: ServiceSuggestionGroup[] | null = null;
 
@@ -301,10 +362,12 @@ export default function EditServiceModal({
       const suggestionValidation = validateSuggestionDraftsForSubmit(
         suggestionDrafts,
         pendingSuggestionChips,
+        pendingJsonText,
       );
       if (!suggestionValidation.success) {
         setSuggestionError(suggestionValidation.error);
         setSuggestionGroupErrors(suggestionValidation.groupErrors);
+        setHasPendingJsonError(Boolean(suggestionValidation.hasPendingJson));
         return;
       }
       normalizedSuggestionGroups = suggestionValidation.groups;
@@ -312,6 +375,7 @@ export default function EditServiceModal({
 
     setSuggestionError("");
     setSuggestionGroupErrors({});
+    setHasPendingJsonError(false);
 
     const validation = validateAndBuildEditServiceBody({
       service: activeBaseline,
@@ -401,8 +465,7 @@ export default function EditServiceModal({
     Boolean(basePriceMin.trim()) !== Boolean(toEditablePriceString(activeBaseline.basePriceMin)) ||
     Boolean(basePriceMax.trim()) !== Boolean(toEditablePriceString(activeBaseline.basePriceMax));
 
-  const parentSuggestionGroups =
-    resolvedParentCategory.suggestionGroups ?? null;
+  const parentSuggestionGroups = resolvedParentCategory.suggestionGroups;
   const parentCategoryName = resolvedParentCategory.categoryName;
 
   return (
@@ -433,6 +496,35 @@ export default function EditServiceModal({
           </div>
 
           <form noValidate onSubmit={handleSubmit} className="mt-5 space-y-4">
+            {/* TRẠNG THÁI ĐỒNG BỘ DỮ LIỆU DETAIL BAN ĐẦU (P2-02) */}
+            {isInitialDetailLoading && (
+              <div
+                role="status"
+                className="rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-medium text-slate-600"
+              >
+                Đang đồng bộ dữ liệu dịch vụ mới nhất từ hệ thống...
+              </div>
+            )}
+
+            {isInitialDetailError && (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-700"
+              >
+                <span>
+                  Không thể tải dữ liệu dịch vụ mới nhất từ hệ thống. Vui lòng thử lại trước khi chỉnh sửa để tránh ghi đè dữ liệu.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void serviceDetailQuery?.refetch?.()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 font-semibold text-white hover:bg-rose-700"
+                >
+                  <RefreshCw size={13} />
+                  Thử lại
+                </button>
+              </div>
+            )}
+
             {/* CẢNH BÁO XUNG ĐỘT CẬP NHẬT (409) */}
             {conflictState && (
               <div
@@ -551,7 +643,7 @@ export default function EditServiceModal({
 
                 <button
                   type="button"
-                  disabled={isSubmitting || isConflictLoading}
+                  disabled={isFormDisabled}
                   onClick={() => fileInputRef.current?.click()}
                   className="flex h-24 w-24 flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-orange-300 hover:bg-orange-50 disabled:opacity-50"
                 >
@@ -564,7 +656,7 @@ export default function EditServiceModal({
                   type="file"
                   accept="image/jpeg,image/png,image/webp"
                   onChange={handleFileChange}
-                  disabled={isSubmitting || isConflictLoading}
+                  disabled={isFormDisabled}
                   className="hidden"
                 />
               </div>
@@ -584,10 +676,10 @@ export default function EditServiceModal({
                 required
                 value={name}
                 onChange={(event) => {
-                  setName(event.target.value);
+                  setNameDraft(event.target.value);
                   clearFieldError("name");
                 }}
-                disabled={isSubmitting || isConflictLoading}
+                disabled={isFormDisabled}
                 aria-invalid={Boolean(fieldErrors.name)}
                 aria-describedby={
                   fieldErrors.name ? "edit-service-name-error" : undefined
@@ -623,10 +715,10 @@ export default function EditServiceModal({
                 required
                 value={categoryId}
                 onChange={(event) => {
-                  setCategoryId(event.target.value);
+                  setCategoryIdDraft(event.target.value);
                   clearFieldError("categoryId");
                 }}
-                disabled={isSubmitting || isConflictLoading}
+                disabled={isFormDisabled}
                 aria-invalid={Boolean(fieldErrors.categoryId)}
                 aria-describedby={
                   fieldErrors.categoryId ? "edit-service-category-error" : undefined
@@ -669,10 +761,10 @@ export default function EditServiceModal({
                 rows={3}
                 value={description}
                 onChange={(event) => {
-                  setDescription(event.target.value);
+                  setDescriptionDraft(event.target.value);
                   clearFieldError("description");
                 }}
-                disabled={isSubmitting || isConflictLoading}
+                disabled={isFormDisabled}
                 aria-invalid={Boolean(fieldErrors.description)}
                 aria-describedby={
                   fieldErrors.description
@@ -702,18 +794,18 @@ export default function EditServiceModal({
               basePriceMin={basePriceMin}
               basePriceMax={basePriceMax}
               onBasePriceMinChange={(value) => {
-                setBasePriceMin(value);
+                setBasePriceMinDraft(value);
                 clearFieldError("basePriceMin");
                 clearFieldError("basePriceMax");
               }}
               onBasePriceMaxChange={(value) => {
-                setBasePriceMax(value);
+                setBasePriceMaxDraft(value);
                 clearFieldError("basePriceMax");
               }}
               minError={fieldErrors.basePriceMin}
               maxError={fieldErrors.basePriceMax}
               required={requirePricePair}
-              disabled={isSubmitting || isConflictLoading}
+              disabled={isFormDisabled}
               showEditScopeNote
             />
 
@@ -722,7 +814,11 @@ export default function EditServiceModal({
               idPrefix="edit-service"
               drafts={suggestionDrafts}
               onChange={(next) => {
-                setSuggestionDrafts(next);
+                setSuggestionDraftsOverride(next);
+                if (isInheritingDraft === null) {
+                  setIsInheritingDraft(isInheritingSuggestions);
+                }
+                setHasPendingJsonError(false);
                 if (suggestionError) setSuggestionError("");
                 if (Object.keys(suggestionGroupErrors).length > 0) {
                   setSuggestionGroupErrors({});
@@ -732,29 +828,70 @@ export default function EditServiceModal({
               pendingChipInputs={pendingSuggestionChips}
               onPendingChipInputsChange={(next) => {
                 setPendingSuggestionChips(next);
+                if (
+                  suggestionDraftsOverride === null &&
+                  Object.values(next).some((val) => val.trim().length > 0)
+                ) {
+                  setSuggestionDraftsOverride(suggestionDrafts);
+                }
+                if (
+                  isInheritingDraft === null &&
+                  Object.values(next).some((val) => val.trim().length > 0)
+                ) {
+                  setIsInheritingDraft(isInheritingSuggestions);
+                }
+                setHasPendingJsonError(false);
                 if (suggestionError) setSuggestionError("");
                 if (Object.keys(suggestionGroupErrors).length > 0) {
                   setSuggestionGroupErrors({});
                 }
                 clearFieldError("suggestionGroups");
               }}
+              pendingJsonText={pendingJsonText}
+              onPendingJsonTextChange={(next) => {
+                setPendingJsonText(next);
+                if (suggestionDraftsOverride === null && next.trim().length > 0) {
+                  setSuggestionDraftsOverride(suggestionDrafts);
+                }
+                if (isInheritingDraft === null && next.trim().length > 0) {
+                  setIsInheritingDraft(isInheritingSuggestions);
+                }
+                setHasPendingJsonError(false);
+                if (suggestionError) setSuggestionError("");
+                if (Object.keys(suggestionGroupErrors).length > 0) {
+                  setSuggestionGroupErrors({});
+                }
+                clearFieldError("suggestionGroups");
+              }}
+              pendingJsonError={
+                hasPendingJsonError ? suggestionError : undefined
+              }
               groupErrors={suggestionGroupErrors}
               error={suggestionError || fieldErrors.suggestionGroups}
-              disabled={isSubmitting || isConflictLoading}
+              disabled={isFormDisabled}
               inheritance={{
                 isInheriting: isInheritingSuggestions,
                 parentGroups: parentSuggestionGroups,
                 parentCategoryName,
+                hasSelectedCategory: Boolean(categoryId),
+                isParentLoading: resolvedParentCategory.isLoading,
+                isParentError: resolvedParentCategory.isError,
+                onRetryParent: resolvedParentCategory.refetch,
                 onUseDefaultCategory: () => {
-                  setIsInheritingSuggestions(true);
-                  setSuggestionDrafts([]);
+                  setIsInheritingDraft(true);
+                  setSuggestionDraftsOverride([]);
                   setPendingSuggestionChips({});
+                  setPendingJsonText("");
+                  setHasPendingJsonError(false);
                   setSuggestionError("");
                   setSuggestionGroupErrors({});
                   clearFieldError("suggestionGroups");
                 },
                 onEnableOverride: () => {
-                  setIsInheritingSuggestions(false);
+                  setIsInheritingDraft(false);
+                  if (suggestionDraftsOverride === null) {
+                    setSuggestionDraftsOverride(suggestionDrafts);
+                  }
                   setSuggestionError("");
                   setSuggestionGroupErrors({});
                 },
@@ -785,10 +922,10 @@ export default function EditServiceModal({
                     name="edit-service-status"
                     checked={isActive}
                     onChange={() => {
-                      setIsActive(true);
+                      setIsActiveDraft(true);
                       clearFieldError("isActive");
                     }}
-                    disabled={isSubmitting || isConflictLoading}
+                    disabled={isFormDisabled}
                     aria-invalid={Boolean(fieldErrors.isActive)}
                     className="accent-[#FF5E14]"
                   />
@@ -801,12 +938,12 @@ export default function EditServiceModal({
                     name="edit-service-status"
                     checked={!isActive}
                     onChange={() => {
-                      setIsActive(false);
+                      setIsActiveDraft(false);
                       clearFieldError("basePriceMin");
                       clearFieldError("basePriceMax");
                       clearFieldError("isActive");
                     }}
-                    disabled={isSubmitting || isConflictLoading}
+                    disabled={isFormDisabled}
                     aria-invalid={Boolean(fieldErrors.isActive)}
                     className="accent-[#FF5E14]"
                   />
@@ -848,7 +985,9 @@ export default function EditServiceModal({
 
               <button
                 type="submit"
-                disabled={isSubmitting || isConflictBlocked}
+                disabled={
+                  isSubmitting || isConflictBlocked || isDetailSyncBlocked
+                }
                 className="rounded-xl bg-[#FF5E14] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#E9510D] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Lưu thay đổi

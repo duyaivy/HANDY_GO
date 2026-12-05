@@ -58,6 +58,8 @@ const EditCatalogForm: React.FC<EditCatalogFormProps> = ({
   const [pendingSuggestionChips, setPendingSuggestionChips] = useState<
     Record<number, string>
   >({});
+  const [pendingJsonText, setPendingJsonText] = useState("");
+  const [hasPendingJsonError, setHasPendingJsonError] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -102,15 +104,18 @@ const EditCatalogForm: React.FC<EditCatalogFormProps> = ({
     const suggestionValidation = validateSuggestionDraftsForSubmit(
       suggestionDrafts,
       pendingSuggestionChips,
+      pendingJsonText,
     );
     if (!suggestionValidation.success) {
       setSuggestionError(suggestionValidation.error);
       setSuggestionGroupErrors(suggestionValidation.groupErrors);
+      setHasPendingJsonError(Boolean(suggestionValidation.hasPendingJson));
       return;
     }
 
     setSuggestionError("");
     setSuggestionGroupErrors({});
+    setHasPendingJsonError(false);
 
     const suggestionChanged = !areSuggestionGroupsEqual(
       category.suggestionGroups,
@@ -342,11 +347,24 @@ const EditCatalogForm: React.FC<EditCatalogFormProps> = ({
               pendingChipInputs={pendingSuggestionChips}
               onPendingChipInputsChange={(next) => {
                 setPendingSuggestionChips(next);
+                setHasPendingJsonError(false);
                 if (suggestionError) setSuggestionError("");
                 if (Object.keys(suggestionGroupErrors).length > 0) {
                   setSuggestionGroupErrors({});
                 }
               }}
+              pendingJsonText={pendingJsonText}
+              onPendingJsonTextChange={(next) => {
+                setPendingJsonText(next);
+                setHasPendingJsonError(false);
+                if (suggestionError) setSuggestionError("");
+                if (Object.keys(suggestionGroupErrors).length > 0) {
+                  setSuggestionGroupErrors({});
+                }
+              }}
+              pendingJsonError={
+                hasPendingJsonError ? suggestionError : undefined
+              }
               groupErrors={suggestionGroupErrors}
               error={suggestionError}
               disabled={updateCategory.isPending || uploadImage.isPending}

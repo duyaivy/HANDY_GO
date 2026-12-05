@@ -18,6 +18,11 @@ import {
 interface SuggestionGroupsPreviewProps {
   groups?: ServiceSuggestionGroup[] | null;
   emptyText?: string;
+  unknownText?: string;
+  isLoading?: boolean;
+  isError?: boolean;
+  errorText?: string;
+  onRetry?: () => void;
 }
 
 /**
@@ -26,45 +31,93 @@ interface SuggestionGroupsPreviewProps {
 export function SuggestionGroupsPreview({
   groups,
   emptyText = "Chưa có nhóm gợi ý.",
+  unknownText,
+  isLoading = false,
+  isError = false,
+  errorText = "Không thể tải bộ gợi ý mặc định từ danh mục cha.",
+  onRetry,
 }: SuggestionGroupsPreviewProps) {
+  if (isLoading) {
+    return (
+      <p className="py-2 text-sm text-slate-500">
+        Đang tải bộ gợi ý mặc định từ danh mục cha...
+      </p>
+    );
+  }
+
+  if (isError) {
+    return (
+      <div
+        role="alert"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700"
+      >
+        <span>{errorText}</span>
+        {onRetry && (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="rounded-md border border-rose-300 bg-white px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-100"
+          >
+            Thử lại
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  if (groups === undefined && unknownText) {
+    return <p className="py-2 text-sm text-slate-500">{unknownText}</p>;
+  }
+
   if (!Array.isArray(groups) || groups.length === 0) {
     return <p className="py-2 text-sm text-slate-500">{emptyText}</p>;
   }
 
   return (
     <div className="divide-y divide-slate-200">
-      {groups.map((group, index) => (
-        <div
-          key={group.key}
-          className="space-y-2 py-3.5 first:pt-0 last:pb-0"
-        >
-          <div className="flex items-start justify-between gap-3">
-            <h5 className="min-w-0 break-words text-sm font-semibold text-slate-800">
-              {index + 1}. {group.label}
-            </h5>
-          </div>
+      {groups.map((group, index) => {
+        const modeLabel =
+          group.selectionMode === "multiple" ? "Chọn nhiều" : "Chọn một";
 
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
-            <span>
-              Key: <span className="break-all text-slate-700">{group.key}</span>
-            </span>
-            <span className="min-w-0 break-words">
-              Tiền tố: <span className="text-slate-700">{group.descriptionPrefix || "—"}</span>
-            </span>
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {group.options.map((option) => (
-              <span
-                key={option}
-                className="max-w-full break-words rounded-md bg-slate-100 px-2.5 py-1 text-xs leading-relaxed text-slate-700"
-              >
-                {option}
+        return (
+          <div
+            key={group.key}
+            className="space-y-2 py-3.5 first:pt-0 last:pb-0"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <h5 className="min-w-0 break-words text-sm font-semibold text-slate-800">
+                {index + 1}. {group.label}
+              </h5>
+              <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
+                {modeLabel}
               </span>
-            ))}
+            </div>
+
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
+              <span>
+                Key: <span className="break-all text-slate-700">{group.key}</span>
+              </span>
+              <span className="min-w-0 break-words">
+                Tiền tố:{" "}
+                <span className="text-slate-700">
+                  {group.descriptionPrefix || "—"}
+                </span>
+              </span>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {group.options.map((option) => (
+                <span
+                  key={option}
+                  className="max-w-full break-words rounded-md bg-slate-100 px-2.5 py-1 text-xs leading-relaxed text-slate-700"
+                >
+                  {option}
+                </span>
+              ))}
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
@@ -79,11 +132,19 @@ interface SuggestionGroupsEditorProps {
   /** Optional controlled map of uncommitted chip input text per group index. */
   pendingChipInputs?: Record<number, string>;
   onPendingChipInputsChange?: (nextPendingChipInputs: Record<number, string>) => void;
+  /** Optional controlled unapplied JSON quick-paste text. */
+  pendingJsonText?: string;
+  onPendingJsonTextChange?: (nextJsonText: string) => void;
+  pendingJsonError?: string;
   /** Enables inherit vs custom override controls when used in Service modals. */
   inheritance?: {
     isInheriting: boolean;
     parentGroups?: ServiceSuggestionGroup[] | null;
     parentCategoryName?: string;
+    hasSelectedCategory?: boolean;
+    isParentLoading?: boolean;
+    isParentError?: boolean;
+    onRetryParent?: () => void;
     onUseDefaultCategory: () => void;
     onEnableOverride: () => void;
   };
@@ -101,6 +162,9 @@ export function SuggestionGroupsEditor({
   disabled = false,
   pendingChipInputs,
   onPendingChipInputsChange,
+  pendingJsonText,
+  onPendingJsonTextChange,
+  pendingJsonError,
   inheritance,
 }: SuggestionGroupsEditorProps) {
   const [expandedIndex, setExpandedIndex] = useState<number | null>(0);
@@ -121,13 +185,21 @@ export function SuggestionGroupsEditor({
   };
   const [chipErrors, setChipErrors] = useState<Record<number, string>>({});
   const [showJsonPanel, setShowJsonPanel] = useState(false);
-  const [jsonText, setJsonText] = useState("");
+  const [uncontrolledJsonText, setUncontrolledJsonText] = useState("");
+  const jsonText = pendingJsonText ?? uncontrolledJsonText;
+  const setJsonText = (next: string) => {
+    if (pendingJsonText === undefined) {
+      setUncontrolledJsonText(next);
+    }
+    onPendingJsonTextChange?.(next);
+  };
   const [jsonError, setJsonError] = useState("");
 
   const isInheriting = Boolean(inheritance?.isInheriting);
-  // Keep unsaved custom groups and pending chip text only for the lifetime of this editor.
+  // Keep unsaved custom groups and pending inputs only for the lifetime of this editor.
   const customDraftRef = useRef<SuggestionGroupDraft[] | null>(null);
   const customPendingChipsRef = useRef<Record<number, string> | null>(null);
+  const customPendingJsonRef = useRef<string | null>(null);
 
   const handleChangeSource = (useDefault: boolean) => {
     if (disabled || !inheritance || useDefault === isInheriting) return;
@@ -140,8 +212,10 @@ export function SuggestionGroupsEditor({
         options: [...group.options],
       }));
       customPendingChipsRef.current = { ...chipInputs };
+      customPendingJsonRef.current = jsonText;
       setChipInputs({});
       setChipErrors({});
+      setJsonText("");
       inheritance.onUseDefaultCategory();
     } else {
       inheritance.onEnableOverride();
@@ -152,6 +226,13 @@ export function SuggestionGroupsEditor({
       if (customPendingChipsRef.current !== null) {
         setChipInputs(customPendingChipsRef.current);
         customPendingChipsRef.current = null;
+      }
+      if (customPendingJsonRef.current !== null) {
+        if (customPendingJsonRef.current.trim()) {
+          setShowJsonPanel(true);
+        }
+        setJsonText(customPendingJsonRef.current);
+        customPendingJsonRef.current = null;
       }
     }
   };
@@ -329,8 +410,16 @@ export function SuggestionGroupsEditor({
           </div>
           <SuggestionGroupsPreview
             groups={inheritance.parentGroups}
+            isLoading={inheritance.isParentLoading}
+            isError={inheritance.isParentError}
+            onRetry={inheritance.onRetryParent}
+            unknownText={
+              inheritance.hasSelectedCategory
+                ? "Chưa có dữ liệu bộ gợi ý của danh mục cha."
+                : "Chọn danh mục cha để xem bộ gợi ý được kế thừa."
+            }
             emptyText={
-              inheritance.parentCategoryName
+              inheritance.hasSelectedCategory || inheritance.parentCategoryName
                 ? "Danh mục cha chưa cấu hình bộ gợi ý mặc định."
                 : "Chọn danh mục cha để xem bộ gợi ý được kế thừa."
             }
@@ -338,7 +427,7 @@ export function SuggestionGroupsEditor({
         </div>
       ) : (
         <>
-          {showJsonPanel && (
+          {(showJsonPanel || Boolean(pendingJsonError && jsonText.trim())) && (
             <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
               <label
                 htmlFor={`${idPrefix}-suggestion-json`}
@@ -358,9 +447,9 @@ export function SuggestionGroupsEditor({
                 placeholder='[{"key":"issue","label":"Tình trạng thiết bị","selectionMode":"single","options":["Không lạnh","Chưa rõ"]}]'
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-xs outline-none focus:border-orange-500 disabled:opacity-50"
               />
-              {jsonError && (
+              {(jsonError || pendingJsonError) && (
                 <p role="alert" className="text-xs font-medium text-rose-600">
-                  {jsonError}
+                  {jsonError || pendingJsonError}
                 </p>
               )}
               <div className="flex justify-end gap-2">
@@ -368,8 +457,9 @@ export function SuggestionGroupsEditor({
                   type="button"
                   disabled={disabled}
                   onClick={() => {
-                    setShowJsonPanel(false);
+                    setJsonText("");
                     setJsonError("");
+                    setShowJsonPanel(false);
                   }}
                   className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
                 >

@@ -956,6 +956,7 @@ export default function ServiceTable() {
           isOpen
           onClose={closeModal}
           categories={categories}
+          categoriesUpdatedAt={categoryListUpdatedAt}
         />
       )}
 

@@ -4,6 +4,7 @@ import React, { useRef, useState } from "react";
 import { ArrowUp, X, Wrench } from "lucide-react";
 import { ServiceCategory } from "../types";
 import { useCreateServiceMutation } from "../hooks/use-services";
+import { useResolvedParentCategorySuggestions } from "../hooks/use-resolved-category-suggestions";
 import { useUploadImage } from "@/feature/uploads/hooks/use-upload";
 import ServicePriceFields from "./service-price-fields";
 import {
@@ -26,12 +27,14 @@ interface AddServiceModalProps {
   isOpen: boolean;
   onClose: () => void;
   categories: ServiceCategory[];
+  categoriesUpdatedAt?: number;
 }
 
 export default function AddServiceModal({
   isOpen,
   onClose,
   categories,
+  categoriesUpdatedAt,
 }: AddServiceModalProps) {
   const [name, setName] = useState("");
   const [categoryId, setCategoryId] = useState("");
@@ -54,6 +57,8 @@ export default function AddServiceModal({
   const [pendingSuggestionChips, setPendingSuggestionChips] = useState<
     Record<number, string>
   >({});
+  const [pendingJsonText, setPendingJsonText] = useState("");
+  const [hasPendingJsonError, setHasPendingJsonError] = useState(false);
 
   const clearFieldError = (field: ServiceFormFieldName) => {
     setFieldErrors((prev) => {
@@ -69,6 +74,12 @@ export default function AddServiceModal({
 
   const createService = useCreateServiceMutation();
   const uploadImage = useUploadImage();
+  const resolvedParentCategory = useResolvedParentCategorySuggestions({
+    targetCategoryId: categoryId,
+    enabled: isOpen && Boolean(categoryId),
+    categories,
+    categoriesUpdatedAt,
+  });
 
   const isSubmitting = createService.isPending || uploadImage.isPending;
 
@@ -115,10 +126,12 @@ export default function AddServiceModal({
       const suggestionValidation = validateSuggestionDraftsForSubmit(
         suggestionDrafts,
         pendingSuggestionChips,
+        pendingJsonText,
       );
       if (!suggestionValidation.success) {
         setSuggestionError(suggestionValidation.error);
         setSuggestionGroupErrors(suggestionValidation.groupErrors);
+        setHasPendingJsonError(Boolean(suggestionValidation.hasPendingJson));
         return;
       }
       normalizedSuggestionGroups = suggestionValidation.groups;
@@ -126,6 +139,7 @@ export default function AddServiceModal({
 
     setSuggestionError("");
     setSuggestionGroupErrors({});
+    setHasPendingJsonError(false);
 
     const validation = validateAndBuildCreateServiceBody({
       name,
@@ -178,6 +192,8 @@ export default function AddServiceModal({
       setSuggestionError("");
       setSuggestionGroupErrors({});
       setPendingSuggestionChips({});
+      setPendingJsonText("");
+      setHasPendingJsonError(false);
       setError("");
       setFieldErrors({});
 
@@ -198,7 +214,7 @@ export default function AddServiceModal({
     }
   };
 
-  const selectedCategory = categories.find((cat) => cat.id === categoryId);
+  const parentCategoryName = resolvedParentCategory.categoryName;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-4 sm:p-6">
@@ -428,6 +444,7 @@ export default function AddServiceModal({
             drafts={suggestionDrafts}
             onChange={(next) => {
               setSuggestionDrafts(next);
+              setHasPendingJsonError(false);
               if (suggestionError) setSuggestionError("");
               if (Object.keys(suggestionGroupErrors).length > 0) {
                 setSuggestionGroupErrors({});
@@ -437,23 +454,41 @@ export default function AddServiceModal({
             pendingChipInputs={pendingSuggestionChips}
             onPendingChipInputsChange={(next) => {
               setPendingSuggestionChips(next);
+              setHasPendingJsonError(false);
               if (suggestionError) setSuggestionError("");
               if (Object.keys(suggestionGroupErrors).length > 0) {
                 setSuggestionGroupErrors({});
               }
               clearFieldError("suggestionGroups");
             }}
+            pendingJsonText={pendingJsonText}
+            onPendingJsonTextChange={(next) => {
+              setPendingJsonText(next);
+              setHasPendingJsonError(false);
+              if (suggestionError) setSuggestionError("");
+              if (Object.keys(suggestionGroupErrors).length > 0) {
+                setSuggestionGroupErrors({});
+              }
+              clearFieldError("suggestionGroups");
+            }}
+            pendingJsonError={hasPendingJsonError ? suggestionError : undefined}
             groupErrors={suggestionGroupErrors}
             error={suggestionError || fieldErrors.suggestionGroups}
             disabled={isSubmitting}
             inheritance={{
               isInheriting: isInheritingSuggestions,
-              parentGroups: selectedCategory?.suggestionGroups ?? null,
-              parentCategoryName: selectedCategory?.name,
+              parentGroups: resolvedParentCategory.suggestionGroups,
+              parentCategoryName,
+              hasSelectedCategory: Boolean(categoryId),
+              isParentLoading: resolvedParentCategory.isLoading,
+              isParentError: resolvedParentCategory.isError,
+              onRetryParent: resolvedParentCategory.refetch,
               onUseDefaultCategory: () => {
                 setIsInheritingSuggestions(true);
                 setSuggestionDrafts([]);
                 setPendingSuggestionChips({});
+                setPendingJsonText("");
+                setHasPendingJsonError(false);
                 setSuggestionError("");
                 setSuggestionGroupErrors({});
                 clearFieldError("suggestionGroups");

@@ -38,6 +38,8 @@ export const AddCatalogModal: React.FC<AddCatalogModalProps> = ({
   const [pendingSuggestionChips, setPendingSuggestionChips] = useState<
     Record<number, string>
   >({});
+  const [pendingJsonText, setPendingJsonText] = useState("");
+  const [hasPendingJsonError, setHasPendingJsonError] = useState(false);
 
   const createCategory = useCreateCategory();
   const uploadImage = useUploadImage();
@@ -69,15 +71,18 @@ export const AddCatalogModal: React.FC<AddCatalogModalProps> = ({
     const suggestionValidation = validateSuggestionDraftsForSubmit(
       suggestionDrafts,
       pendingSuggestionChips,
+      pendingJsonText,
     );
     if (!suggestionValidation.success) {
       setSuggestionError(suggestionValidation.error);
       setSuggestionGroupErrors(suggestionValidation.groupErrors);
+      setHasPendingJsonError(Boolean(suggestionValidation.hasPendingJson));
       return;
     }
 
     setSuggestionError("");
     setSuggestionGroupErrors({});
+    setHasPendingJsonError(false);
     setErrorMessage("");
     try {
       let imageUrl: string | null = null;
@@ -105,6 +110,8 @@ export const AddCatalogModal: React.FC<AddCatalogModalProps> = ({
       setSuggestionError("");
       setSuggestionGroupErrors({});
       setPendingSuggestionChips({});
+      setPendingJsonText("");
+      setHasPendingJsonError(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
       onClose();
     } catch (error) {
@@ -243,11 +250,24 @@ export const AddCatalogModal: React.FC<AddCatalogModalProps> = ({
               pendingChipInputs={pendingSuggestionChips}
               onPendingChipInputsChange={(next) => {
                 setPendingSuggestionChips(next);
+                setHasPendingJsonError(false);
                 if (suggestionError) setSuggestionError("");
                 if (Object.keys(suggestionGroupErrors).length > 0) {
                   setSuggestionGroupErrors({});
                 }
               }}
+              pendingJsonText={pendingJsonText}
+              onPendingJsonTextChange={(next) => {
+                setPendingJsonText(next);
+                setHasPendingJsonError(false);
+                if (suggestionError) setSuggestionError("");
+                if (Object.keys(suggestionGroupErrors).length > 0) {
+                  setSuggestionGroupErrors({});
+                }
+              }}
+              pendingJsonError={
+                hasPendingJsonError ? suggestionError : undefined
+              }
               groupErrors={suggestionGroupErrors}
               error={suggestionError}
               disabled={createCategory.isPending || uploadImage.isPending}

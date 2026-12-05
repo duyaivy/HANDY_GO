@@ -90,6 +90,7 @@ export type SuggestionGroupsValidationResult =
       success: false;
       error: string;
       groupErrors: Record<number, SuggestionGroupErrors>;
+      hasPendingJson?: boolean;
     };
 
 export function toSuggestionGroupDrafts(
@@ -163,12 +164,30 @@ export function validatePendingSuggestionChips(
 }
 
 /**
- * Validates uncommitted chip inputs together with draft group validation.
+ * Checks whether there is unapplied JSON pasted in the quick-paste editor.
+ */
+export function hasUnappliedSuggestionJson(pendingJsonText?: string): boolean {
+  return typeof pendingJsonText === "string" && pendingJsonText.trim().length > 0;
+}
+
+/**
+ * Validates uncommitted JSON/chip inputs together with draft group validation.
  */
 export function validateSuggestionDraftsForSubmit(
   drafts: Array<SuggestionGroupDraft | ServiceSuggestionGroup>,
   pendingChipInputs: Record<number, string>,
+  pendingJsonText = "",
 ): SuggestionGroupsValidationResult {
+  if (hasUnappliedSuggestionJson(pendingJsonText)) {
+    return {
+      success: false,
+      error:
+        'Bạn đã dán JSON nhưng chưa bấm "Áp dụng JSON". Hãy bấm "Áp dụng JSON" để nạp dữ liệu hoặc xóa/đóng khung JSON trước khi lưu.',
+      groupErrors: {},
+      hasPendingJson: true,
+    };
+  }
+
   const pendingValidation = validatePendingSuggestionChips(
     drafts,
     pendingChipInputs,

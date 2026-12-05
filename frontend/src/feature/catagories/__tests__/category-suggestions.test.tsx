@@ -281,4 +281,98 @@ describe("Category suggestionGroups UI (HG-95)", () => {
       },
     ]);
   });
+
+  it("blocks AddCatalogModal and EditCatalogModal submit when pasted JSON has not been applied (P2-01)", async () => {
+    const onCloseAdd = vi.fn();
+    mockCreateMutateAsync.mockResolvedValue({ payload: { data: {} } });
+
+    const { unmount } = renderWithClient(
+      <AddCatalogModal isOpen onClose={onCloseAdd} />,
+    );
+
+    fireEvent.change(screen.getByPlaceholderText("Nhập tên danh mục..."), {
+      target: { value: "Sửa máy giặt" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Dán JSON/i }));
+
+    const pendingJson = JSON.stringify([
+      {
+        key: "severity",
+        label: "Mức độ",
+        selectionMode: "multiple",
+        options: ["Trong ngày", "Khẩn cấp"],
+      },
+    ]);
+    const addTextarea = screen.getByLabelText(/Dán mảng JSON suggestionGroups/i);
+    fireEvent.change(addTextarea, { target: { value: pendingJson } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Thêm" }));
+
+    expect(mockCreateMutateAsync).not.toHaveBeenCalled();
+    expect(onCloseAdd).not.toHaveBeenCalled();
+    expect(addTextarea).toHaveValue(pendingJson);
+    expect(screen.getAllByText(/chưa bấm "Áp dụng JSON"/i).length).toBeGreaterThanOrEqual(1);
+
+    // Apply JSON then submit succeeds with applied groups
+    fireEvent.click(screen.getByRole("button", { name: "Áp dụng JSON" }));
+    const submitButtons = screen.getAllByRole("button", { name: "Thêm" });
+    fireEvent.click(submitButtons[submitButtons.length - 1]);
+
+    await waitFor(() => {
+      expect(mockCreateMutateAsync).toHaveBeenCalledTimes(1);
+    });
+    expect(mockCreateMutateAsync.mock.calls[0][0].suggestionGroups).toEqual([
+      {
+        key: "severity",
+        label: "Mức độ",
+        selectionMode: "multiple",
+        options: ["Trong ngày", "Khẩn cấp"],
+      },
+    ]);
+    unmount();
+
+    // EditCatalogModal: pasting JSON without applying must block save and keep existing category intact
+    mockUpdateMutateAsync.mockResolvedValue({ payload: { data: {} } });
+    renderWithClient(
+      <EditCatalogModal isOpen category={sampleCategory} onClose={vi.fn()} />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Dán JSON/i }));
+    fireEvent.change(screen.getByLabelText(/Dán mảng JSON suggestionGroups/i), {
+      target: { value: pendingJson },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+
+    expect(mockUpdateMutateAsync).not.toHaveBeenCalled();
+    expect(screen.getAllByText(/chưa bấm "Áp dụng JSON"/i).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("displays selectionMode badge (Chọn một / Chọn nhiều) in SuggestionGroupsPreview (P3-02)", () => {
+    mockUseCategoryDetailQuery.mockReturnValue({
+      isPending: false,
+      isError: false,
+      data: {
+        ...sampleCategory,
+        suggestionGroups: [
+          ...sampleCategory.suggestionGroups!,
+          {
+            key: "severity",
+            label: "Mức độ",
+            selectionMode: "multiple",
+            options: ["Khẩn cấp"],
+          },
+        ],
+        children: [],
+        services: [],
+        _count: { services: 0, children: 0 },
+      },
+    });
+
+    renderWithClient(
+      <DetailCatalogModal isOpen categoryId="cat-1" onClose={vi.fn()} />,
+    );
+
+    expect(screen.getByText("Chọn một")).toBeInTheDocument();
+    expect(screen.getByText("Chọn nhiều")).toBeInTheDocument();
+  });
 });
