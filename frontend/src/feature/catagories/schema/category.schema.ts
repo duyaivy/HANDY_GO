@@ -1,5 +1,9 @@
 
 import { z } from "zod";
+import {
+  ServiceSuggestionGroup,
+  serviceSuggestionGroupSchema,
+} from "@/shared/validators/suggestion-groups.schema";
 
 export const categorySchema = z.object({
   id: z.string(),
@@ -8,6 +12,7 @@ export const categorySchema = z.object({
   description: z.string().nullable(),
   imageUrl: z.string().nullable(),
   isActive: z.boolean(),
+  suggestionGroups: z.array(serviceSuggestionGroupSchema).nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 
@@ -36,6 +41,7 @@ export type CategoryDetailResType = {
   description: string;
   imageUrl: string;
   isActive: boolean;
+  suggestionGroups?: ServiceSuggestionGroup[] | null;
   createdAt: string;
   updatedAt: string;
   parent: {
@@ -55,6 +61,7 @@ export type CreateCategoryBodyType = {
   imageUrl?: string | null;
   parentId?: string | null;
   isActive: boolean;
+  suggestionGroups?: ServiceSuggestionGroup[] | null;
 };
 export type UpdateCategoryBodyType = {
   name?: string;
@@ -62,5 +69,6 @@ export type UpdateCategoryBodyType = {
   imageUrl?: string | null;
   parentId?: string | null;
   isActive?: boolean;
+  suggestionGroups?: ServiceSuggestionGroup[] | null;
 };
 export type CategoryResType = z.infer<typeof categorySchema>;
