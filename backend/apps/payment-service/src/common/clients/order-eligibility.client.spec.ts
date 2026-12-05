@@ -392,6 +392,32 @@ describe('OrderEligibilityClient', () => {
         hasOpenDispute: true,
       });
 
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue(
+          new Response(
+            JSON.stringify({
+              data: {
+                outcome: 'denied',
+                orderId,
+                status: 'completed',
+                paymentState: 'paid',
+                paymentFlow: 'upfront_escrow',
+                hasOpenDispute: false,
+                denyCode: 'CLAIM_RELEASED',
+                reason: 'Settlement claim ID was already released',
+              },
+            }),
+            { status: 200 },
+          ),
+        ),
+      );
+      await expect(client().claimSettlement(orderId, { paymentId, claimId })).resolves.toMatchObject({
+        outcome: 'denied',
+        denyCode: 'CLAIM_RELEASED',
+        hasOpenDispute: false,
+      });
+
       vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network')));
       await expect(client().claimSettlement(orderId, { paymentId, claimId })).resolves.toMatchObject({
         outcome: 'unknown',

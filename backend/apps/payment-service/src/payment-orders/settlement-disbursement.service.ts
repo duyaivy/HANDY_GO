@@ -119,12 +119,19 @@ export class SettlementDisbursementService {
 
     for (const row of due) {
       const workerToken = randomUUID();
-      if (!(await this.acquireWorkerLease(row, workerToken, now))) {
+      const acquiredLease = await this.acquireWorkerLease(row, workerToken, now);
+      if (!acquiredLease) {
         continue;
       }
 
       try {
-        let activeRow = row;
+        let activeRow: SettlementRowWithPayment = {
+          ...row,
+          leaseToken: workerToken,
+          leaseExpiresAt: acquiredLease.leaseExpiresAt,
+          nextRetryAt: acquiredLease.leaseExpiresAt,
+          leaseVersion: acquiredLease.leaseVersion,
+        };
         if (activeRow.pendingReleaseClaimId) {
           const flushed = await this.flushPendingClaimRelease(
             activeRow,
@@ -214,8 +221,9 @@ export class SettlementDisbursementService {
     row: SettlementRowWithPayment,
     workerToken: string,
     now: Date,
-  ): Promise<boolean> {
+  ): Promise<{ leaseExpiresAt: Date; leaseVersion: number } | null> {
     const leaseExpiresAt = new Date(now.getTime() + SETTLEMENT_LEASE_MS);
+    const currentVersion = typeof row.leaseVersion === 'number' ? row.leaseVersion : 0;
     const claimed = await this.database.client.paymentSettlement.updateMany({
       where: {
         id: row.id,
@@ -233,7 +241,52 @@ export class SettlementDisbursementService {
         leaseVersion: { increment: 1 },
       },
     });
-    return claimed.count > 0;
+    if (claimed.count === 0) return null;
+    return {
+      leaseExpiresAt,
+      leaseVersion: currentVersion + 1,
+    };
+  }
+
+  private async lockPaymentAndSettlement(
+    tx: { $queryRaw: (query: TemplateStringsArray, ...values: unknown[]) => Promise<unknown> },
+    paymentId: string,
+    settlementId: string,
+  ): Promise<void> {
+    await tx.$queryRaw`SELECT id FROM "payment_service"."payments" WHERE id = ${paymentId}::uuid FOR UPDATE`;
+    await tx.$queryRaw`SELECT id FROM "payment_service"."payment_settlements" WHERE id = ${settlementId}::uuid FOR UPDATE`;
+  }
+
+  private async updateSettlementOwned(
+    tx: {
+      paymentSettlement: {
+        updateMany: (args: {
+          where: Record<string, unknown>;
+          data: Record<string, unknown>;
+        }) => Promise<{ count: number }>;
+        findUnique: (args: { where: { id: string } }) => Promise<PaymentSettlement | null>;
+      };
+    },
+    settlement: PaymentSettlement,
+    workerToken: string,
+    extraWhere: Record<string, unknown>,
+    data: Record<string, unknown>,
+  ): Promise<PaymentSettlement | null> {
+    const updated = await tx.paymentSettlement.updateMany({
+      where: {
+        id: settlement.id,
+        leaseToken: workerToken,
+        ...(typeof settlement.leaseVersion === 'number'
+          ? { leaseVersion: settlement.leaseVersion }
+          : {}),
+        ...extraWhere,
+      },
+      data,
+    });
+    if (updated.count === 0) {
+      return null;
+    }
+    return tx.paymentSettlement.findUnique({ where: { id: settlement.id } });
   }
 
   private async renewWorkerLease(
@@ -447,15 +500,17 @@ export class SettlementDisbursementService {
     }
 
     // Wallet confirmed operation did NOT commit (`missing` / `failed` / `cancelled`).
-    // Now inspect current Payment/Refund/Freeze state under row lock + lease ownership check to safely recover.
+    // Now inspect current Payment/Refund/Freeze state under consistent row locks + CAS ownership check to safely recover.
     const recovery = await this.database.client.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM "payment_service"."payments" WHERE id = ${row.paymentId}::uuid FOR UPDATE`;
+      await this.lockPaymentAndSettlement(tx, row.paymentId, row.id);
       const payment = await tx.payment.findUnique({ where: { id: row.paymentId } });
       const settlement = await tx.paymentSettlement.findUnique({ where: { id: row.id } });
+      const recoveryNow = logicalNow(now, sweepStartedWallMs);
       if (
         !payment ||
         !settlement ||
         settlement.leaseToken !== workerToken ||
+        (settlement.leaseExpiresAt !== null && settlement.leaseExpiresAt <= recoveryNow) ||
         settlement.status !== 'processing' ||
         (settlement.disbursementOperationId !== null &&
           settlement.disbursementOperationId !== operationId)
@@ -481,11 +536,18 @@ export class SettlementDisbursementService {
       const netGross = payment.amount - refundedTotal;
       const priorClaimId =
         settlement.orderClaimId ?? settlement.pendingReleaseClaimId ?? null;
+      const recoveryWhere = {
+        status: 'processing',
+        disbursementOperationId: settlement.disbursementOperationId,
+      };
 
       if (netGross <= 0n) {
-        const updatedSettlement = await tx.paymentSettlement.update({
-          where: { id: settlement.id },
-          data: {
+        const updatedSettlement = await this.updateSettlementOwned(
+          tx as never,
+          settlement,
+          workerToken,
+          recoveryWhere,
+          {
             status: 'cancelled',
             failureReason: 'Order payment fully refunded before settlement disbursement',
             disbursementOperationId: null,
@@ -493,7 +555,10 @@ export class SettlementDisbursementService {
             ...buildDurableReleaseData(priorClaimId, false),
             ...(priorClaimId ? { nextRetryAt: now } : {}),
           },
-        });
+        );
+        if (!updatedSettlement) {
+          return { action: 'noop' as const };
+        }
         return {
           action: 'cancelled' as const,
           updatedRow: { ...updatedSettlement, payment } as SettlementRowWithPayment,
@@ -515,9 +580,12 @@ export class SettlementDisbursementService {
 
       // Safe to return to pending because Wallet confirmed non-commit/fence.
       // Preserves disputeFrozenAt & releaseAt and keeps durable pendingReleaseClaimId until Order ACK.
-      const updatedSettlement = await tx.paymentSettlement.update({
-        where: { id: settlement.id },
-        data: {
+      const updatedSettlement = await this.updateSettlementOwned(
+        tx as never,
+        settlement,
+        workerToken,
+        recoveryWhere,
+        {
           status: 'pending',
           grossAmount: netGross,
           platformFee,
@@ -530,7 +598,10 @@ export class SettlementDisbursementService {
             ? now
             : new Date(now.getTime() + 30_000),
         },
-      });
+      );
+      if (!updatedSettlement) {
+        return { action: 'noop' as const };
+      }
 
       return {
         action: 'returned_to_pending' as const,
@@ -623,13 +694,15 @@ export class SettlementDisbursementService {
     // Step 1: Pre-check refunds and persist deterministic generation claimId BEFORE calling Order
     // so a timeout on settlement-claim retries idempotently with the exact same claimId.
     const claimPrep = await this.database.client.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM "payment_service"."payments" WHERE id = ${row.paymentId}::uuid FOR UPDATE`;
+      await this.lockPaymentAndSettlement(tx, row.paymentId, row.id);
       const payment = await tx.payment.findUnique({ where: { id: row.paymentId } });
       const settlement = await tx.paymentSettlement.findUnique({ where: { id: row.id } });
+      const prepNow = logicalNow(now, sweepStartedWallMs);
       if (
         !payment ||
         !settlement ||
         settlement.leaseToken !== workerToken ||
+        (settlement.leaseExpiresAt !== null && settlement.leaseExpiresAt <= prepNow) ||
         Boolean(settlement.pendingReleaseClaimId) ||
         settlement.status !== 'pending' ||
         settlement.disputeFrozenAt !== null ||
@@ -650,13 +723,19 @@ export class SettlementDisbursementService {
       if (activeRefundCount > 0) {
         const orphanClaimId =
           settlement.orderClaimId ?? settlement.pendingReleaseClaimId ?? null;
-        const updatedSettlement = await tx.paymentSettlement.update({
-          where: { id: settlement.id },
-          data: {
+        const updatedSettlement = await this.updateSettlementOwned(
+          tx as never,
+          settlement,
+          workerToken,
+          { status: 'pending', pendingReleaseClaimId: null },
+          {
             ...buildDurableReleaseData(orphanClaimId, false),
             nextRetryAt: new Date(now.getTime() + 30_000),
           },
-        });
+        );
+        if (!updatedSettlement) {
+          return { kind: 'skip' as const };
+        }
         return {
           kind: 'release_orphan' as const,
           updatedRow: orphanClaimId
@@ -678,15 +757,21 @@ export class SettlementDisbursementService {
       if (netGross <= 0n) {
         const orphanClaimId =
           settlement.orderClaimId ?? settlement.pendingReleaseClaimId ?? null;
-        const updatedSettlement = await tx.paymentSettlement.update({
-          where: { id: settlement.id },
-          data: {
+        const updatedSettlement = await this.updateSettlementOwned(
+          tx as never,
+          settlement,
+          workerToken,
+          { status: 'pending', pendingReleaseClaimId: null },
+          {
             status: 'cancelled',
             ...buildDurableReleaseData(orphanClaimId, false),
             ...(orphanClaimId ? { nextRetryAt: now } : {}),
             failureReason: 'Order payment fully refunded before settlement disbursement',
           },
-        });
+        );
+        if (!updatedSettlement) {
+          return { kind: 'skip' as const };
+        }
         return {
           kind: 'release_orphan' as const,
           updatedRow: orphanClaimId
@@ -703,20 +788,37 @@ export class SettlementDisbursementService {
             settlement.disbursementAttemptNo ?? 0,
           ) + 1;
         claimId = `settlement-claim:${payment.id}:${nextGen}`;
-        await tx.paymentSettlement.update({
-          where: { id: settlement.id },
-          data: { orderClaimId: claimId, claimGeneration: nextGen },
-        });
+        const updatedSettlement = await this.updateSettlementOwned(
+          tx as never,
+          settlement,
+          workerToken,
+          { status: 'pending', orderClaimId: null, pendingReleaseClaimId: null },
+          { orderClaimId: claimId, claimGeneration: nextGen },
+        );
+        if (!updatedSettlement) {
+          return { kind: 'skip' as const };
+        }
       } else if ((settlement.claimGeneration ?? 0) === 0) {
-        await tx.paymentSettlement.update({
-          where: { id: settlement.id },
-          data: {
+        const updatedSettlement = await this.updateSettlementOwned(
+          tx as never,
+          settlement,
+          workerToken,
+          { status: 'pending', orderClaimId: claimId, pendingReleaseClaimId: null },
+          {
             claimGeneration: Math.max(settlement.disbursementAttemptNo ?? 0, 1),
           },
-        });
+        );
+        if (!updatedSettlement) {
+          return { kind: 'skip' as const };
+        }
       }
 
-      return { kind: 'ready' as const, payment, claimId };
+      return {
+        kind: 'ready' as const,
+        payment,
+        claimId,
+        leaseVersion: settlement.leaseVersion,
+      };
     });
 
     if (claimPrep.kind === 'skip') return false;
@@ -801,9 +903,18 @@ export class SettlementDisbursementService {
     }
 
     if (claimRes.outcome === 'denied') {
+      const leaseVersionGuard =
+        typeof claimPrep.leaseVersion === 'number'
+          ? { leaseVersion: claimPrep.leaseVersion }
+          : {};
       if (claimRes.hasOpenDispute || claimRes.denyCode === 'DISPUTE_ACTIVE') {
         await this.database.client.paymentSettlement.updateMany({
-          where: { id: row.id, status: 'pending', leaseToken: workerToken },
+          where: {
+            id: row.id,
+            status: 'pending',
+            leaseToken: workerToken,
+            ...leaseVersionGuard,
+          },
           data: { disputeFrozenAt: now, orderClaimId: null },
         });
         return false;
@@ -815,12 +926,31 @@ export class SettlementDisbursementService {
             ? claimRes.settlementEligibleAt
             : row.releaseAt;
         await this.database.client.paymentSettlement.updateMany({
-          where: { id: row.id, status: 'pending', leaseToken: workerToken },
+          where: {
+            id: row.id,
+            status: 'pending',
+            leaseToken: workerToken,
+            ...leaseVersionGuard,
+          },
           data: {
             releaseAt: syncedReleaseAt,
             orderClaimId: null,
             nextRetryAt: new Date(now.getTime() + 60_000),
           },
+        });
+        return false;
+      }
+      if (claimRes.denyCode === 'CLAIM_RELEASED') {
+        await this.database.client.paymentSettlement.updateMany({
+          where: {
+            id: row.id,
+            status: 'pending',
+            leaseToken: workerToken,
+            ...leaseVersionGuard,
+            orderClaimId: claimPrep.claimId,
+            pendingReleaseClaimId: null,
+          },
+          data: { orderClaimId: null, nextRetryAt: now },
         });
         return false;
       }
@@ -830,6 +960,7 @@ export class SettlementDisbursementService {
           id: row.id,
           status: 'pending',
           leaseToken: workerToken,
+          ...leaseVersionGuard,
           orderClaimId: claimPrep.claimId,
         },
         data: { orderClaimId: null, nextRetryAt: new Date(now.getTime() + 30_000) },
@@ -850,32 +981,47 @@ export class SettlementDisbursementService {
       return false;
     }
 
-    // Step 3: Order granted the claim -> verify lease ownership BEFORE checking abort/dispatch.
+    // Step 3: Order granted the claim -> lock payment + settlement and execute atomic CAS by leaseToken + leaseVersion.
     // Case A (stale/displaced worker) MUST skip without touching state or releasing Order claim.
     // Case B (verified lease owner on untouched pending row) can safely persist durable release intent or dispatch.
     const prepared = await this.database.client.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM "payment_service"."payments" WHERE id = ${row.paymentId}::uuid FOR UPDATE`;
+      await this.lockPaymentAndSettlement(tx, row.paymentId, row.id);
       const payment = await tx.payment.findUnique({ where: { id: row.paymentId } });
       const settlement = await tx.paymentSettlement.findUnique({ where: { id: row.id } });
+      const dispatchNow = logicalNow(now, sweepStartedWallMs);
       if (
         !payment ||
         !settlement ||
         settlement.leaseToken !== workerToken ||
+        (settlement.leaseExpiresAt !== null && settlement.leaseExpiresAt <= dispatchNow) ||
         Boolean(settlement.pendingReleaseClaimId) ||
         settlement.status !== 'pending' ||
         settlement.orderClaimId !== claimPrep.claimId
       ) {
         return { kind: 'skip' as const };
       }
+
+      const step3Where = {
+        status: 'pending',
+        orderClaimId: claimPrep.claimId,
+        pendingReleaseClaimId: null,
+      };
+
       if (
         settlement.disputeFrozenAt !== null ||
         payment.method !== 'point' ||
         !['succeeded', 'partially_refunded'].includes(payment.status)
       ) {
-        const updatedSettlement = await tx.paymentSettlement.update({
-          where: { id: settlement.id },
-          data: buildDurableReleaseData(claimPrep.claimId, false),
-        });
+        const updatedSettlement = await this.updateSettlementOwned(
+          tx as never,
+          settlement,
+          workerToken,
+          step3Where,
+          buildDurableReleaseData(claimPrep.claimId, false),
+        );
+        if (!updatedSettlement) {
+          return { kind: 'skip' as const };
+        }
         return {
           kind: 'abort_release' as const,
           updatedRow: { ...updatedSettlement, payment } as SettlementRowWithPayment,
@@ -889,13 +1035,19 @@ export class SettlementDisbursementService {
         },
       });
       if (activeRefundCount > 0) {
-        const updatedSettlement = await tx.paymentSettlement.update({
-          where: { id: settlement.id },
-          data: {
+        const updatedSettlement = await this.updateSettlementOwned(
+          tx as never,
+          settlement,
+          workerToken,
+          step3Where,
+          {
             ...buildDurableReleaseData(claimPrep.claimId, false),
             nextRetryAt: new Date(now.getTime() + 30_000),
           },
-        });
+        );
+        if (!updatedSettlement) {
+          return { kind: 'skip' as const };
+        }
         return {
           kind: 'abort_release' as const,
           updatedRow: { ...updatedSettlement, payment } as SettlementRowWithPayment,
@@ -915,15 +1067,21 @@ export class SettlementDisbursementService {
 
       if (netGross <= 0n) {
         // Keep grossAmount > 0 to satisfy payment_settlements_allocation_check.
-        const updatedSettlement = await tx.paymentSettlement.update({
-          where: { id: settlement.id },
-          data: {
+        const updatedSettlement = await this.updateSettlementOwned(
+          tx as never,
+          settlement,
+          workerToken,
+          step3Where,
+          {
             status: 'cancelled',
             ...buildDurableReleaseData(claimPrep.claimId, false),
             nextRetryAt: now,
             failureReason: 'Order payment fully refunded before settlement disbursement',
           },
-        });
+        );
+        if (!updatedSettlement) {
+          return { kind: 'skip' as const };
+        }
         return {
           kind: 'abort_release' as const,
           updatedRow: { ...updatedSettlement, payment } as SettlementRowWithPayment,
@@ -936,11 +1094,13 @@ export class SettlementDisbursementService {
       );
       const nextAttemptNo = (settlement.disbursementAttemptNo ?? 0) + 1;
       const operationId = `settlement:${payment.id}:${nextAttemptNo}`;
-      const dispatchNow = logicalNow(now, sweepStartedWallMs);
 
-      const processingSettlement = await tx.paymentSettlement.update({
-        where: { id: settlement.id },
-        data: {
+      const processingSettlement = await this.updateSettlementOwned(
+        tx as never,
+        settlement,
+        workerToken,
+        step3Where,
+        {
           status: 'processing',
           grossAmount: netGross,
           platformFee,
@@ -952,7 +1112,10 @@ export class SettlementDisbursementService {
           leaseExpiresAt: new Date(dispatchNow.getTime() + SETTLEMENT_LEASE_MS),
           failureReason: null,
         },
-      });
+      );
+      if (!processingSettlement) {
+        return { kind: 'skip' as const };
+      }
 
       return {
         kind: 'dispatched' as const,
@@ -1043,6 +1206,9 @@ export class SettlementDisbursementService {
           id: prepared.settlement.id,
           status: 'processing',
           leaseToken: workerToken,
+          ...(typeof prepared.settlement.leaseVersion === 'number'
+            ? { leaseVersion: prepared.settlement.leaseVersion }
+            : {}),
         },
         data: {
           failureReason: walletRes.message.slice(0, 255),
@@ -1097,7 +1263,7 @@ export class SettlementDisbursementService {
     let resolvedSettledAt = now;
     let updatedRow: SettlementRowWithPayment | null = null;
     await this.database.client.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM "payment_service"."payments" WHERE id = ${paymentId}::uuid FOR UPDATE`;
+      await this.lockPaymentAndSettlement(tx, paymentId, settlementId);
       const currentPayment = await tx.payment.findUnique({
         where: { id: paymentId },
       });
@@ -1126,9 +1292,12 @@ export class SettlementDisbursementService {
           currentSettlement.pendingReleaseClaimId ??
           fallbackClaimId ??
           null);
-      const settled = await tx.paymentSettlement.update({
-        where: { id: currentSettlement.id },
-        data: {
+      const settled = await this.updateSettlementOwned(
+        tx as never,
+        currentSettlement,
+        workerToken,
+        { status: { not: 'settled' } },
+        {
           status: 'settled',
           grossAmount: snapshot.grossAmount,
           platformFee: snapshot.platformFee,
@@ -1139,7 +1308,10 @@ export class SettlementDisbursementService {
           failureReason: null,
           ...buildDurableReleaseData(claimToAck, true, settledAt),
         },
-      });
+      );
+      if (!settled) {
+        return;
+      }
       await this.outbox.enqueue(
         tx,
         paymentSettledEvent(currentPayment, { ...settled, settledAt }),
@@ -1156,10 +1328,16 @@ export class SettlementDisbursementService {
     sweepStartedWallMs: number,
   ): Promise<FlushClaimReleaseResult> {
     const staged = await this.database.client.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM "payment_service"."payments" WHERE id = ${row.paymentId}::uuid FOR UPDATE`;
+      await this.lockPaymentAndSettlement(tx, row.paymentId, row.id);
       const payment = await tx.payment.findUnique({ where: { id: row.paymentId } });
       const settlement = await tx.paymentSettlement.findUnique({ where: { id: row.id } });
-      if (!payment || !settlement || settlement.leaseToken !== workerToken) {
+      const orphanNow = logicalNow(now, sweepStartedWallMs);
+      if (
+        !payment ||
+        !settlement ||
+        settlement.leaseToken !== workerToken ||
+        (settlement.leaseExpiresAt !== null && settlement.leaseExpiresAt <= orphanNow)
+      ) {
         return null;
       }
 
@@ -1180,10 +1358,20 @@ export class SettlementDisbursementService {
         return null;
       }
 
-      const updated = await tx.paymentSettlement.update({
-        where: { id: settlement.id },
-        data: buildDurableReleaseData(settlement.orderClaimId, false),
-      });
+      const updated = await this.updateSettlementOwned(
+        tx as never,
+        settlement,
+        workerToken,
+        {
+          status: settlement.status,
+          orderClaimId: settlement.orderClaimId,
+          pendingReleaseClaimId: null,
+        },
+        buildDurableReleaseData(settlement.orderClaimId, false),
+      );
+      if (!updated) {
+        return null;
+      }
       return { ...updated, payment } as SettlementRowWithPayment;
     });
 
@@ -1200,6 +1388,7 @@ export class SettlementDisbursementService {
     settlementId: string,
     pendingReleaseClaimId: string,
     workerToken: string,
+    leaseVersion: number | undefined,
     now: Date,
     sweepStartedWallMs: number,
   ): Promise<void> {
@@ -1209,6 +1398,7 @@ export class SettlementDisbursementService {
         id: settlementId,
         pendingReleaseClaimId,
         leaseToken: workerToken,
+        ...(typeof leaseVersion === 'number' ? { leaseVersion } : {}),
       },
       data: {
         nextRetryAt: new Date(retryNow.getTime() + SETTLEMENT_LEASE_MS),
@@ -1219,7 +1409,7 @@ export class SettlementDisbursementService {
   /**
    * Flushes a durable `pendingReleaseClaimId` to Order and clears it ONLY after receiving
    * a terminal ACK (`released`, `settled`, `already_settled`, or `claim_mismatch`) while still
-   * owning `workerToken` (PR #116 P1 #08 & P1 #09).
+   * owning `workerToken` + `leaseVersion` (PR #116 P1 #08, P1 #09, P2 #11).
    */
   private async flushPendingClaimRelease(
     row: SettlementRowWithPayment,
@@ -1253,6 +1443,7 @@ export class SettlementDisbursementService {
         row.id,
         claimId,
         workerToken,
+        row.leaseVersion,
         now,
         sweepStartedWallMs,
       );
@@ -1267,6 +1458,7 @@ export class SettlementDisbursementService {
         row.id,
         claimId,
         workerToken,
+        row.leaseVersion,
         now,
         sweepStartedWallMs,
       );
@@ -1284,6 +1476,9 @@ export class SettlementDisbursementService {
         id: row.id,
         pendingReleaseClaimId: claimId,
         leaseToken: workerToken,
+        ...(typeof row.leaseVersion === 'number'
+          ? { leaseVersion: row.leaseVersion }
+          : {}),
       },
       data: {
         pendingReleaseClaimId: null,

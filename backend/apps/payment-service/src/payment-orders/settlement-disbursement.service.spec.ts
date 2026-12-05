@@ -89,6 +89,12 @@ function buildHarness(initialRows: TestRow[]) {
     if (clause.leaseVersion !== undefined && !matchesScalarCond(s.leaseVersion ?? 0, clause.leaseVersion)) {
       return false;
     }
+    if (
+      clause.disbursementOperationId !== undefined &&
+      !matchesScalarCond(s.disbursementOperationId ?? null, clause.disbursementOperationId)
+    ) {
+      return false;
+    }
     if (clause.nextRetryAt !== undefined && !matchesScalarCond(s.nextRetryAt, clause.nextRetryAt)) {
       return false;
     }
@@ -126,11 +132,21 @@ function buildHarness(initialRows: TestRow[]) {
       findUnique: vi.fn(async ({ where }: any) => payments.get(where.id) ?? null),
     },
     paymentSettlement: {
-      findUnique: vi.fn(async ({ where }: any) => settlements.get(where.id) ?? null),
+      findUnique: vi.fn(async ({ where }: any) => {
+        const s = settlements.get(where.id);
+        return s ? { ...s } : null;
+      }),
       update: vi.fn(async ({ where, data }: any) => {
         const s = settlements.get(where.id)!;
         applySettlementPatch(s, data);
-        return s;
+        return { ...s };
+      }),
+      updateMany: vi.fn(async ({ where, data }: any) => {
+        const s = settlements.get(where.id);
+        if (!s) return { count: 0 };
+        if (!matchesClause(s, where)) return { count: 0 };
+        applySettlementPatch(s, data);
+        return { count: 1 };
       }),
     },
     refund: {
@@ -1330,6 +1346,221 @@ describe('SettlementDisbursementService', () => {
 
     releaseClaim();
     await expect(p1).resolves.toBe(1);
+    expect(row.settlement.status).toBe('settled');
+  });
+
+  it('aborts atomically via CAS + FOR UPDATE when lease is stolen AFTER reading leaseToken and BEFORE settlement update across Step 3, recovery, finalizeSettled, claimPrep, and orphan release (PR #116 P2 #11)', async () => {
+    const row = makeOrderRow();
+    const h = buildHarness([row]);
+    const scannerB = new SettlementDisbursementService(
+      h.database as never,
+      h.orders as never,
+      h.wallet as never,
+      h.outbox as never,
+    );
+    const t0 = new Date('2026-12-01T00:00:00.000Z');
+    const transferB = randomUUID();
+
+    h.orders.claimSettlement.mockImplementation(async (_orderId: string, body: { claimId: string }) => ({
+      outcome: 'claimed',
+      claimId: body.claimId,
+      paymentFlow: 'upfront_escrow',
+      settlementEligibleAt: row.settlement.releaseAt,
+    }));
+
+    const origFindUnique = h.tx.paymentSettlement.findUnique;
+    let txFindCount = 0;
+    let step3ReadSnapshotDone!: () => void;
+    const step3ReadSnapshotPromise = new Promise<void>((r) => {
+      step3ReadSnapshotDone = r;
+    });
+    let resumeStep3AfterSteal!: () => void;
+    const resumeStep3Gate = new Promise<void>((r) => {
+      resumeStep3AfterSteal = r;
+    });
+
+    h.tx.paymentSettlement.findUnique = vi.fn(async (args: any) => {
+      txFindCount += 1;
+      const snap = await origFindUnique(args);
+      if (txFindCount === 2) {
+        step3ReadSnapshotDone();
+        await resumeStep3Gate;
+      }
+      return snap;
+    });
+
+    let bWalletEntered!: () => void;
+    const bWalletEnteredPromise = new Promise<void>((r) => {
+      bWalletEntered = r;
+    });
+    let releaseBWallet!: () => void;
+    const bWalletGate = new Promise<void>((r) => {
+      releaseBWallet = r;
+    });
+    h.wallet.disburseSettlement.mockImplementation(async () => {
+      bWalletEntered();
+      await bWalletGate;
+      return {
+        outcome: 'ok',
+        status: 200,
+        data: { status: 'completed', transferId: transferB, amount: '350000' },
+      };
+    });
+
+    const workerAPromise = h.service.processDueSettlements(20, t0);
+    await step3ReadSnapshotPromise;
+
+    const rawSqlCalls = h.tx.$queryRaw.mock.calls.map((c: any[]) =>
+      Array.isArray(c[0]) ? c[0].join('?') : String(c[0]),
+    );
+    expect(
+      rawSqlCalls.some(
+        (q: string) => q.includes('"payment_service"."payment_settlements"') && q.includes('FOR UPDATE'),
+      ),
+    ).toBe(true);
+
+    const t1 = new Date(t0.getTime() + 31_000);
+    const workerBPromise = scannerB.processDueSettlements(20, t1);
+    await bWalletEnteredPromise;
+    expect(h.wallet.disburseSettlement).toHaveBeenCalledTimes(1);
+    const tokenB = row.settlement.leaseToken;
+    const versionB = row.settlement.leaseVersion;
+    expect(versionB).toBe(2);
+
+    row.settlement.disputeFrozenAt = new Date(t1.getTime() + 500);
+
+    resumeStep3AfterSteal();
+    await expect(workerAPromise).resolves.toBe(0);
+    expect(h.wallet.disburseSettlement).toHaveBeenCalledTimes(1);
+    expect(h.orders.releaseSettlementClaim).not.toHaveBeenCalled();
+    expect(row.settlement.leaseToken).toBe(tokenB);
+    expect(row.settlement.leaseVersion).toBe(versionB);
+    expect(row.settlement.disbursementAttemptNo).toBe(1);
+
+    let finalizeReadDone!: () => void;
+    const finalizeReadPromise = new Promise<void>((r) => {
+      finalizeReadDone = r;
+    });
+    let resumeFinalize!: () => void;
+    const resumeFinalizeGate = new Promise<void>((r) => {
+      resumeFinalize = r;
+    });
+    let watchingFinalize = true;
+    h.tx.paymentSettlement.findUnique = vi.fn(async (args: any) => {
+      const snap = await origFindUnique(args);
+      if (watchingFinalize) {
+        watchingFinalize = false;
+        finalizeReadDone();
+        await resumeFinalizeGate;
+      }
+      return snap;
+    });
+
+    releaseBWallet();
+    await finalizeReadPromise;
+    row.settlement.leaseToken = randomUUID();
+    row.settlement.leaseVersion = 3;
+    resumeFinalize();
+
+    await expect(workerBPromise).resolves.toBe(0);
+    expect(h.outbox.enqueue).not.toHaveBeenCalled();
+    expect(row.settlement.status).toBe('processing');
+
+    // Also verify reconcileProcessingRow recovery, Step 1 claimPrep, and stageAndFlushOrphanClaimRelease CAS abort when lease is stolen between findUnique and updateMany:
+    const recRow = makeOrderRow({
+      settlement: {
+        status: 'processing',
+        disbursementAttemptNo: 1,
+        orderClaimId: 'claim-rec-1',
+      },
+    });
+    recRow.settlement.disbursementOperationId = `settlement:${recRow.payment.id}:1`;
+    const hRec = buildHarness([recRow]);
+    hRec.wallet.getOperation.mockResolvedValueOnce({
+      outcome: 'ok',
+      status: 200,
+      data: { status: 'failed' },
+    });
+    const origRecFind = hRec.tx.paymentSettlement.findUnique;
+    hRec.tx.paymentSettlement.findUnique = vi.fn(async (args: any) => {
+      const snap = await origRecFind(args);
+      // Concurrent worker steals lease right after findUnique snapshot is read!
+      recRow.settlement.leaseToken = randomUUID();
+      recRow.settlement.leaseVersion = 99;
+      return snap;
+    });
+    await expect(hRec.service.processDueSettlements(20, t0)).resolves.toBe(0);
+    expect(recRow.settlement.status).toBe('processing');
+    expect(recRow.settlement.leaseVersion).toBe(99);
+    expect(hRec.orders.releaseSettlementClaim).not.toHaveBeenCalled();
+
+    // Step 1 claimPrep + stageAndFlushOrphanClaimRelease CAS abort when lease changes between read and write:
+    const prepRow = makeOrderRow();
+    const orphanRow = makeOrderRow({
+      settlement: {
+        status: 'cancelled',
+        orderClaimId: 'claim-orphan-1',
+      },
+    });
+    const hPrep = buildHarness([prepRow, orphanRow]);
+    const origPrepFind = hPrep.tx.paymentSettlement.findUnique;
+    hPrep.tx.paymentSettlement.findUnique = vi.fn(async (args: any) => {
+      const snap = await origPrepFind(args);
+      const target = hPrep.settlements.get(args.where.id)!;
+      target.leaseToken = randomUUID();
+      target.leaseVersion = 77;
+      return snap;
+    });
+    await expect(hPrep.service.processDueSettlements(20, t0)).resolves.toBe(0);
+    expect(prepRow.settlement.orderClaimId).toBeNull();
+    expect(hPrep.orders.claimSettlement).not.toHaveBeenCalled();
+    expect(orphanRow.settlement.orderClaimId).toBe('claim-orphan-1');
+    expect(orphanRow.settlement.pendingReleaseClaimId).toBeNull();
+    expect(hPrep.orders.releaseSettlementClaim).not.toHaveBeenCalled();
+  });
+
+  it('clears tombstoned orderClaimId on CLAIM_RELEASED denial and advances to next claimGeneration on subsequent sweep (PR #116 P1 #10)', async () => {
+    const row = makeOrderRow({
+      settlement: {
+        claimGeneration: 1,
+      },
+    });
+    row.settlement.orderClaimId = `settlement-claim:${row.payment.id}:1`;
+    const h = buildHarness([row]);
+    const t0 = new Date('2026-12-01T00:00:00.000Z');
+    const transferId = randomUUID();
+
+    h.orders.claimSettlement.mockResolvedValueOnce({
+      outcome: 'denied',
+      denyCode: 'CLAIM_RELEASED',
+      hasOpenDispute: false,
+      settlementEligibleAt: row.settlement.releaseAt,
+      reason: 'Settlement claim was already released',
+    });
+
+    await expect(h.service.processDueSettlements(20, t0)).resolves.toBe(0);
+    expect(row.settlement.orderClaimId).toBeNull();
+    expect(row.settlement.nextRetryAt).toEqual(t0);
+
+    h.orders.claimSettlement.mockImplementationOnce(async (_orderId: string, body: { claimId: string }) => ({
+      outcome: 'claimed',
+      claimId: body.claimId,
+      paymentFlow: 'upfront_escrow',
+      settlementEligibleAt: row.settlement.releaseAt,
+    }));
+    h.wallet.disburseSettlement.mockResolvedValueOnce({
+      outcome: 'ok',
+      status: 200,
+      data: { status: 'completed', transferId, amount: '350000' },
+    });
+
+    const t1 = new Date(t0.getTime() + 1_000);
+    await expect(h.service.processDueSettlements(20, t1)).resolves.toBe(1);
+    expect(h.orders.claimSettlement).toHaveBeenNthCalledWith(2, row.payment.orderId, {
+      paymentId: row.payment.id,
+      claimId: `settlement-claim:${row.payment.id}:2`,
+    });
+    expect(row.settlement.claimGeneration).toBe(2);
     expect(row.settlement.status).toBe('settled');
   });
 });

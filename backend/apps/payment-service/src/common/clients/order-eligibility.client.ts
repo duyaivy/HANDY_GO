@@ -95,7 +95,7 @@ export type SettlementClaimResult =
     }
   | {
       outcome: 'denied';
-      denyCode: 'DISPUTE_ACTIVE' | 'NOT_ELIGIBLE' | 'CLAIM_CONFLICT';
+      denyCode: 'DISPUTE_ACTIVE' | 'NOT_ELIGIBLE' | 'CLAIM_CONFLICT' | 'CLAIM_RELEASED';
       hasOpenDispute: boolean;
       settlementEligibleAt: Date | null;
       reason?: string;
@@ -534,6 +534,7 @@ export class OrderEligibilityClient {
       const denyCode =
         fields.denyCode === 'DISPUTE_ACTIVE' ||
         fields.denyCode === 'CLAIM_CONFLICT' ||
+        fields.denyCode === 'CLAIM_RELEASED' ||
         fields.denyCode === 'NOT_ELIGIBLE'
           ? fields.denyCode
           : fields.hasOpenDispute === true

@@ -192,7 +192,7 @@ export class SettlementClaimResponseDto {
   claimId?: string | null;
 
   @ApiPropertyOptional({ description: 'Machine-readable denial code when outcome is denied' })
-  denyCode?: 'DISPUTE_ACTIVE' | 'NOT_ELIGIBLE' | 'CLAIM_CONFLICT';
+  denyCode?: 'DISPUTE_ACTIVE' | 'NOT_ELIGIBLE' | 'CLAIM_CONFLICT' | 'CLAIM_RELEASED';
 
   @ApiPropertyOptional({ description: 'Timestamp when hold window elapses', nullable: true })
   settlementEligibleAt?: Date | null;

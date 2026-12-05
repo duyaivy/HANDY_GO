@@ -345,10 +345,21 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
     const orderCols = await orderPg.query(
       `SELECT column_name FROM information_schema.columns
        WHERE table_schema = 'order_service'
-         AND table_name IN ('orders', 'order_extra_costs')
-         AND column_name IN ('extra_costs_total', 'payment_flow', 'settlement_claim_state', 'active_payment_attempt_id', 'item_name', 'status', 'payment_state')`,
+         AND table_name IN ('orders', 'order_extra_costs', 'order_settlement_claim_tombstones')
+         AND column_name IN (
+           'extra_costs_total',
+           'payment_flow',
+           'settlement_claim_state',
+           'settlement_claim_generation',
+           'active_payment_attempt_id',
+           'item_name',
+           'status',
+           'payment_state',
+           'claim_id',
+           'released_at'
+         )`,
     );
-    expect(orderCols.rowCount).toBeGreaterThanOrEqual(7);
+    expect(orderCols.rowCount).toBeGreaterThanOrEqual(10);
 
     const paymentCols = await paymentPg.query(
       `SELECT column_name FROM information_schema.columns
@@ -549,6 +560,370 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
       expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: workerId } })).balance).toBe(
         180000n,
       );
+    }
+  });
+
+  it('verifies PR #116 P1 #10 Order claim tombstones prevent resurrection under real PostgreSQL FOR UPDATE concurrency (delayed replay, release-before-claim, and claim B progress)', async () => {
+    const orderDb2 = new OrderPrismaService();
+    const internalOrder1 = new InternalOrderService(orderDb);
+    const internalOrder2 = new InternalOrderService(orderDb2);
+
+    try {
+      const customerId = randomUUID();
+      const workerId = randomUUID();
+      const serviceId = randomUUID();
+      const completedAt = new Date(Date.now() - HOLD_MS - 5_000);
+
+      const req = await orderDb.serviceRequest.create({
+        data: { requestCode: randomUUID().slice(0, 20), customerUserId: customerId, serviceId },
+      });
+      const prop = await orderDb.bookingProposal.create({
+        data: {
+          serviceRequestId: req.id,
+          customerUserId: customerId,
+          workerUserId: workerId,
+          selectionSource: 'bid',
+          agreedPrice: '250000',
+          agreedScope: 'PG Concurrency Tombstone #10',
+          status: 'proposed',
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+      });
+      const order = await orderDb.order.create({
+        data: {
+          orderCode: randomUUID().slice(0, 20),
+          serviceRequestId: req.id,
+          bookingProposalId: prop.id,
+          customerUserId: customerId,
+          workerUserId: workerId,
+          serviceId,
+          selectionSource: 'bid',
+          agreedPrice: '250000',
+          agreedScope: 'PG Concurrency Tombstone #10',
+          addressText: '456 Concurrency St',
+          latitude: 16,
+          longitude: 108,
+          status: 'completed',
+          paymentState: 'paid',
+          paymentFlow: 'upfront_escrow',
+          completedAt,
+          firstCompletedAt: completedAt,
+        },
+      });
+      createdOrderIds.push(order.id);
+
+      const paymentId = randomUUID();
+      const claimA = `settlement-claim:${paymentId}:1`;
+      const claimB = `settlement-claim:${paymentId}:2`;
+      const claimC = `settlement-claim:${paymentId}:3`;
+
+      // 1. Race claim(A) and release(A) concurrently across TWO real PostgreSQL connections under SELECT ... FOR UPDATE:
+      // Regardless of whether claim(A) or release(A) wins the row lock first (release-after-claim OR release-before-claim),
+      // the final state MUST be 'none' with a durable tombstone on (order.id, claimA), and late replay of claim(A) MUST be denied!
+      const [raceClaim, raceRelease] = await Promise.all([
+        internalOrder1.claimSettlement(order.id, { paymentId, claimId: claimA }),
+        internalOrder2.releaseSettlementClaim(order.id, { claimId: claimA, settled: false }),
+      ]);
+      expect(raceRelease.outcome).toBe('released');
+      expect(['claimed', 'denied']).toContain(raceClaim.outcome);
+
+      const afterRace = await orderDb.order.findUniqueOrThrow({ where: { id: order.id } });
+      expect(afterRace.settlementClaimState).toBe('none');
+      expect(afterRace.settlementClaimId).toBeNull();
+
+      // Delayed replay of claim(A) after release MUST be rejected with CLAIM_RELEASED!
+      const replayA = await internalOrder1.claimSettlement(order.id, {
+        paymentId,
+        claimId: claimA,
+      });
+      expect(replayA).toMatchObject({
+        outcome: 'denied',
+        denyCode: 'CLAIM_RELEASED',
+      });
+
+      // 2. Explicit release-before-claim on claim(B) followed by delayed claim(B):
+      await expect(
+        internalOrder2.releaseSettlementClaim(order.id, { claimId: claimB, settled: false }),
+      ).resolves.toMatchObject({ outcome: 'released', settlementClaimState: 'none' });
+      await expect(
+        internalOrder1.claimSettlement(order.id, { paymentId, claimId: claimB }),
+      ).resolves.toMatchObject({ outcome: 'denied', denyCode: 'CLAIM_RELEASED' });
+
+      // 3. Fresh claim(C) grants cleanly and idempotent retry while active still returns 'claimed'!
+      await expect(
+        internalOrder1.claimSettlement(order.id, { paymentId, claimId: claimC }),
+      ).resolves.toMatchObject({ outcome: 'claimed', claimId: claimC });
+      await expect(
+        internalOrder2.claimSettlement(order.id, { paymentId, claimId: claimC }),
+      ).resolves.toMatchObject({ outcome: 'claimed', claimId: claimC });
+    } finally {
+      await orderDb2.$disconnect();
+    }
+  });
+
+  it('verifies PR #116 P2 #11 atomic settlement FOR UPDATE lock + CAS across two real PostgreSQL connections with barrier between reading leaseToken and updating settlement', async () => {
+    const paymentDb2 = new PaymentPrismaService();
+
+    try {
+      const customerId = randomUUID();
+      const workerId = randomUUID();
+      const serviceId = randomUUID();
+
+      await walletDb.wallet.createMany({
+        data: [
+          { userId: customerId, balance: 300000n },
+          { userId: workerId, balance: 0n },
+        ],
+      });
+
+      const req = await orderDb.serviceRequest.create({
+        data: { requestCode: randomUUID().slice(0, 20), customerUserId: customerId, serviceId },
+      });
+      const prop = await orderDb.bookingProposal.create({
+        data: {
+          serviceRequestId: req.id,
+          customerUserId: customerId,
+          workerUserId: workerId,
+          selectionSource: 'bid',
+          agreedPrice: '200000',
+          agreedScope: 'PG Concurrency Barrier #11',
+          status: 'proposed',
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+      });
+      const order = await orderDb.order.create({
+        data: {
+          orderCode: randomUUID().slice(0, 20),
+          serviceRequestId: req.id,
+          bookingProposalId: prop.id,
+          customerUserId: customerId,
+          workerUserId: workerId,
+          serviceId,
+          selectionSource: 'bid',
+          agreedPrice: '200000',
+          agreedScope: 'PG Concurrency Barrier #11',
+          addressText: '789 Lock Order Ave',
+          latitude: 16,
+          longitude: 108,
+          status: 'created',
+        },
+      });
+      createdOrderIds.push(order.id);
+
+      const payment = await paymentDb.client.payment.create({
+        data: {
+          orderId: order.id,
+          customerUserId: customerId,
+          workerUserId: workerId,
+          baseAmount: 200000n,
+          amount: 200000n,
+          commissionRuleId: ruleId,
+          commissionRatePercent: '10.00',
+          platformFee: 20000n,
+          workerEarning: 180000n,
+        },
+      });
+      createdPaymentIds.push(payment.id);
+
+      await paymentOrders.open(customerId, { orderId: order.id, method: 'point' });
+      await paymentOrders.payWithPoints(customerId, payment.id);
+      await syncPendingOutboxes([order.id]);
+      await ordersService.confirmReadiness(order.id, workerId);
+      await ordersService.start(order.id, workerId);
+      await ordersService.addEvidence(order.id, workerId, {
+        mediaType: 'image',
+        mediaUrl: 'https://cdn.example.com/pg-barrier-11.jpg',
+      });
+      await ordersService.finish(order.id, workerId);
+      await ordersService.confirmCompletion(order.id, customerId);
+      await syncPendingOutboxes([order.id]);
+      await new Promise((r) => setTimeout(r, HOLD_MS + 100));
+
+      const settlement = await paymentDb.client.paymentSettlement.findUniqueOrThrow({
+        where: { paymentId: payment.id },
+      });
+
+      // Part A: Direct 2-transaction PostgreSQL interleaving between token read and CAS update!
+      // Tx 1 reads (tokenA, leaseVersion = 1); Connection 2 commits acquireWorkerLease -> (tokenB, leaseVersion = 2);
+      // Tx 1 attempts CAS update with (tokenA, leaseVersion = 1) -> PostgreSQL affects 0 rows!
+      const tokenA = randomUUID();
+      const tokenB = randomUUID();
+      const t0 = new Date();
+      await paymentDb.client.paymentSettlement.update({
+        where: { id: settlement.id },
+        data: {
+          leaseToken: tokenA,
+          leaseExpiresAt: new Date(t0.getTime() + 10_000),
+          nextRetryAt: new Date(t0.getTime() + 10_000),
+          leaseVersion: 1,
+        },
+      });
+
+      let tx1ReadComplete!: () => void;
+      const tx1ReadCompletePromise = new Promise<void>((r) => {
+        tx1ReadComplete = r;
+      });
+      let resumeTx1Update!: () => void;
+      const resumeTx1UpdateGate = new Promise<void>((r) => {
+        resumeTx1Update = r;
+      });
+
+      const tx1Promise = paymentDb.client.$transaction(async (tx) => {
+        const snap = await tx.paymentSettlement.findUniqueOrThrow({ where: { id: settlement.id } });
+        expect(snap.leaseToken).toBe(tokenA);
+        expect(snap.leaseVersion).toBe(1);
+        tx1ReadComplete();
+        await resumeTx1UpdateGate;
+        return tx.paymentSettlement.updateMany({
+          where: {
+            id: settlement.id,
+            leaseToken: tokenA,
+            leaseVersion: snap.leaseVersion,
+            status: 'pending',
+          },
+          data: { status: 'processing' },
+        });
+      });
+
+      await tx1ReadCompletePromise;
+      const tExpired = new Date(t0.getTime() + 11_000);
+      const bClaimed = await paymentDb2.client.paymentSettlement.updateMany({
+        where: {
+          id: settlement.id,
+          status: 'pending',
+          leaseVersion: 1,
+          OR: [{ leaseExpiresAt: null }, { leaseExpiresAt: { lte: tExpired } }],
+        },
+        data: {
+          leaseToken: tokenB,
+          leaseExpiresAt: new Date(tExpired.getTime() + 30_000),
+          nextRetryAt: new Date(tExpired.getTime() + 30_000),
+          leaseVersion: { increment: 1 },
+        },
+      });
+      expect(bClaimed.count).toBe(1);
+
+      resumeTx1Update();
+      const tx1CasResult = await tx1Promise;
+      expect(tx1CasResult.count).toBe(0);
+
+      const afterCas = await paymentDb2.client.paymentSettlement.findUniqueOrThrow({
+        where: { id: settlement.id },
+      });
+      expect(afterCas.status).toBe('pending');
+      expect(afterCas.leaseToken).toBe(tokenB);
+      expect(afterCas.leaseVersion).toBe(2);
+
+      // Reset lease so full scannerA vs scannerB runs Step 3 FOR UPDATE barrier across two real PG pools:
+      await paymentDb.client.paymentSettlement.update({
+        where: { id: settlement.id },
+        data: {
+          leaseToken: null,
+          leaseExpiresAt: null,
+          nextRetryAt: new Date(0),
+        },
+      });
+
+      // Part B: Full SettlementDisbursementService Step 3 barrier AFTER lockPaymentAndSettlement + leaseToken read
+      // and BEFORE updateSettlementOwned on paymentDb, while scanner2 on paymentDb2 attempts acquireWorkerLease!
+      const origTx = paymentDb.client.$transaction.bind(paymentDb.client);
+      let step3EnteredAfterTokenRead!: () => void;
+      const step3EnteredPromise = new Promise<void>((r) => {
+        step3EnteredAfterTokenRead = r;
+      });
+      let releaseStep3BeforeUpdate!: () => void;
+      const releaseStep3Gate = new Promise<void>((r) => {
+        releaseStep3BeforeUpdate = r;
+      });
+      let txCount = 0;
+
+      const wrappedPaymentDb = {
+        client: new Proxy(paymentDb.client, {
+          get(target, prop, receiver) {
+            if (prop === '$transaction') {
+              return async (cb: (tx: any) => Promise<any>) =>
+                origTx(async (realTx: any) => {
+                  txCount += 1;
+                  const currentTxNo = txCount;
+                  const proxiedTx = new Proxy(realTx, {
+                    get(txTarget, txProp, txReceiver) {
+                      if (txProp === 'refund' && currentTxNo === 2) {
+                        return new Proxy(txTarget.refund, {
+                          get(refTarget, refProp, refReceiver) {
+                            if (refProp === 'aggregate') {
+                              return async (...args: any[]) => {
+                                const res = await refTarget.aggregate(...args);
+                                // Right here: payments & payment_settlements are locked FOR UPDATE,
+                                // settlement snapshot & leaseToken check already passed, and updateMany has NOT run yet!
+                                step3EnteredAfterTokenRead();
+                                await releaseStep3Gate;
+                                return res;
+                              };
+                            }
+                            return Reflect.get(refTarget, refProp, refReceiver);
+                          },
+                        });
+                      }
+                      return Reflect.get(txTarget, txProp, txReceiver);
+                    },
+                  });
+                  return cb(proxiedTx);
+                });
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        }),
+      } as unknown as PaymentPrismaService;
+
+      const realWalletClient = (disbursement as unknown as { wallet: WalletClient }).wallet;
+      const realOrderClient = (disbursement as unknown as { orders: OrderEligibilityClient }).orders;
+      const outbox1 = new PaymentOutboxService(paymentDb);
+      const outbox2 = new PaymentOutboxService(paymentDb2);
+
+      const scanner1 = new SettlementDisbursementService(
+        wrappedPaymentDb,
+        realOrderClient,
+        realWalletClient,
+        outbox1,
+      );
+      const scanner2 = new SettlementDisbursementService(
+        paymentDb2,
+        realOrderClient,
+        realWalletClient,
+        outbox2,
+      );
+
+      const tStart = new Date();
+      const s1Promise = scanner1.processDueSettlements(20, tStart);
+      await step3EnteredPromise;
+
+      // Scanner 2 on independent PG pool paymentDb2 tries to steal expired lease at tStart + 31s while Scanner 1 holds FOR UPDATE!
+      let s2Finished = false;
+      const s2Promise = scanner2
+        .processDueSettlements(20, new Date(tStart.getTime() + 31_000))
+        .then((n) => {
+          s2Finished = true;
+          return n;
+        });
+
+      await new Promise((r) => setTimeout(r, 80));
+      // PostgreSQL row lock on payment_settlements MUST block scanner2's acquireWorkerLease until scanner1's Step 3 tx commits!
+      expect(s2Finished).toBe(false);
+
+      releaseStep3BeforeUpdate();
+      const [s1Count, s2Count] = await Promise.all([s1Promise, s2Promise]);
+      expect(s1Count).toBe(1);
+      expect(s2Count).toBe(0);
+
+      expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: workerId } })).balance).toBe(
+        180000n,
+      );
+      const finalSettlement = await paymentDb.client.paymentSettlement.findUniqueOrThrow({
+        where: { id: settlement.id },
+      });
+      expect(finalSettlement.status).toBe('settled');
+    } finally {
+      await paymentDb2.onModuleDestroy();
     }
   });
 });

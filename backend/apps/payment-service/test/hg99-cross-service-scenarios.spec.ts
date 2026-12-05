@@ -344,6 +344,12 @@ function createInMemoryPaymentStore(ruleId: string) {
     ) {
       return false;
     }
+    if (
+      clause.disbursementOperationId !== undefined &&
+      !matchesScalar(s.disbursementOperationId ?? null, clause.disbursementOperationId)
+    ) {
+      return false;
+    }
     if (clause.nextRetryAt !== undefined && !matchesScalar(s.nextRetryAt, clause.nextRetryAt)) {
       return false;
     }
@@ -766,10 +772,12 @@ function createInMemoryOrderStore() {
   const orders = new Map<string, Record<string, any>>();
   const evidences = new Map<string, Record<string, any>>();
   const extraCosts = new Map<string, Record<string, any>>();
+  const claimTombstones = new Map<string, Record<string, any>>();
   const history: Array<Record<string, any>> = [];
   const resolutions = new Map<string, Record<string, any>>();
   const consumed = new Set<string>();
   const outbox: Array<Record<string, any>> = [];
+  let orderLockChain = Promise.resolve();
 
   const hydrateOrder = (o: Record<string, any>, include: any = {}) => ({
     ...o,
@@ -889,6 +897,7 @@ function createInMemoryOrderStore() {
           settlementClaimState: data.settlementClaimState ?? 'none',
           settlementClaimId: data.settlementClaimId ?? null,
           settlementClaimedAt: data.settlementClaimedAt ?? null,
+          settlementClaimGeneration: data.settlementClaimGeneration ?? 0,
           settledAt: data.settledAt ?? null,
           extraCostsTotal: new OrderPrisma.Decimal(String(data.extraCostsTotal ?? 0)),
           currency: 'VND',
@@ -1181,10 +1190,42 @@ function createInMemoryOrderStore() {
         return row;
       },
     },
+    orderSettlementClaimTombstone: {
+      findUnique: async ({ where }: any) => {
+        const key = `${where.orderId_claimId.orderId}::${where.orderId_claimId.claimId}`;
+        return claimTombstones.get(key) ?? null;
+      },
+      upsert: async ({ where, create, update }: any) => {
+        const key = `${where.orderId_claimId.orderId}::${where.orderId_claimId.claimId}`;
+        const existing = claimTombstones.get(key);
+        if (existing) {
+          return Object.assign(existing, update);
+        }
+        const row = {
+          id: randomUUID(),
+          releasedAt: new Date(),
+          ...create,
+        };
+        claimTombstones.set(key, row);
+        return row;
+      },
+    },
   };
 
-  prisma.$transaction = async (cb: (tx: any) => Promise<any>) => cb(prisma);
-  return { prisma, orders, extraCosts, resolutions, outbox };
+  prisma.$transaction = async (cb: (tx: any) => Promise<any>) => {
+    const prev = orderLockChain;
+    let release!: () => void;
+    orderLockChain = new Promise<void>((r) => {
+      release = r;
+    });
+    await prev;
+    try {
+      return await cb(prisma);
+    } finally {
+      release();
+    }
+  };
+  return { prisma, orders, extraCosts, claimTombstones, resolutions, outbox };
 }
 
 describe('HG-99 Cross-Service E2E Scenarios (Real NestJS HTTP + Stateful Ledger + Event Bus)', () => {
@@ -3195,6 +3236,224 @@ describe('HG-99 Cross-Service E2E Scenarios (Real NestJS HTTP + Stateful Ledger 
       orderEligibilityClientRef.claimSettlement = origClaim;
       walletDebitService.disburseSettlement = origDisburse;
       sharedTestConfig.upstreamTimeoutMs = 3000;
+    }
+  });
+
+  it('Scenario 15: PR #116 Round 3 (#10 + #11) — blocks claim resurrection on delayed POST after release & release-before-claim, and enforces atomic CAS between leaseToken read and settlement update', async () => {
+    const origClaim = orderEligibilityClientRef.claimSettlement.bind(orderEligibilityClientRef);
+    const origDisburse = walletDebitService.disburseSettlement.bind(walletDebitService);
+    const origGetOp = walletClientRef.getOperation.bind(walletClientRef);
+    const origFindSettlement = paymentStore.client.paymentSettlement.findUnique;
+    const secondScanner = new SettlementDisbursementService(
+      paymentDbRef,
+      orderEligibilityClientRef,
+      walletClientRef,
+      paymentOutboxRef,
+    );
+
+    const completePointOrder = async (c: string, w: string, tag: string) => {
+      await walletStore.prisma.wallet.create({ data: { userId: c, balance: 300000n } });
+      await walletStore.prisma.wallet.create({ data: { userId: w, balance: 0n } });
+      const o = await createOrderThroughProposal(c, w, 200000);
+      await ordersService.confirmReadiness(o.id, w);
+      const p = await paymentOrders.open(c, { orderId: o.id, method: 'point' });
+      await paymentOrders.payWithPoints(c, p.id);
+      await drainEvents();
+      await ordersService.start(o.id, w);
+      await ordersService.addEvidence(o.id, w, {
+        mediaType: 'image',
+        mediaUrl: `https://cdn.example.com/${tag}.jpg`,
+      });
+      await ordersService.finish(o.id, w);
+      await ordersService.confirmCompletion(o.id, c);
+      await drainEvents();
+      await new Promise((r) => setTimeout(r, HOLD_MS + 40));
+      return o;
+    };
+
+    try {
+      // 15a (#10): Delayed POST claim A times out -> retry A succeeds -> Wallet fenced -> Payment releases A ->
+      // delayed POST claim A finally hits Order HTTP endpoint -> rejected CLAIM_RELEASED, dispute() unblocked, claim B settles!
+      const c1 = randomUUID();
+      const w1 = randomUUID();
+      const o1 = await completePointOrder(c1, w1, 'w15a');
+      const p1 = (await paymentStore.client.payment.findUnique({ where: { orderId: o1.id } }))!;
+
+      let releaseDelayedFirstPost!: () => void;
+      const delayedFirstPostGate = new Promise<void>((r) => {
+        releaseDelayedFirstPost = r;
+      });
+      let delayedFirstPostResult!: Promise<any>;
+      let claimAttempts = 0;
+
+      orderEligibilityClientRef.claimSettlement = (async (orderId: string, body: any) => {
+        if (orderId === o1.id) {
+          claimAttempts += 1;
+          if (claimAttempts === 1) {
+            // Simulate HTTP timeout on caller while the in-flight request stays stalled in transit!
+            delayedFirstPostResult = delayedFirstPostGate.then(() => origClaim(orderId, body));
+            return { outcome: 'unknown', message: 'Order settlement-claim timed out in transit' };
+          }
+        }
+        return origClaim(orderId, body);
+      }) as typeof orderEligibilityClientRef.claimSettlement;
+
+      // FirstWallet dispatch fails with unknown (timeout before reaching Wallet) so reconcile fences it!
+      let blockFirstDisburse = true;
+      walletDebitService.disburseSettlement = (async (dto: any) => {
+        if (dto.paymentId === p1.id && blockFirstDisburse) {
+          blockFirstDisburse = false;
+          throw new Error('Transient upstream timeout before Wallet commit');
+        }
+        return origDisburse(dto);
+      }) as typeof walletDebitService.disburseSettlement;
+
+      const t0 = new Date();
+      // Sweep 1: POST claim A times out -> orderClaimId = settlement-claim:<p1>:1 persisted
+      expect(await settlementDisbursement.processDueSettlements(20, t0)).toBe(0);
+
+      // Sweep 2: Retry of claim A succeeds on Order -> Step 3 dispatches Wallet -> fails before commit -> stays processing (or rejected)
+      const t1 = new Date(t0.getTime() + 31_000);
+      expect(await settlementDisbursement.processDueSettlements(20, t1)).toBe(0);
+      // Force processing reconcile path where Wallet lookup returns missing -> Wallet fence cancels attempt 1 -> releases claim A!
+      const s1Row = (await paymentStore.client.paymentSettlement.findUnique({
+        where: { paymentId: p1.id },
+      }))!;
+      await paymentStore.client.paymentSettlement.update({
+        where: { id: s1Row.id },
+        data: { status: 'processing', nextRetryAt: new Date(t1.getTime() + 31_000) },
+      });
+
+      const t2 = new Date(t1.getTime() + 31_000);
+      // Freeze temporarily so reconcileProcessingRow returns to pending & releases claim A without immediately claiming B yet
+      await paymentStore.client.paymentSettlement.update({
+        where: { id: s1Row.id },
+        data: { disputeFrozenAt: t2 },
+      });
+      expect(await settlementDisbursement.processDueSettlements(20, t2)).toBe(0);
+      expect(orderStore.orders.get(o1.id)!.settlementClaimState).toBe('none');
+      expect(s1Row.orderClaimId).toBeNull();
+      expect(s1Row.pendingReleaseClaimId).toBeNull();
+
+      // Now the stalled original POST claim A arrives at Order HTTP endpoint AFTER A was already released!
+      releaseDelayedFirstPost();
+      const lateClaimARes = await delayedFirstPostResult;
+      expect(lateClaimARes).toMatchObject({
+        outcome: 'denied',
+        denyCode: 'CLAIM_RELEASED',
+      });
+      expect(orderStore.orders.get(o1.id)!.settlementClaimState).toBe('none');
+
+      // Customer dispute is NOT blocked because claim A was NOT resurrected!
+      await ordersService.dispute(o1.id, c1, { reason: 'Kiểm tra dispute không bị chặn bởi stale claim' });
+      await drainEvents();
+      expect(orderStore.orders.get(o1.id)!.status).toBe('disputed');
+
+      // Admin dismisses dispute -> Order returns to completed -> release-before-claim on gen 2 -> gen 3 settles cleanly!
+      await ordersService.resolveCompletedDispute(
+        o1.id,
+        adminId,
+        {
+          action: 'dismiss',
+          resolutionNote: 'Đơn đạt yêu cầu sau kiểm tra',
+          idempotencyKey: randomUUID(),
+        },
+        ['Admin'],
+      );
+      await drainEvents();
+
+      const preReleasedGen2 = `settlement-claim:${p1.id}:2`;
+      const preRelRes = await orderEligibilityClientRef.releaseSettlementClaim(o1.id, {
+        claimId: preReleasedGen2,
+        settled: false,
+      });
+      expect(preRelRes).toEqual({ outcome: 'released', settlementClaimState: 'none' });
+      const lateGen2Claim = await origClaim(o1.id, {
+        paymentId: p1.id,
+        claimId: preReleasedGen2,
+      });
+      expect(lateGen2Claim).toMatchObject({ outcome: 'denied', denyCode: 'CLAIM_RELEASED' });
+
+      // Next sweep allocates gen 2 in Payment -> Order replies CLAIM_RELEASED -> Payment clears orderClaimId -> next sweep allocates gen 3 and settles!
+      orderEligibilityClientRef.claimSettlement = origClaim;
+      const t3 = new Date(t2.getTime() + 60_000);
+      expect(await settlementDisbursement.processDueSettlements(20, t3)).toBe(0);
+      expect(s1Row.orderClaimId).toBeNull();
+
+      const t4 = new Date(t3.getTime() + 1_000);
+      expect(await settlementDisbursement.processDueSettlements(20, t4)).toBe(1);
+      expect(s1Row.claimGeneration).toBe(3);
+      expect(s1Row.status).toBe('settled');
+      expect(orderStore.orders.get(o1.id)!.settlementClaimState).toBe('settled');
+      expect(await walletBalance({ userId: w1 })).toBe(180000n);
+
+      // 15b (#11): Barrier AFTER reading leaseToken snapshot and BEFORE updating settlement in Step 3
+      const c2 = randomUUID();
+      const w2 = randomUUID();
+      const o2 = await completePointOrder(c2, w2, 'w15b');
+      const p2 = (await paymentStore.client.payment.findUnique({ where: { orderId: o2.id } }))!;
+      const s2Row = (await paymentStore.client.paymentSettlement.findUnique({
+        where: { paymentId: p2.id },
+      }))!;
+
+      let s2Finds = 0;
+      let pausedAfterTokenRead!: () => void;
+      const pausedAfterTokenReadPromise = new Promise<void>((r) => {
+        pausedAfterTokenRead = r;
+      });
+      let resumeStaleWriter!: () => void;
+      const resumeStaleWriterGate = new Promise<void>((r) => {
+        resumeStaleWriter = r;
+      });
+
+      // Temporarily bypass paymentStore's single-queue lockChain on stale read pause to simulate two concurrent DB sessions
+      // where session B runs acquireWorkerLease between session A's unlocked read and write:
+      paymentStore.client.paymentSettlement.findUnique = async (args: any) => {
+        const res = await origFindSettlement(args);
+        if (res && res.id === s2Row.id && !args?.include) {
+          s2Finds += 1;
+          const snapshot = { ...res };
+          if (s2Finds === 2) {
+            pausedAfterTokenRead();
+            await resumeStaleWriterGate;
+          }
+          return snapshot;
+        }
+        return res;
+      };
+      // Allow non-blocking $transaction entry during this subtest so secondScanner can run concurrently while first is paused inside tx
+      const origPaymentTx = paymentStore.client.$transaction;
+      paymentStore.client.$transaction = async (arg: any) =>
+        Array.isArray(arg) ? Promise.all(arg) : arg(paymentStore.client);
+
+      let disburseCallsForP2 = 0;
+      walletDebitService.disburseSettlement = (async (dto: any) => {
+        if (dto.paymentId === p2.id) disburseCallsForP2 += 1;
+        return origDisburse(dto);
+      }) as typeof walletDebitService.disburseSettlement;
+
+      const t5 = new Date(t4.getTime() + 60_000);
+      const staleSweepPromise = settlementDisbursement.processDueSettlements(20, t5);
+      await pausedAfterTokenReadPromise;
+
+      // Second scanner steals expired lease at t5 + 31s and settles cleanly!
+      const t6 = new Date(t5.getTime() + 31_000);
+      expect(await secondScanner.processDueSettlements(20, t6)).toBe(1);
+      expect(disburseCallsForP2).toBe(1);
+      expect(s2Row.status).toBe('settled');
+
+      // Stale first scanner resumes right before its Step 3 CAS update -> CAS sees count=0 and skips cleanly!
+      resumeStaleWriter();
+      expect(await staleSweepPromise).toBe(0);
+      expect(disburseCallsForP2).toBe(1);
+      expect(s2Row.status).toBe('settled');
+      expect(await walletBalance({ userId: w2 })).toBe(180000n);
+      paymentStore.client.$transaction = origPaymentTx;
+    } finally {
+      orderEligibilityClientRef.claimSettlement = origClaim;
+      walletDebitService.disburseSettlement = origDisburse;
+      walletClientRef.getOperation = origGetOp;
+      paymentStore.client.paymentSettlement.findUnique = origFindSettlement;
     }
   });
 });

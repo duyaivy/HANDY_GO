@@ -56,6 +56,16 @@ function resolveSettlementClaimState(order: {
   return 'none';
 }
 
+const SETTLEMENT_CLAIM_GEN_RE =
+  /^settlement-claim:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:([1-9]\d*)$/i;
+
+function parseSettlementClaimGeneration(claimId: string): number | null {
+  const match = SETTLEMENT_CLAIM_GEN_RE.exec(claimId);
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
 @Injectable()
 export class InternalOrderService {
   constructor(private readonly prisma: PrismaService) {}
@@ -374,20 +384,49 @@ export class InternalOrderService {
         };
       }
 
-      if (claimState === 'claimed') {
-        if (order.settlementClaimId === dto.claimId) {
-          return {
-            outcome: 'claimed' as const,
-            orderId: order.id,
-            status: order.status,
-            paymentState: order.paymentState,
-            paymentFlow: evaluated.paymentFlow,
-            hasOpenDispute: evaluated.hasOpenDispute,
-            claimId: dto.claimId,
-            settlementEligibleAt: evaluated.settlementEligibleAt,
-          };
-        }
+      if (claimState === 'claimed' && order.settlementClaimId === dto.claimId) {
+        return {
+          outcome: 'claimed' as const,
+          orderId: order.id,
+          status: order.status,
+          paymentState: order.paymentState,
+          paymentFlow: evaluated.paymentFlow,
+          hasOpenDispute: evaluated.hasOpenDispute,
+          claimId: dto.claimId,
+          settlementEligibleAt: evaluated.settlementEligibleAt,
+        };
+      }
 
+      const tombstone = await tx.orderSettlementClaimTombstone.findUnique({
+        where: {
+          orderId_claimId: {
+            orderId,
+            claimId: dto.claimId,
+          },
+        },
+      });
+      const incomingGen = parseSettlementClaimGeneration(dto.claimId);
+      const currentGen = order.settlementClaimGeneration ?? 0;
+
+      if (
+        tombstone ||
+        (claimState === 'none' && incomingGen !== null && incomingGen <= currentGen)
+      ) {
+        return {
+          outcome: 'denied' as const,
+          orderId: order.id,
+          status: order.status,
+          paymentState: order.paymentState,
+          paymentFlow: evaluated.paymentFlow,
+          hasOpenDispute: evaluated.hasOpenDispute,
+          claimId: claimState === 'claimed' ? (order.settlementClaimId ?? null) : null,
+          denyCode: 'CLAIM_RELEASED' as const,
+          settlementEligibleAt: evaluated.settlementEligibleAt,
+          reason: 'Settlement claim was already released and cannot be reused',
+        };
+      }
+
+      if (claimState === 'claimed') {
         return {
           outcome: 'denied' as const,
           orderId: order.id,
@@ -430,12 +469,16 @@ export class InternalOrderService {
         };
       }
 
+      const nextGen =
+        incomingGen !== null ? Math.max(currentGen, incomingGen) : currentGen;
+
       await tx.order.update({
         where: { id: orderId },
         data: {
           settlementClaimState: 'claimed',
           settlementClaimId: dto.claimId,
           settlementClaimedAt: now,
+          settlementClaimGeneration: nextGen,
           version: { increment: 1 },
         },
       });
@@ -473,6 +516,8 @@ export class InternalOrderService {
       }
 
       const claimState = resolveSettlementClaimState(order);
+      const incomingGen = parseSettlementClaimGeneration(dto.claimId);
+      const currentGen = order.settlementClaimGeneration ?? 0;
 
       if (dto.settled) {
         if (claimState === 'settled') {
@@ -486,11 +531,14 @@ export class InternalOrderService {
           dto.settledAt && !Number.isNaN(Date.parse(dto.settledAt))
             ? new Date(dto.settledAt)
             : now;
+        const settledGen =
+          incomingGen !== null ? Math.max(currentGen, incomingGen) : currentGen;
         await tx.order.update({
           where: { id: orderId },
           data: {
             settlementClaimState: 'settled',
             settlementClaimId: order.settlementClaimId ?? dto.claimId,
+            settlementClaimGeneration: settledGen,
             settledAt: order.settledAt ?? settledAt,
             version: { increment: 1 },
           },
@@ -510,7 +558,33 @@ export class InternalOrderService {
         };
       }
 
+      await tx.orderSettlementClaimTombstone.upsert({
+        where: {
+          orderId_claimId: {
+            orderId,
+            claimId: dto.claimId,
+          },
+        },
+        create: {
+          orderId,
+          claimId: dto.claimId,
+          releasedAt: now,
+        },
+        update: {},
+      });
+
       if (claimState === 'none') {
+        const bumpedGen =
+          incomingGen !== null ? Math.max(currentGen, incomingGen) : currentGen;
+        if (bumpedGen > currentGen) {
+          await tx.order.update({
+            where: { id: orderId },
+            data: {
+              settlementClaimGeneration: bumpedGen,
+              version: { increment: 1 },
+            },
+          });
+        }
         return {
           outcome: 'released' as const,
           orderId: order.id,
@@ -526,12 +600,16 @@ export class InternalOrderService {
         };
       }
 
+      const releasedGen =
+        incomingGen !== null ? Math.max(currentGen, incomingGen) : currentGen;
+
       await tx.order.update({
         where: { id: orderId },
         data: {
           settlementClaimState: 'none',
           settlementClaimId: null,
           settlementClaimedAt: null,
+          settlementClaimGeneration: releasedGen,
           version: { increment: 1 },
         },
       });

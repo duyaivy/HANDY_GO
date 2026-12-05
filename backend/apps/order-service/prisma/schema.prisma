@@ -185,10 +185,11 @@ model Order {
   status                OrderStatus          @default(created)
   paymentState          PaymentState         @default(unpaid) @map("payment_state")
   paymentFlow           PaymentFlow          @default(upfront_escrow) @map("payment_flow")
-  settlementClaimState  SettlementClaimState @default(none) @map("settlement_claim_state")
-  settlementClaimId     String?              @map("settlement_claim_id") @db.VarChar(150)
-  settlementClaimedAt   DateTime?            @map("settlement_claimed_at") @db.Timestamptz(6)
-  settledAt             DateTime?            @map("settled_at") @db.Timestamptz(6)
+  settlementClaimState      SettlementClaimState @default(none) @map("settlement_claim_state")
+  settlementClaimId         String?              @map("settlement_claim_id") @db.VarChar(150)
+  settlementClaimedAt       DateTime?            @map("settlement_claimed_at") @db.Timestamptz(6)
+  settlementClaimGeneration Int                  @default(0) @map("settlement_claim_generation")
+  settledAt                 DateTime?            @map("settled_at") @db.Timestamptz(6)
   confirmedAt           DateTime?            @map("confirmed_at") @db.Timestamptz(6)
   startedAt             DateTime?             @map("started_at") @db.Timestamptz(6)
   workerFinishedAt      DateTime?             @map("worker_finished_at") @db.Timestamptz(6)
@@ -210,8 +211,9 @@ model Order {
   bookingProposal  BookingProposal      @relation(fields: [bookingProposalId], references: [id], onDelete: Restrict)
   statusHistory      OrderStatusHistory[]
   evidences          OrderEvidence[]
-  extraCosts         OrderExtraCost[]
-  disputeResolutions OrderDisputeResolution[]
+  extraCosts                OrderExtraCost[]
+  disputeResolutions        OrderDisputeResolution[]
+  settlementClaimTombstones OrderSettlementClaimTombstone[]
 
   @@index([customerUserId, status, createdAt])
   @@index([workerUserId, status, createdAt])
@@ -248,6 +250,20 @@ model OrderExtraCost {
   @@index([orderId, status])
   @@index([orderId, paymentState])
   @@map("order_extra_costs")
+  @@schema("order_service")
+}
+
+model OrderSettlementClaimTombstone {
+  id         String   @id @default(uuid()) @db.Uuid
+  orderId    String   @map("order_id") @db.Uuid
+  claimId    String   @map("claim_id") @db.VarChar(150)
+  releasedAt DateTime @default(now()) @map("released_at") @db.Timestamptz(6)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@unique([orderId, claimId], map: "order_settlement_claim_tombstones_order_claim_key")
+  @@index([orderId, releasedAt], map: "order_settlement_claim_tombstones_order_released_idx")
+  @@map("order_settlement_claim_tombstones")
   @@schema("order_service")
 }
 

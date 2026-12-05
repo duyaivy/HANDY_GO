@@ -32,6 +32,10 @@ describe('InternalOrderService (BE-03)', () => {
       findFirst: ReturnType<typeof vi.fn>;
       update: ReturnType<typeof vi.fn>;
     };
+    orderSettlementClaimTombstone: {
+      findUnique: ReturnType<typeof vi.fn>;
+      upsert: ReturnType<typeof vi.fn>;
+    };
   };
 
   const mockRequestId = '11111111-1111-1111-1111-111111111111';
@@ -57,6 +61,10 @@ describe('InternalOrderService (BE-03)', () => {
         count: vi.fn().mockResolvedValue(0),
         findFirst: vi.fn(),
         update: vi.fn(),
+      },
+      orderSettlementClaimTombstone: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        upsert: vi.fn().mockResolvedValue({}),
       },
     };
 
@@ -720,6 +728,109 @@ describe('InternalOrderService (BE-03)', () => {
         now,
       );
       expect(settled).toMatchObject({ outcome: 'settled', settlementClaimState: 'settled' });
+    });
+
+    it('prevents resurrected claims on delayed replay after release, handles release-before-claim, preserves active idempotent retry, and lets claim B advance (PR #116 P1 #10)', async () => {
+      const now = new Date('2026-12-05T12:00:00.000Z');
+      const completedAt = new Date(now.getTime() - 40 * 3600 * 1000);
+      const tombstones = new Set<string>();
+      const orderState: Record<string, any> = {
+        id: mockOrderId,
+        status: 'completed',
+        paymentState: 'paid',
+        paymentFlow: 'upfront_escrow',
+        settlementClaimState: 'none',
+        settlementClaimId: null,
+        settlementClaimedAt: null,
+        settlementClaimGeneration: 0,
+        settledAt: null,
+        completedAt,
+        version: 1,
+      };
+
+      prismaMock.order.findUnique.mockImplementation(async () => ({ ...orderState }));
+      prismaMock.order.update.mockImplementation(async ({ data }: any) => {
+        const { version, ...rest } = data;
+        Object.assign(orderState, rest);
+        if (version?.increment) orderState.version += version.increment;
+        return { ...orderState };
+      });
+      prismaMock.orderSettlementClaimTombstone.findUnique.mockImplementation(
+        async ({ where }: any) => {
+          const key = `${where.orderId_claimId.orderId}::${where.orderId_claimId.claimId}`;
+          return tombstones.has(key)
+            ? {
+                orderId: where.orderId_claimId.orderId,
+                claimId: where.orderId_claimId.claimId,
+                releasedAt: now,
+              }
+            : null;
+        },
+      );
+      prismaMock.orderSettlementClaimTombstone.upsert.mockImplementation(
+        async ({ where }: any) => {
+          const key = `${where.orderId_claimId.orderId}::${where.orderId_claimId.claimId}`;
+          tombstones.add(key);
+          return {
+            orderId: where.orderId_claimId.orderId,
+            claimId: where.orderId_claimId.claimId,
+            releasedAt: now,
+          };
+        },
+      );
+
+      const claimA = `settlement-claim:${paymentId}:1`;
+      const claimB = `settlement-claim:${paymentId}:2`;
+      const claimC = `settlement-claim:${paymentId}:3`;
+
+      // 1. Claim A succeeds and active retry of A remains idempotent
+      await expect(
+        service.claimSettlement(mockOrderId, { paymentId, claimId: claimA }, now),
+      ).resolves.toMatchObject({ outcome: 'claimed', claimId: claimA });
+      await expect(
+        service.claimSettlement(mockOrderId, { paymentId, claimId: claimA }, now),
+      ).resolves.toMatchObject({ outcome: 'claimed', claimId: claimA });
+
+      // 2. Payment fences Wallet and releases A -> state returns to none and records tombstone
+      await expect(
+        service.releaseSettlementClaim(mockOrderId, { claimId: claimA, settled: false }, now),
+      ).resolves.toMatchObject({ outcome: 'released', settlementClaimState: 'none' });
+
+      // 3. Delayed original POST claim A arrives AFTER release -> MUST be rejected (not resurrected!)
+      const lateReplayA = await service.claimSettlement(
+        mockOrderId,
+        { paymentId, claimId: claimA },
+        now,
+      );
+      expect(lateReplayA).toMatchObject({
+        outcome: 'denied',
+        denyCode: 'CLAIM_RELEASED',
+      });
+      expect(orderState.settlementClaimState).toBe('none');
+      expect(orderState.settlementClaimId).toBeNull();
+
+      // 4. Release-before-claim: release(B) arrives BEFORE delayed claim(B) while state is 'none'
+      await expect(
+        service.releaseSettlementClaim(mockOrderId, { claimId: claimB, settled: false }, now),
+      ).resolves.toMatchObject({ outcome: 'released', settlementClaimState: 'none' });
+
+      const delayedClaimB = await service.claimSettlement(
+        mockOrderId,
+        { paymentId, claimId: claimB },
+        now,
+      );
+      expect(delayedClaimB).toMatchObject({
+        outcome: 'denied',
+        denyCode: 'CLAIM_RELEASED',
+      });
+      expect(orderState.settlementClaimState).toBe('none');
+
+      // 5. Fresh generation claim C advances cleanly!
+      await expect(
+        service.claimSettlement(mockOrderId, { paymentId, claimId: claimC }, now),
+      ).resolves.toMatchObject({ outcome: 'claimed', claimId: claimC });
+      expect(orderState.settlementClaimState).toBe('claimed');
+      expect(orderState.settlementClaimId).toBe(claimC);
     });
   });
 });
