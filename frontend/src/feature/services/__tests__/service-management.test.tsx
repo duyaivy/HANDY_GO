@@ -2120,6 +2120,247 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
       expect(screen.getByDisplayValue("Nhóm từ list A")).toBeInTheDocument();
     });
 
+    it("locks EditServiceModal while stale cache A is refetching, stays locked if initial refresh errors even with cache A, keeps confirmed session unlocked during background refetch, and resets on reopen/service switch (P2-02)", () => {
+      const cachedA: ServiceItem = {
+        ...configuredService,
+        suggestionGroups: [
+          {
+            key: "issue",
+            label: "Tình trạng A",
+            selectionMode: "single",
+            options: ["Không lạnh", "Kêu to"],
+          },
+        ],
+      };
+      const freshB: ServiceItem = {
+        ...configuredService,
+        suggestionGroups: [
+          {
+            key: "issue",
+            label: "Tình trạng B",
+            selectionMode: "single",
+            options: ["Không lạnh", "Kêu to", "Chảy nước"],
+          },
+        ],
+      };
+
+      const refetchMock = vi.fn();
+
+      // 1. Cached A + isFetching=true -> locks inputs and Save button, shows loading, no PATCH
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isFetching: true,
+        isError: false,
+        dataUpdatedAt: 1000,
+        data: cachedA,
+        refetch: refetchMock,
+      });
+
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+      });
+      const { rerender } = render(
+        <QueryClientProvider client={queryClient}>
+          <EditServiceModal
+            isOpen
+            onClose={vi.fn()}
+            service={configuredService}
+            categories={categories}
+          />
+        </QueryClientProvider>,
+      );
+
+      expect(mockUseServiceDetailQuery).toHaveBeenCalledWith(
+        configuredService.id,
+        true,
+        { refetchOnMount: "always" },
+      );
+      expect(
+        screen.getByText(/Đang đồng bộ dữ liệu dịch vụ mới nhất từ hệ thống/i),
+      ).toBeInTheDocument();
+      expect(screen.getByLabelText(/Tên dịch vụ/i)).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Lưu thay đổi" })).toBeDisabled();
+      fireEvent.submit(
+        screen.getByRole("button", { name: "Lưu thay đổi" }).closest("form")!,
+      );
+      expect(mockUpdateMutateAsync).not.toHaveBeenCalled();
+
+      // 2. Initial refresh errors while cache A is still present -> stay locked, show error + Retry
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isFetching: false,
+        isError: true,
+        dataUpdatedAt: 1000,
+        data: cachedA,
+        refetch: refetchMock,
+      });
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <EditServiceModal
+            isOpen
+            onClose={vi.fn()}
+            service={configuredService}
+            categories={categories}
+          />
+        </QueryClientProvider>,
+      );
+
+      expect(
+        screen.getByText(/Không thể tải dữ liệu dịch vụ mới nhất từ hệ thống/i),
+      ).toBeInTheDocument();
+      expect(screen.getByLabelText(/Tên dịch vụ/i)).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Lưu thay đổi" })).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: "Thử lại" }));
+      expect(refetchMock).toHaveBeenCalledTimes(1);
+
+      // 3. Retry in progress (isFetching=true) -> loading & still locked
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isFetching: true,
+        isError: false,
+        dataUpdatedAt: 1000,
+        data: cachedA,
+        refetch: refetchMock,
+      });
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <EditServiceModal
+            isOpen
+            onClose={vi.fn()}
+            service={configuredService}
+            categories={categories}
+          />
+        </QueryClientProvider>,
+      );
+      expect(screen.getByRole("button", { name: "Lưu thay đổi" })).toBeDisabled();
+      expect(
+        screen.getByText(/Đang đồng bộ dữ liệu dịch vụ mới nhất từ hệ thống/i),
+      ).toBeInTheDocument();
+
+      // 4. Retry succeeds with fresh B -> unlocks form and shows B
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isFetching: false,
+        isError: false,
+        dataUpdatedAt: 2000,
+        data: freshB,
+        refetch: refetchMock,
+      });
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <EditServiceModal
+            isOpen
+            onClose={vi.fn()}
+            service={configuredService}
+            categories={categories}
+          />
+        </QueryClientProvider>,
+      );
+
+      expect(screen.getByLabelText(/Tên dịch vụ/i)).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Lưu thay đổi" })).toBeEnabled();
+      expect(screen.getByDisplayValue("Tình trạng B")).toBeInTheDocument();
+      expect(screen.getByText("Chảy nước")).toBeInTheDocument();
+
+      // 5. User edits name; later background refetch (isFetching=true) must NOT lock or overwrite draft
+      fireEvent.change(screen.getByLabelText(/Tên dịch vụ/i), {
+        target: { value: "Tên đang chỉnh sửa" },
+      });
+
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isFetching: true,
+        isError: false,
+        dataUpdatedAt: 2000,
+        data: freshB,
+        refetch: refetchMock,
+      });
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <EditServiceModal
+            isOpen
+            onClose={vi.fn()}
+            service={configuredService}
+            categories={categories}
+          />
+        </QueryClientProvider>,
+      );
+
+      expect(screen.getByLabelText(/Tên dịch vụ/i)).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Lưu thay đổi" })).toBeEnabled();
+      expect(screen.getByLabelText(/Tên dịch vụ/i)).toHaveValue(
+        "Tên đang chỉnh sửa",
+      );
+
+      // 6. Close and reopen modal -> confirmation resets, so fetching again locks form
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <EditServiceModal
+            isOpen={false}
+            onClose={vi.fn()}
+            service={configuredService}
+            categories={categories}
+          />
+        </QueryClientProvider>,
+      );
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <EditServiceModal
+            isOpen
+            onClose={vi.fn()}
+            service={configuredService}
+            categories={categories}
+          />
+        </QueryClientProvider>,
+      );
+
+      expect(screen.getByRole("button", { name: "Lưu thay đổi" })).toBeDisabled();
+      expect(
+        screen.getByText(/Đang đồng bộ dữ liệu dịch vụ mới nhất từ hệ thống/i),
+      ).toBeInTheDocument();
+
+      // 7. Switching to another service id while confirmed also requires fresh confirmation
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isFetching: false,
+        isError: false,
+        dataUpdatedAt: 2000,
+        data: freshB,
+        refetch: refetchMock,
+      });
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <EditServiceModal
+            isOpen
+            onClose={vi.fn()}
+            service={configuredService}
+            categories={categories}
+          />
+        </QueryClientProvider>,
+      );
+      expect(screen.getByRole("button", { name: "Lưu thay đổi" })).toBeEnabled();
+
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isFetching: true,
+        isError: false,
+        dataUpdatedAt: 1000,
+        data: legacyDisabledService,
+        refetch: refetchMock,
+      });
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <EditServiceModal
+            isOpen
+            onClose={vi.fn()}
+            service={legacyDisabledService}
+            categories={categories}
+          />
+        </QueryClientProvider>,
+      );
+      expect(screen.getByRole("button", { name: "Lưu thay đổi" })).toBeDisabled();
+    });
+
     it("distinguishes loading/error states vs explicit null for inherited preview (P3-01) and shows selectionMode in preview (P3-02)", () => {
       const refetchParent = vi.fn();
       const categoriesWithoutGroups: ServiceCategory[] = [

@@ -75,10 +75,38 @@ export default function EditServiceModal({
   categoriesUpdatedAt,
   onServiceRefreshed,
 }: EditServiceModalProps) {
+  if (!isOpen || !service) return null;
+
+  return (
+    <EditServiceForm
+      key={service.id}
+      onClose={onClose}
+      service={service}
+      categories={categories}
+      serviceUpdatedAt={serviceUpdatedAt}
+      categoriesUpdatedAt={categoriesUpdatedAt}
+      onServiceRefreshed={onServiceRefreshed}
+    />
+  );
+}
+
+type EditServiceFormProps = Omit<EditServiceModalProps, "isOpen" | "service"> & {
+  service: ServiceItem;
+};
+
+function EditServiceForm({
+  onClose,
+  service,
+  categories,
+  serviceUpdatedAt,
+  categoriesUpdatedAt,
+  onServiceRefreshed,
+}: EditServiceFormProps) {
   const [baselineService, setBaselineService] = useState<ServiceItem | null>(
     null,
   );
   const [baselineFetchedAt, setBaselineFetchedAt] = useState(0);
+  const [isBaselineConfirmed, setIsBaselineConfirmed] = useState(false);
   const [nameDraft, setNameDraft] = useState<string | null>(null);
   const [categoryIdDraft, setCategoryIdDraft] = useState<string | null>(null);
   const [descriptionDraft, setDescriptionDraft] = useState<string | null>(null);
@@ -131,12 +159,15 @@ export default function EditServiceModal({
     });
   };
 
-  const targetServiceId = baselineService?.id ?? service?.id ?? "";
-  const serviceDetailQuery = useServiceDetailQuery(
-    targetServiceId,
-    isOpen && Boolean(targetServiceId),
-  );
-  const activeBaseline = baselineService ?? serviceDetailQuery?.data ?? service;
+  const targetServiceId = baselineService?.id ?? service.id;
+  const serviceDetailQuery = useServiceDetailQuery(targetServiceId, true, {
+    refetchOnMount: "always",
+  });
+  const matchingServiceDetail =
+    serviceDetailQuery?.data && serviceDetailQuery.data.id === targetServiceId
+      ? serviceDetailQuery.data
+      : undefined;
+  const activeBaseline = baselineService ?? matchingServiceDetail ?? service;
 
   const name = nameDraft ?? activeBaseline?.name ?? "";
   const categoryId = categoryIdDraft ?? activeBaseline?.categoryId ?? "";
@@ -157,10 +188,10 @@ export default function EditServiceModal({
 
   const resolvedParentCategory = useResolvedParentCategorySuggestions({
     targetCategoryId: categoryId,
-    enabled: isOpen && Boolean(categoryId),
-    serviceDetail: serviceDetailQuery?.data ?? baselineService,
+    enabled: Boolean(categoryId),
+    serviceDetail: matchingServiceDetail ?? baselineService,
     serviceDetailUpdatedAt: Math.max(
-      serviceDetailQuery?.dataUpdatedAt ?? 0,
+      matchingServiceDetail ? (serviceDetailQuery?.dataUpdatedAt ?? 0) : 0,
       baselineFetchedAt,
     ),
     service,
@@ -244,14 +275,26 @@ export default function EditServiceModal({
     return merged;
   };
 
-  const hasDetailBaseline = Boolean(
-    serviceDetailQuery?.data || baselineFetchedAt > 0,
+  const isDetailFetching = Boolean(
+    serviceDetailQuery?.isFetching || serviceDetailQuery?.isPending,
   );
+  const isDetailError = Boolean(serviceDetailQuery?.isError);
+  const hasSettledFreshDetail = Boolean(
+    !isDetailFetching && !isDetailError && matchingServiceDetail,
+  );
+
+  if (hasSettledFreshDetail && !isBaselineConfirmed) {
+    setIsBaselineConfirmed(true);
+  }
+
+  const effectiveBaselineConfirmed =
+    isBaselineConfirmed || hasSettledFreshDetail || baselineFetchedAt > 0;
+
   const isInitialDetailLoading = Boolean(
-    isOpen && serviceDetailQuery?.isPending && !hasDetailBaseline,
+    !effectiveBaselineConfirmed && isDetailFetching,
   );
   const isInitialDetailError = Boolean(
-    isOpen && serviceDetailQuery?.isError && !hasDetailBaseline,
+    !effectiveBaselineConfirmed && !isDetailFetching && isDetailError,
   );
   const isDetailSyncBlocked = isInitialDetailLoading || isInitialDetailError;
   const isSubmitting = updateService.isPending || uploadImage.isPending;
@@ -260,8 +303,6 @@ export default function EditServiceModal({
   const isConflictBlocked =
     conflictState !== null &&
     (conflictState.status !== "loaded" || !conflictState.acknowledged);
-
-  if (!isOpen || !activeBaseline) return null;
 
   const fetchLatestBaseline = async (
     conflictMessage: string,
@@ -290,6 +331,7 @@ export default function EditServiceModal({
       }
 
       setBaselineFetchedAt(Date.now());
+      setIsBaselineConfirmed(true);
       queryClient.setQueryData(["services", "detail", latest.id], latest);
       syncUneditedFieldsFromLatest(activeBaseline, latest);
       setError("");
