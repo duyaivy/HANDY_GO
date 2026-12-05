@@ -85,7 +85,11 @@ export default function ServiceTable() {
     useCategoryListQuery({ page: "1", limit: "100" });
 
   const categories: ServiceCategory[] = (categoryData?.data ?? []).map(
-    (category) => ({ id: category.id, name: category.name }),
+    (category) => ({
+      id: category.id,
+      name: category.name,
+      suggestionGroups: category.suggestionGroups ?? null,
+    }),
   );
 
   const services: ServiceItem[] = serviceData?.data ?? [];

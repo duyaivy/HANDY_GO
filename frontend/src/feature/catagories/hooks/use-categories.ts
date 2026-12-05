@@ -33,9 +33,10 @@ export const useCreateCategory = () => {
     mutationFn: categoryApiRequest.create,
 
     onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: ["categories"],
-      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["categories"] }),
+        queryClient.invalidateQueries({ queryKey: ["services"] }),
+      ]);
     },
   });
 };
@@ -52,9 +53,10 @@ export const useUpdateCategory = () => {
     }) => categoryApiRequest.update(id, body),
 
     onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: ["categories"],
-      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["categories"] }),
+        queryClient.invalidateQueries({ queryKey: ["services"] }),
+      ]);
     },
   });
 };
@@ -71,9 +73,10 @@ export const useUpdateCategoryStatus = () => {
     }) => categoryApiRequest.updateStatus(id, isActive),
 
     onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: ["categories"],
-      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["categories"] }),
+        queryClient.invalidateQueries({ queryKey: ["services"] }),
+      ]);
     },
   });
 };
@@ -86,9 +89,10 @@ export const useDeleteCategoryPermanently = () => {
       categoryApiRequest.deletePermanently(id),
 
     onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: ["categories"],
-      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["categories"] }),
+        queryClient.invalidateQueries({ queryKey: ["services"] }),
+      ]);
     },
   });
 };

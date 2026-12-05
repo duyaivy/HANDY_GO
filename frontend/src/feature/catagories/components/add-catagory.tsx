@@ -5,6 +5,12 @@ import { X, ArrowUp, ImageIcon, ChevronDown } from "lucide-react";
 import { useCreateCategory } from "../hooks/use-categories";
 import { useUploadImage } from "@/feature/uploads/hooks/use-upload";
 import { HttpError } from "@/shared/api/http";
+import { SuggestionGroupsEditor } from "@/components/catalog/suggestion-groups-editor";
+import {
+  SuggestionGroupDraft,
+  SuggestionGroupErrors,
+  validateAndNormalizeSuggestionGroups,
+} from "@/shared/validators/suggestion-groups.schema";
 
 export interface AddCatalogModalProps {
   isOpen: boolean;
@@ -22,6 +28,13 @@ export const AddCatalogModal: React.FC<AddCatalogModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [errorMessage, setErrorMessage] = useState("");
+  const [suggestionDrafts, setSuggestionDrafts] = useState<
+    SuggestionGroupDraft[]
+  >([]);
+  const [suggestionError, setSuggestionError] = useState("");
+  const [suggestionGroupErrors, setSuggestionGroupErrors] = useState<
+    Record<number, SuggestionGroupErrors>
+  >({});
 
   const createCategory = useCreateCategory();
   const uploadImage = useUploadImage();
@@ -50,6 +63,16 @@ export const AddCatalogModal: React.FC<AddCatalogModalProps> = ({
     if (!name.trim() || createCategory.isPending || uploadImage.isPending)
       return;
 
+    const suggestionValidation =
+      validateAndNormalizeSuggestionGroups(suggestionDrafts);
+    if (!suggestionValidation.success) {
+      setSuggestionError(suggestionValidation.error);
+      setSuggestionGroupErrors(suggestionValidation.groupErrors);
+      return;
+    }
+
+    setSuggestionError("");
+    setSuggestionGroupErrors({});
     setErrorMessage("");
     try {
       let imageUrl: string | null = null;
@@ -65,6 +88,7 @@ export const AddCatalogModal: React.FC<AddCatalogModalProps> = ({
         imageUrl,
         parentId: null,
         isActive: status === "Active",
+        suggestionGroups: suggestionValidation.groups,
       });
 
       setName("");
@@ -72,6 +96,9 @@ export const AddCatalogModal: React.FC<AddCatalogModalProps> = ({
       setStatus("Active");
       setPreviewImage("");
       setSelectedFile(null);
+      setSuggestionDrafts([]);
+      setSuggestionError("");
+      setSuggestionGroupErrors({});
       if (fileInputRef.current) fileInputRef.current.value = "";
       onClose();
     } catch (error) {
@@ -94,7 +121,7 @@ export const AddCatalogModal: React.FC<AddCatalogModalProps> = ({
         onClick={onClose}
       />
 
-      <div className="relative w-full max-w-md bg-white rounded-3xl p-6 sm:p-7 shadow-2xl border border-slate-150 z-10 my-auto animate-in zoom-in-95 duration-200">
+      <div className="relative w-full max-w-2xl max-h-[90vh] overflow-y-auto bg-white rounded-3xl p-6 sm:p-7 shadow-2xl border border-slate-150 z-10 my-auto animate-in zoom-in-95 duration-200">
         <div className="flex items-center justify-between pb-4 border-b border-slate-100">
           <h2 className="text-lg font-bold text-slate-900">Thêm danh mục</h2>
           <button
@@ -195,6 +222,21 @@ export const AddCatalogModal: React.FC<AddCatalogModalProps> = ({
               <ChevronDown className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             </div>
           </div>
+
+          <SuggestionGroupsEditor
+            idPrefix="add-category"
+            drafts={suggestionDrafts}
+            onChange={(next) => {
+              setSuggestionDrafts(next);
+              if (suggestionError) setSuggestionError("");
+              if (Object.keys(suggestionGroupErrors).length > 0) {
+                setSuggestionGroupErrors({});
+              }
+            }}
+            groupErrors={suggestionGroupErrors}
+            error={suggestionError}
+            disabled={createCategory.isPending || uploadImage.isPending}
+          />
 
           {errorMessage && (
             <p

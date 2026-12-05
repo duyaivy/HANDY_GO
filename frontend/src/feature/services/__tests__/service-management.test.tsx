@@ -100,8 +100,20 @@ vi.mock("../hooks/use-services", () => ({
 }));
 
 const categories: ServiceCategory[] = [
-  { id: "cat-1", name: "Điện lạnh" },
-  { id: "cat-2", name: "Điện nước" },
+  {
+    id: "cat-1",
+    name: "Điện lạnh",
+    suggestionGroups: [
+      {
+        key: "issue",
+        label: "Tình trạng thiết bị",
+        descriptionPrefix: "Tình trạng",
+        selectionMode: "single",
+        options: ["Không lạnh / yếu lạnh", "Chảy nước"],
+      },
+    ],
+  },
+  { id: "cat-2", name: "Điện nước", suggestionGroups: null },
 ];
 
 const configuredService: ServiceItem = {
@@ -160,6 +172,14 @@ function renderWithQueryClient(ui: React.ReactElement, client?: QueryClient) {
 describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCreateMutateAsync.mockReset();
+    mockUpdateMutateAsync.mockReset();
+    mockUpdateStatusMutateAsync.mockReset();
+    mockDeleteMutateAsync.mockReset();
+    mockDetailApi.mockReset();
+    mockUploadMutateAsync.mockReset();
+    mockToastError.mockReset();
+    mockRouterReplace.mockReset();
     mockUseServiceListQuery.mockReturnValue({
       isPending: false,
       isError: false,
@@ -356,7 +376,7 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
       ) as HTMLInputElement;
 
       fireEvent.change(nameInput, { target: { value: "Sửa điều hòa" } });
-      fireEvent.change(screen.getByLabelText(/Danh mục/i), {
+      fireEvent.change(screen.getByRole("combobox", { name: /Danh mục/i }), {
         target: { value: "cat-1" },
       });
       fireEvent.change(descInput, { target: { value: "Mô tả chi tiết" } });
@@ -405,7 +425,7 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
       fireEvent.change(screen.getByLabelText(/Tên dịch vụ/i), {
         target: { value: "Bảo trì định kỳ" },
       });
-      fireEvent.change(screen.getByLabelText(/Danh mục/i), {
+      fireEvent.change(screen.getByRole("combobox", { name: /Danh mục/i }), {
         target: { value: "cat-1" },
       });
       fireEvent.click(screen.getByLabelText("Disabled"));
@@ -422,6 +442,7 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
         description: null,
         iconUrl: null,
         isActive: false,
+        suggestionGroups: null,
       });
       expect("basePriceMin" in sentPayload).toBe(false);
       expect("basePriceMax" in sentPayload).toBe(false);
@@ -436,7 +457,7 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
       fireEvent.change(screen.getByLabelText(/Tên dịch vụ/i), {
         target: { value: "Sửa máy lạnh" },
       });
-      fireEvent.change(screen.getByLabelText(/Danh mục/i), {
+      fireEvent.change(screen.getByRole("combobox", { name: /Danh mục/i }), {
         target: { value: "cat-1" },
       });
 
@@ -487,7 +508,7 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
       fireEvent.change(screen.getByLabelText(/Tên dịch vụ/i), {
         target: { value: "Sửa điều hòa" },
       });
-      fireEvent.change(screen.getByLabelText(/Danh mục/i), {
+      fireEvent.change(screen.getByRole("combobox", { name: /Danh mục/i }), {
         target: { value: "cat-1" },
       });
       fireEvent.change(screen.getByLabelText(/Giá báo tối thiểu/i), {
@@ -510,6 +531,7 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
         isActive: true,
         basePriceMin: 150000,
         basePriceMax: 450000,
+        suggestionGroups: null,
       });
       expect(onClose).toHaveBeenCalledTimes(1);
     });
@@ -545,7 +567,7 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
       fireEvent.change(screen.getByLabelText(/Tên dịch vụ/i), {
         target: { value: "Dịch vụ thử" },
       });
-      fireEvent.change(screen.getByLabelText(/Danh mục/i), {
+      fireEvent.change(screen.getByRole("combobox", { name: /Danh mục/i }), {
         target: { value: "cat-1" },
       });
       fireEvent.change(screen.getByLabelText(/Giá báo tối thiểu/i), {
@@ -1320,6 +1342,184 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
         body: { iconUrl: "https://cdn.example.com/icon-b.png" },
       });
       expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("Service suggestionGroups inherit vs override UI (HG-95)", () => {
+    it("shows inherited parent category preview on AddServiceModal and supports JSON quick-paste override", async () => {
+      const onClose = vi.fn();
+      mockCreateMutateAsync.mockResolvedValueOnce({ payload: { data: {} } });
+
+      renderWithQueryClient(
+        <AddServiceModal isOpen onClose={onClose} categories={categories} />,
+      );
+
+      fireEvent.change(screen.getByLabelText(/Tên dịch vụ/i), {
+        target: { value: "Sửa máy lạnh inverter" },
+      });
+      fireEvent.change(screen.getByRole("combobox", { name: /Danh mục/i }), {
+        target: { value: "cat-1" },
+      });
+      fireEvent.change(screen.getByLabelText(/Giá báo tối thiểu/i), {
+        target: { value: "150000" },
+      });
+      fireEvent.change(screen.getByLabelText(/Giá tham khảo tối đa/i), {
+        target: { value: "450000" },
+      });
+
+      expect(
+        screen.getByText(/Đang kế thừa từ danh mục: Điện lạnh/i),
+      ).toBeInTheDocument();
+      expect(screen.getByText("Không lạnh / yếu lạnh")).toBeInTheDocument();
+
+      fireEvent.click(
+        screen.getByRole("radio", { name: "Cấu hình riêng" }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: /Dán JSON/i }));
+      fireEvent.change(screen.getByLabelText(/Dán mảng JSON suggestionGroups/i), {
+        target: {
+          value: JSON.stringify([
+            {
+              key: "severity",
+              label: "Mức độ",
+              descriptionPrefix: "Mức độ",
+              selectionMode: "multiple",
+              options: ["Bình thường", "Khẩn cấp"],
+            },
+          ]),
+        },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Áp dụng JSON" }));
+
+      expect(screen.getByText("Khẩn cấp")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Thêm dịch vụ" }));
+      await waitFor(() => {
+        expect(mockCreateMutateAsync).toHaveBeenCalledTimes(1);
+      });
+
+      expect(mockCreateMutateAsync.mock.calls[0][0].suggestionGroups).toEqual([
+        {
+          key: "severity",
+          label: "Mức độ",
+          descriptionPrefix: "Mức độ",
+          selectionMode: "multiple",
+          options: ["Bình thường", "Khẩn cấp"],
+        },
+      ]);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("sends suggestionGroups: null in PATCH when clicking 'Dùng mặc định danh mục' on EditServiceModal", async () => {
+      const onClose = vi.fn();
+      mockUpdateMutateAsync.mockResolvedValueOnce({ payload: { data: {} } });
+
+      const overriddenService: ServiceItem = {
+        ...configuredService,
+        suggestionGroups: [
+          {
+            key: "issue",
+            label: "Lỗi riêng",
+            selectionMode: "single",
+            options: ["Lỗi bo mạch"],
+          },
+        ],
+      };
+
+      renderWithQueryClient(
+        <EditServiceModal
+          isOpen
+          onClose={onClose}
+          service={overriddenService}
+          categories={categories}
+        />,
+      );
+
+      expect(screen.getByDisplayValue("Lỗi riêng")).toBeInTheDocument();
+      expect(screen.getByText("Lỗi bo mạch")).toBeInTheDocument();
+
+      fireEvent.click(
+        screen.getByRole("radio", { name: "Mặc định danh mục" }),
+      );
+
+      expect(
+        screen.getByText(/Đang kế thừa từ danh mục: Điện lạnh/i),
+      ).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+
+      await waitFor(() => {
+        expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1);
+      });
+
+      expect(mockUpdateMutateAsync.mock.calls[0][0]).toEqual({
+        id: overriddenService.id,
+        body: { suggestionGroups: null },
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("displays inherited vs overridden suggestionGroups status in DetailServiceModal", () => {
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isError: false,
+        data: {
+          ...configuredService,
+          suggestionGroups: null,
+          category: {
+            id: "cat-1",
+            name: "Điện lạnh",
+            imageUrl: null,
+            suggestionGroups: categories[0].suggestionGroups,
+          },
+        },
+      });
+
+      const { rerender } = renderWithQueryClient(
+        <DetailServiceModal
+          isOpen
+          onClose={vi.fn()}
+          service={configuredService}
+          categories={categories}
+          onEdit={vi.fn()}
+        />,
+      );
+
+      expect(
+        screen.getByText("Đang kế thừa từ danh mục"),
+      ).toBeInTheDocument();
+      expect(screen.getByText("Không lạnh / yếu lạnh")).toBeInTheDocument();
+
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isError: false,
+        data: {
+          ...configuredService,
+          suggestionGroups: [
+            {
+              key: "custom_group",
+              label: "Nhóm riêng",
+              selectionMode: "multiple",
+              options: ["Chip riêng"],
+            },
+          ],
+        },
+      });
+
+      rerender(
+        <QueryClientProvider client={new QueryClient()}>
+          <DetailServiceModal
+            isOpen
+            onClose={vi.fn()}
+            service={configuredService}
+            categories={categories}
+            onEdit={vi.fn()}
+          />
+        </QueryClientProvider>,
+      );
+
+      expect(screen.getByText("Cấu hình riêng")).toBeInTheDocument();
+      expect(screen.getByText("Chip riêng")).toBeInTheDocument();
     });
   });
 });

@@ -1,4 +1,9 @@
 import { HttpError } from "@/shared/api/http";
+import {
+  ServiceSuggestionGroup,
+  areSuggestionGroupsEqual,
+  normalizeStoredSuggestionGroups,
+} from "@/shared/validators/suggestion-groups.schema";
 import { ServiceItem } from "../types";
 import { CreateServiceBodyType, UpdateServiceBodyType } from "../schema/service.schema";
 
@@ -13,7 +18,8 @@ export type ServiceFormFieldName =
   | "description"
   | "basePriceMin"
   | "basePriceMax"
-  | "isActive";
+  | "isActive"
+  | "suggestionGroups";
 
 export type ServiceFormFieldErrors = Partial<Record<ServiceFormFieldName, string>>;
 
@@ -194,6 +200,7 @@ export interface CreateServiceValidationInput {
   isActive: boolean;
   basePriceMinInput: string;
   basePriceMaxInput: string;
+  suggestionGroups?: ServiceSuggestionGroup[] | null;
 }
 
 export type ServiceValidationResult<TBody> =
@@ -242,6 +249,12 @@ export function validateAndBuildCreateServiceBody(
     body.basePriceMax = priceCheck.maxValue;
   }
 
+  if (input.suggestionGroups !== undefined) {
+    body.suggestionGroups = normalizeStoredSuggestionGroups(
+      input.suggestionGroups,
+    );
+  }
+
   return { success: true, body };
 }
 
@@ -255,6 +268,7 @@ export interface EditServiceValidationInput {
   isActive: boolean;
   basePriceMinInput: string;
   basePriceMaxInput: string;
+  suggestionGroups?: ServiceSuggestionGroup[] | null;
 }
 
 export type EditServiceValidationResult =
@@ -393,6 +407,16 @@ export function validateAndBuildEditServiceBody(
     }
   }
 
+  if (input.suggestionGroups !== undefined) {
+    const nextGroups = normalizeStoredSuggestionGroups(input.suggestionGroups);
+    const baselineGroups = normalizeStoredSuggestionGroups(
+      service.suggestionGroups,
+    );
+    if (!areSuggestionGroupsEqual(nextGroups, baselineGroups)) {
+      body.suggestionGroups = nextGroups;
+    }
+  }
+
   return {
     success: true,
     body,
@@ -407,6 +431,7 @@ export interface ConflictDirtyFields {
   isActive: boolean;
   basePriceMin: boolean;
   basePriceMax: boolean;
+  suggestionGroups: boolean;
 }
 
 export interface ConflictMergeFormState {
@@ -416,6 +441,7 @@ export interface ConflictMergeFormState {
   isActive: boolean;
   basePriceMinInput: string;
   basePriceMaxInput: string;
+  suggestionGroups?: ServiceSuggestionGroup[] | null;
 }
 
 /**
@@ -451,6 +477,12 @@ export function resolveConflictBaselineState(params: {
       toEditablePriceString(previousBaseline.basePriceMax),
       parseStoredPriceNumber(previousBaseline.basePriceMax),
     ),
+    suggestionGroups:
+      currentForm.suggestionGroups !== undefined &&
+      !areSuggestionGroupsEqual(
+        currentForm.suggestionGroups,
+        previousBaseline.suggestionGroups,
+      ),
   };
 
   const nextForm: ConflictMergeFormState = {
@@ -468,6 +500,9 @@ export function resolveConflictBaselineState(params: {
     basePriceMaxInput: dirtyFields.basePriceMax
       ? currentForm.basePriceMaxInput
       : toEditablePriceString(latestService.basePriceMax),
+    suggestionGroups: dirtyFields.suggestionGroups
+      ? currentForm.suggestionGroups
+      : normalizeStoredSuggestionGroups(latestService.suggestionGroups),
   };
 
   const revalidation = validateAndBuildEditServiceBody({
@@ -480,6 +515,7 @@ export function resolveConflictBaselineState(params: {
     isActive: nextForm.isActive,
     basePriceMinInput: nextForm.basePriceMinInput,
     basePriceMaxInput: nextForm.basePriceMaxInput,
+    suggestionGroups: nextForm.suggestionGroups,
   });
 
   return {
@@ -507,6 +543,7 @@ const VALID_FIELD_NAMES = new Set<ServiceFormFieldName>([
   "basePriceMin",
   "basePriceMax",
   "isActive",
+  "suggestionGroups",
 ]);
 
 function parseFieldErrorsFromPayload(data: unknown): ServiceFormFieldErrors {
@@ -647,7 +684,11 @@ export function hasServiceBaselineChanged(
     normalizeBaselineComparablePrice(previousBaseline.basePriceMin) !==
       normalizeBaselineComparablePrice(latestService.basePriceMin) ||
     normalizeBaselineComparablePrice(previousBaseline.basePriceMax) !==
-      normalizeBaselineComparablePrice(latestService.basePriceMax)
+      normalizeBaselineComparablePrice(latestService.basePriceMax) ||
+    !areSuggestionGroupsEqual(
+      previousBaseline.suggestionGroups,
+      latestService.suggestionGroups,
+    )
   );
 }
 

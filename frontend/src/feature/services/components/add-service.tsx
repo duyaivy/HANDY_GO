@@ -14,6 +14,13 @@ import {
   resolveCachedImageUpload,
   validateAndBuildCreateServiceBody,
 } from "../utils/service-price";
+import { SuggestionGroupsEditor } from "@/components/catalog/suggestion-groups-editor";
+import {
+  ServiceSuggestionGroup,
+  SuggestionGroupDraft,
+  SuggestionGroupErrors,
+  validateAndNormalizeSuggestionGroups,
+} from "@/shared/validators/suggestion-groups.schema";
 
 interface AddServiceModalProps {
   isOpen: boolean;
@@ -36,6 +43,14 @@ export default function AddServiceModal({
   const [isActive, setIsActive] = useState(true);
   const [error, setError] = useState("");
   const [fieldErrors, setFieldErrors] = useState<ServiceFormFieldErrors>({});
+  const [isInheritingSuggestions, setIsInheritingSuggestions] = useState(true);
+  const [suggestionDrafts, setSuggestionDrafts] = useState<
+    SuggestionGroupDraft[]
+  >([]);
+  const [suggestionError, setSuggestionError] = useState("");
+  const [suggestionGroupErrors, setSuggestionGroupErrors] = useState<
+    Record<number, SuggestionGroupErrors>
+  >({});
 
   const clearFieldError = (field: ServiceFormFieldName) => {
     setFieldErrors((prev) => {
@@ -91,6 +106,22 @@ export default function AddServiceModal({
 
     if (isSubmitting) return;
 
+    let normalizedSuggestionGroups: ServiceSuggestionGroup[] | null = null;
+
+    if (!isInheritingSuggestions) {
+      const suggestionValidation =
+        validateAndNormalizeSuggestionGroups(suggestionDrafts);
+      if (!suggestionValidation.success) {
+        setSuggestionError(suggestionValidation.error);
+        setSuggestionGroupErrors(suggestionValidation.groupErrors);
+        return;
+      }
+      normalizedSuggestionGroups = suggestionValidation.groups;
+    }
+
+    setSuggestionError("");
+    setSuggestionGroupErrors({});
+
     const validation = validateAndBuildCreateServiceBody({
       name,
       categoryId,
@@ -99,6 +130,7 @@ export default function AddServiceModal({
       isActive,
       basePriceMinInput: basePriceMin,
       basePriceMaxInput: basePriceMax,
+      suggestionGroups: normalizedSuggestionGroups,
     });
 
     if (!validation.success) {
@@ -136,6 +168,10 @@ export default function AddServiceModal({
       setSelectedFile(null);
       uploadedImageCacheRef.current = null;
       setIsActive(true);
+      setIsInheritingSuggestions(true);
+      setSuggestionDrafts([]);
+      setSuggestionError("");
+      setSuggestionGroupErrors({});
       setError("");
       setFieldErrors({});
 
@@ -156,6 +192,8 @@ export default function AddServiceModal({
     }
   };
 
+  const selectedCategory = categories.find((cat) => cat.id === categoryId);
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-4 sm:p-6">
       <button
@@ -166,7 +204,7 @@ export default function AddServiceModal({
         className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
       />
 
-      <div className="relative z-10 my-auto max-h-[90vh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl sm:p-7">
+      <div className="relative z-10 my-auto max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl sm:p-7">
         <div className="flex items-center justify-between border-b border-slate-100 pb-4">
           <h2 className="text-lg font-bold text-slate-900">Thêm dịch vụ</h2>
 
@@ -375,6 +413,40 @@ export default function AddServiceModal({
             maxError={fieldErrors.basePriceMax}
             required={isActive}
             disabled={isSubmitting}
+          />
+
+          {/* BỘ GỢI Ý TÌNH TRẠNG DỊCH VỤ */}
+          <SuggestionGroupsEditor
+            idPrefix="add-service"
+            drafts={suggestionDrafts}
+            onChange={(next) => {
+              setSuggestionDrafts(next);
+              if (suggestionError) setSuggestionError("");
+              if (Object.keys(suggestionGroupErrors).length > 0) {
+                setSuggestionGroupErrors({});
+              }
+              clearFieldError("suggestionGroups");
+            }}
+            groupErrors={suggestionGroupErrors}
+            error={suggestionError || fieldErrors.suggestionGroups}
+            disabled={isSubmitting}
+            inheritance={{
+              isInheriting: isInheritingSuggestions,
+              parentGroups: selectedCategory?.suggestionGroups ?? null,
+              parentCategoryName: selectedCategory?.name,
+              onUseDefaultCategory: () => {
+                setIsInheritingSuggestions(true);
+                setSuggestionDrafts([]);
+                setSuggestionError("");
+                setSuggestionGroupErrors({});
+                clearFieldError("suggestionGroups");
+              },
+              onEnableOverride: () => {
+                setIsInheritingSuggestions(false);
+                setSuggestionError("");
+                setSuggestionGroupErrors({});
+              },
+            }}
           />
 
           {/* TRẠNG THÁI */}

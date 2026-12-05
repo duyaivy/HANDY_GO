@@ -21,6 +21,15 @@ import {
   toEditablePriceString,
   validateAndBuildEditServiceBody,
 } from "../utils/service-price";
+import { SuggestionGroupsEditor } from "@/components/catalog/suggestion-groups-editor";
+import {
+  ServiceSuggestionGroup,
+  SuggestionGroupDraft,
+  SuggestionGroupErrors,
+  normalizeStoredSuggestionGroups,
+  toSuggestionGroupDrafts,
+  validateAndNormalizeSuggestionGroups,
+} from "@/shared/validators/suggestion-groups.schema";
 
 interface EditServiceModalProps {
   isOpen: boolean;
@@ -74,6 +83,19 @@ export default function EditServiceModal({
   const [isActive, setIsActive] = useState(service?.isActive ?? true);
   const [error, setError] = useState("");
   const [fieldErrors, setFieldErrors] = useState<ServiceFormFieldErrors>({});
+  const initialNormalizedGroups = normalizeStoredSuggestionGroups(
+    service?.suggestionGroups,
+  );
+  const [isInheritingSuggestions, setIsInheritingSuggestions] = useState(
+    initialNormalizedGroups === null,
+  );
+  const [suggestionDrafts, setSuggestionDrafts] = useState<
+    SuggestionGroupDraft[]
+  >(toSuggestionGroupDrafts(initialNormalizedGroups));
+  const [suggestionError, setSuggestionError] = useState("");
+  const [suggestionGroupErrors, setSuggestionGroupErrors] = useState<
+    Record<number, SuggestionGroupErrors>
+  >({});
   const [conflictState, setConflictState] =
     useState<ConflictResolutionState | null>(null);
 
@@ -136,6 +158,16 @@ export default function EditServiceModal({
         return;
       }
 
+      const currentNormalizedGroups = isInheritingSuggestions
+        ? null
+        : validateAndNormalizeSuggestionGroups(suggestionDrafts);
+      const currentGroupsForMerge =
+        isInheritingSuggestions
+          ? null
+          : currentNormalizedGroups && currentNormalizedGroups.success
+            ? currentNormalizedGroups.groups
+            : undefined;
+
       const merged = resolveConflictBaselineState({
         previousBaseline: activeBaseline,
         latestService: latest,
@@ -146,6 +178,7 @@ export default function EditServiceModal({
           isActive,
           basePriceMinInput: basePriceMin,
           basePriceMaxInput: basePriceMax,
+          suggestionGroups: currentGroupsForMerge,
         },
       });
 
@@ -155,6 +188,13 @@ export default function EditServiceModal({
       setIsActive(merged.nextForm.isActive);
       setBasePriceMin(merged.nextForm.basePriceMinInput);
       setBasePriceMax(merged.nextForm.basePriceMaxInput);
+      if (!merged.dirtyFields.suggestionGroups) {
+        const latestNorm = normalizeStoredSuggestionGroups(
+          latest.suggestionGroups,
+        );
+        setIsInheritingSuggestions(latestNorm === null);
+        setSuggestionDrafts(toSuggestionGroupDrafts(latestNorm));
+      }
 
       if (!selectedFile) {
         setIconUrl(latest.iconUrl ?? "");
@@ -221,6 +261,22 @@ export default function EditServiceModal({
 
     if (!activeBaseline || isSubmitting || isConflictBlocked) return;
 
+    let normalizedSuggestionGroups: ServiceSuggestionGroup[] | null = null;
+
+    if (!isInheritingSuggestions) {
+      const suggestionValidation =
+        validateAndNormalizeSuggestionGroups(suggestionDrafts);
+      if (!suggestionValidation.success) {
+        setSuggestionError(suggestionValidation.error);
+        setSuggestionGroupErrors(suggestionValidation.groupErrors);
+        return;
+      }
+      normalizedSuggestionGroups = suggestionValidation.groups;
+    }
+
+    setSuggestionError("");
+    setSuggestionGroupErrors({});
+
     const validation = validateAndBuildEditServiceBody({
       service: activeBaseline,
       name,
@@ -231,6 +287,7 @@ export default function EditServiceModal({
       isActive,
       basePriceMinInput: basePriceMin,
       basePriceMaxInput: basePriceMax,
+      suggestionGroups: normalizedSuggestionGroups,
     });
 
     if (!validation.success) {
@@ -308,6 +365,19 @@ export default function EditServiceModal({
     Boolean(basePriceMin.trim()) !== Boolean(toEditablePriceString(activeBaseline.basePriceMin)) ||
     Boolean(basePriceMax.trim()) !== Boolean(toEditablePriceString(activeBaseline.basePriceMax));
 
+  const selectedCategory = categories.find((cat) => cat.id === categoryId);
+  const parentSuggestionGroups =
+    selectedCategory?.suggestionGroups !== undefined
+      ? selectedCategory.suggestionGroups
+      : activeBaseline.categoryId === categoryId
+        ? (activeBaseline.category?.suggestionGroups ?? null)
+        : null;
+  const parentCategoryName =
+    selectedCategory?.name ??
+    (activeBaseline.categoryId === categoryId
+      ? activeBaseline.category?.name
+      : undefined);
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto p-4 sm:p-6">
       <button
@@ -318,7 +388,7 @@ export default function EditServiceModal({
         className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
       />
 
-      <div className="relative z-10 my-auto w-full max-w-md overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
+      <div className="relative z-10 my-auto w-full max-w-2xl overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
         <div className="max-h-[90vh] overflow-y-auto p-6 sm:p-7 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-300 [&::-webkit-scrollbar-thumb:hover]:bg-slate-400">
           <div className="flex items-center justify-between border-b border-slate-100 pb-4">
             <h2 className="text-lg font-bold text-slate-900">
@@ -618,6 +688,40 @@ export default function EditServiceModal({
               required={requirePricePair}
               disabled={isSubmitting || isConflictLoading}
               showEditScopeNote
+            />
+
+            {/* BỘ GỢI Ý TÌNH TRẠNG DỊCH VỤ */}
+            <SuggestionGroupsEditor
+              idPrefix="edit-service"
+              drafts={suggestionDrafts}
+              onChange={(next) => {
+                setSuggestionDrafts(next);
+                if (suggestionError) setSuggestionError("");
+                if (Object.keys(suggestionGroupErrors).length > 0) {
+                  setSuggestionGroupErrors({});
+                }
+                clearFieldError("suggestionGroups");
+              }}
+              groupErrors={suggestionGroupErrors}
+              error={suggestionError || fieldErrors.suggestionGroups}
+              disabled={isSubmitting || isConflictLoading}
+              inheritance={{
+                isInheriting: isInheritingSuggestions,
+                parentGroups: parentSuggestionGroups,
+                parentCategoryName,
+                onUseDefaultCategory: () => {
+                  setIsInheritingSuggestions(true);
+                  setSuggestionDrafts([]);
+                  setSuggestionError("");
+                  setSuggestionGroupErrors({});
+                  clearFieldError("suggestionGroups");
+                },
+                onEnableOverride: () => {
+                  setIsInheritingSuggestions(false);
+                  setSuggestionError("");
+                  setSuggestionGroupErrors({});
+                },
+              }}
             />
 
             {/* TRẠNG THÁI */}

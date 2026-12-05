@@ -1,3 +1,5 @@
+import { ServiceSuggestionGroup } from "@/shared/validators/suggestion-groups.schema";
+
 export type ServiceResType = {
   id: string;
   categoryId: string;
@@ -7,12 +9,14 @@ export type ServiceResType = {
   isActive: boolean;
   basePriceMin?: string | null;
   basePriceMax?: string | null;
+  suggestionGroups?: ServiceSuggestionGroup[] | null;
   createdAt: string;
   updatedAt: string;
   category?: {
     id: string;
     name: string;
     imageUrl: string | null;
+    suggestionGroups?: ServiceSuggestionGroup[] | null;
   };
 };
 export type ServiceDetailResType = ServiceResType;
@@ -25,6 +29,7 @@ export type CreateServiceBodyType = {
   isActive: boolean;
   basePriceMin?: number;
   basePriceMax?: number;
+  suggestionGroups?: ServiceSuggestionGroup[] | null;
 };
 
 export type UpdateServiceBodyType = {
@@ -35,4 +40,5 @@ export type UpdateServiceBodyType = {
   isActive?: boolean;
   basePriceMin?: number;
   basePriceMax?: number;
+  suggestionGroups?: ServiceSuggestionGroup[] | null;
 };
