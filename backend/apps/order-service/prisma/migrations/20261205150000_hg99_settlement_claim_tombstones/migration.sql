@@ -4,7 +4,7 @@ ALTER TABLE "order_service"."orders"
   ADD COLUMN "settlement_claim_generation" INTEGER NOT NULL DEFAULT 0;
 
 CREATE TABLE "order_service"."order_settlement_claim_tombstones" (
-  "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+  "id" UUID NOT NULL,
   "order_id" UUID NOT NULL,
   "claim_id" VARCHAR(150) NOT NULL,
   "released_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
