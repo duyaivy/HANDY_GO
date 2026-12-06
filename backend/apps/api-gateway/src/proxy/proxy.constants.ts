@@ -25,6 +25,7 @@ export const SERVICE_ROUTES: readonly ServiceRouteConfig[] = [
       '/api/v1/admin/users',
       '/api/v1/admin/kyc-cases',
       '/api/v1/admin/worker-registrations',
+      '/api/v1/admin/reviews',
       '/api/v1/workers',
       '/api/v1/reviews',
     ],
