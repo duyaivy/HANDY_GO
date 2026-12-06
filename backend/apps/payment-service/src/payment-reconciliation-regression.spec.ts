@@ -235,15 +235,19 @@ describe('Payment reconciliation and order completion regression', () => {
     expect(wallet.claimWithdrawal).toHaveBeenCalledTimes(1);
   });
 
-  it('HTTP open before order.completed emits payment.pending once with Order time', async () => {
+  it('HTTP open before order.completed selects point upfront without stamping orderCompletedAt until order.completed arrives', async () => {
     const payment = {
       id: randomUUID(),
       orderId: randomUUID(),
       customerUserId: randomUUID(),
       workerUserId: randomUUID(),
+      baseAmount: 100n,
       amount: 100n,
+      platformFee: 10n,
+      workerEarning: 90n,
       status: 'pending',
-      method: null,
+      method: null as string | null,
+      paidAt: null as Date | null,
       orderCompletedAt: null as Date | null,
     };
     const tx = {
@@ -258,13 +262,20 @@ describe('Payment reconciliation and order completion regression', () => {
       {
         client: {
           $transaction: async (cb: (t: typeof tx) => unknown) => cb(tx),
+          payment: { findUnique: vi.fn(async () => payment) },
         },
       } as never,
       {
         getEligibility: async () => ({
           ...payment,
-          isEligibleForSettlement: true,
-          completedAt: new Date('2026-01-01T00:00:00.000Z'),
+          status: 'created',
+          paymentState: 'unpaid',
+          currency: 'VND',
+          isEligibleForPayment: true,
+          isEligibleForSettlement: false,
+          hasOpenDispute: false,
+          settlementEligibleAt: null,
+          completedAt: null,
         }),
       } as never,
       {} as never,
@@ -280,15 +291,16 @@ describe('Payment reconciliation and order completion regression', () => {
       orderId: payment.orderId,
       method: 'point',
     });
-    const httpTime = payment.orderCompletedAt;
+    expect(payment.method).toBe('point');
+    expect(payment.orderCompletedAt).toBeNull();
+    expect(outbox.enqueue).not.toHaveBeenCalled();
+
     const event = {
       ...payment,
       agreedPrice: '100',
       completedAt: '2026-01-01T00:00:00.000Z',
     };
     await events.onCompleted(event, tx as never);
-    expect(outbox.enqueue).toHaveBeenCalledTimes(1);
-    expect(payment.orderCompletedAt).toBe(httpTime);
     expect(payment.orderCompletedAt).toEqual(new Date(event.completedAt));
   });
 });

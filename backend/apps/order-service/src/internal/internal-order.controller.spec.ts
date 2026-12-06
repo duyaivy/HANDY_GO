@@ -8,6 +8,7 @@ describe('InternalOrderController', () => {
   let serviceMock: {
     getBiddingEligibility: ReturnType<typeof vi.fn>;
     getPaymentEligibility: ReturnType<typeof vi.fn>;
+    getExtraCost: ReturnType<typeof vi.fn>;
   };
 
   const mockRequestId = '11111111-1111-1111-1111-111111111111';
@@ -17,6 +18,7 @@ describe('InternalOrderController', () => {
     serviceMock = {
       getBiddingEligibility: vi.fn(),
       getPaymentEligibility: vi.fn(),
+      getExtraCost: vi.fn(),
     };
 
     controller = new InternalOrderController(
@@ -58,6 +60,26 @@ describe('InternalOrderController', () => {
       expect(serviceMock.getPaymentEligibility).toHaveBeenCalledWith(mockOrderId);
       expect(response.statusCode).toBe(HttpStatus.OK);
       expect(response.data).toEqual(eligibility);
+    });
+  });
+
+  describe('getExtraCost', () => {
+    it('should return extra cost state with 200 wrapped response', async () => {
+      const extraCostId = '33333333-3333-3333-3333-333333333333';
+      const payload = {
+        orderId: mockOrderId,
+        orderStatus: 'in_progress',
+        extraCostId,
+        amount: '150000',
+        status: 'approved',
+        paymentState: 'unpaid',
+      };
+      serviceMock.getExtraCost.mockResolvedValue(payload);
+
+      const response = await controller.getExtraCost(mockOrderId, extraCostId);
+      expect(serviceMock.getExtraCost).toHaveBeenCalledWith(mockOrderId, extraCostId);
+      expect(response.statusCode).toBe(HttpStatus.OK);
+      expect(response.data).toEqual(payload);
     });
   });
 });

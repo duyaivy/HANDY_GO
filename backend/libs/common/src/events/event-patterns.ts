@@ -21,6 +21,10 @@ export const EVENT_PATTERNS = {
   ORDER_DISPUTE_RESOLVED: 'order.dispute.resolved',
   ORDER_WARRANTY_COMPLETED: 'order.warranty.completed',
   ORDER_REWORK_REQUESTED: 'order.rework_requested',
+  ORDER_EXTRA_COST_CREATED: 'order.extra_cost.created',
+  ORDER_EXTRA_COST_APPROVED: 'order.extra_cost.approved',
+  ORDER_EXTRA_COST_REJECTED: 'order.extra_cost.rejected',
+  ORDER_EXTRA_COST_CANCELLED: 'order.extra_cost.cancelled',
 
   BIDDING_ROUND_OPENED: 'bidding.round.opened',
   BIDDING_ROUND_CLOSED: 'bidding.round.closed',
@@ -65,6 +69,9 @@ export const EVENT_PATTERNS = {
   PAYMENT_DISPUTE_REFUND_NEEDS_REVIEW: 'payment.dispute.refund.needs_review',
   PAYMENT_REFUND_REQUESTED: 'payment.refund.requested',
   PAYMENT_REFUND_COMPLETED: 'payment.refund.completed',
+  PAYMENT_EXTRA_COST_SUCCEEDED: 'payment.extra_cost.succeeded',
+  PAYMENT_EXTRA_COST_FAILED: 'payment.extra_cost.failed',
+  PAYMENT_SETTLED: 'payment.settled',
 
   WALLET_UPDATED: 'wallet.updated',
 

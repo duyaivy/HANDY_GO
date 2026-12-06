@@ -39,6 +39,23 @@ export function parseCommissionRate(ratePercent: string): {
   return { basisPoints, normalized: `${match[1]}.${fraction}` };
 }
 
+export function formatCommissionRate(
+  value:
+    | { toFixed?: (digits: number) => string; toString(): string }
+    | string
+    | number
+    | null
+    | undefined,
+): string {
+  if (value === null || value === undefined) {
+    return DEFAULT_COMMISSION_RATE_PERCENT;
+  }
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number') return value.toFixed(2);
+  if (typeof value.toFixed === 'function') return value.toFixed(2);
+  return value.toString();
+}
+
 export function calculateAllocation(
   amount: bigint,
   ratePercent: string,

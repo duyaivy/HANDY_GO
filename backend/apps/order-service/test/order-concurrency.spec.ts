@@ -347,6 +347,7 @@ describe('D2 Concurrency & Transaction Regression Suite (BE-08, BE-09)', () => {
       customerUserId: CUSTOMER_ID,
       workerUserId: WORKER_ID,
       status: 'awaiting_customer_confirmation',
+      paymentState: 'paid',
       version: 0,
       agreedPrice: '500000',
     });

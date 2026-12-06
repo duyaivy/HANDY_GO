@@ -15,7 +15,10 @@ export class WalletProvisioningService implements OnModuleInit {
       update: { reason, error: error instanceof Error ? error.message : undefined },
     });
   }
-  async onModuleInit() { await this.seedPlatformWallet(); }
+  async onModuleInit() {
+    await this.seedPlatformWallet();
+    await this.seedEscrowWallet();
+  }
   async provision(userId: string) {
     return this.prisma.$transaction(async (tx) => {
       const existing = await tx.wallet.findUnique({ where: { userId } });
@@ -36,4 +39,11 @@ export class WalletProvisioningService implements OnModuleInit {
     }, { isolationLevel: 'Serializable' });
   }
   async seedPlatformWallet() { return this.prisma.wallet.upsert({ where: { systemKey: 'PLATFORM_FEES' }, create: { systemKey: 'PLATFORM_FEES' }, update: {} }); }
+  async seedEscrowWallet() {
+    return this.prisma.wallet.upsert({
+      where: { systemKey: 'ORDER_ESCROW' },
+      create: { systemKey: 'ORDER_ESCROW' },
+      update: {},
+    });
+  }
 }

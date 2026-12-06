@@ -123,6 +123,25 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
     await channel.waitForConfirms();
   };
 
+  const payOrder = async (orderId: string) => {
+    const paymentId = randomUUID();
+    await publish('payment.succeeded', {
+      eventId: paymentId,
+      eventType: 'payment.succeeded',
+      orderId,
+      payload: { orderId },
+    });
+    await waitFor(
+      async () => (await orders.order.findUnique({ where: { id: orderId } }))?.paymentState === 'paid',
+      'order paymentState paid',
+    );
+    await waitFor(
+      async () => (await tracking.trackingEvent.count({ where: { eventId: paymentId } })) === 1,
+      'payment timeline',
+    );
+    return paymentId;
+  };
+
   beforeAll(async () => {
     privateKey = readFileSync(privateKeyPath!, 'utf8');
     await orders.$connect();
@@ -174,6 +193,11 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
       const saved = await tracking.trackingEvent.findUniqueOrThrow({ where: { eventId: confirmed.id } });
       await waitFor(async () => stream.includes(`id: ${saved.id}`), 'Gateway SSE confirmation');
 
+      // HG-99: customer pays upfront before the worker starts execution.
+      await payOrder(f.orderId);
+      const paid = await gatewayGet(`/api/v1/tracking/requests/${f.serviceRequestId}/summary`, f.customerId);
+      expect(paid.payment.status).toBe('succeeded');
+
       await requestOrder(`/api/v1/orders/${f.orderId}/start`, 'POST', f.workerId, 'worker');
       await assertTransition(f.orderId, 'confirmed', 'in_progress');
       await requestOrder(`/api/v1/orders/${f.orderId}/evidence`, 'POST', f.workerId, 'worker', {
@@ -190,13 +214,8 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
       expect(completed.id).toBeTruthy();
       const summary = await gatewayGet(`/api/v1/tracking/requests/${f.serviceRequestId}/summary`, f.customerId);
       expect(summary.currentPhase).toBe('COMPLETED');
+      expect(summary.payment.status).toBe('succeeded');
       expect(await orders.outboxEvent.count({ where: { aggregateId: f.orderId, eventType: { in: ['order.confirmed', 'order.started', 'order.finished'] } } })).toBe(0);
-
-      const paymentId = randomUUID();
-      await publish('payment.succeeded', { eventId: paymentId, eventType: 'payment.succeeded', orderId: f.orderId, payload: { orderId: f.orderId } });
-      await waitFor(async () => (await tracking.trackingEvent.count({ where: { eventId: paymentId } })) === 1, 'payment timeline');
-      const paid = await gatewayGet(`/api/v1/tracking/requests/${f.serviceRequestId}/summary`, f.customerId);
-      expect(paid.payment.status).toBe('succeeded');
 
       await publish('order.status.changed', {
         ...confirmed.payload as object, eventId: confirmed.id, eventType: 'order.status.changed',
@@ -213,6 +232,7 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
   it('tracks rework, dispute and cancellation from real Order API actions', async () => {
     const rework = await createOrder();
     await requestOrder(`/api/v1/orders/${rework.orderId}/confirm-readiness`, 'POST', rework.workerId, 'worker');
+    await payOrder(rework.orderId);
     await requestOrder(`/api/v1/orders/${rework.orderId}/start`, 'POST', rework.workerId, 'worker');
     await requestOrder(`/api/v1/orders/${rework.orderId}/evidence`, 'POST', rework.workerId, 'worker', {
       mediaType: 'image', mediaUrl: 'https://res.cloudinary.com/hg64-test/image/upload/rework.jpg',
@@ -225,6 +245,7 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
 
     const dispute = await createOrder();
     await requestOrder(`/api/v1/orders/${dispute.orderId}/confirm-readiness`, 'POST', dispute.workerId, 'worker');
+    await payOrder(dispute.orderId);
     await requestOrder(`/api/v1/orders/${dispute.orderId}/start`, 'POST', dispute.workerId, 'worker');
     await requestOrder(`/api/v1/orders/${dispute.orderId}/dispute`, 'POST', dispute.customerId, 'customer', { reason: 'Work caused additional damage' });
     await assertTransition(dispute.orderId, 'in_progress', 'disputed');
