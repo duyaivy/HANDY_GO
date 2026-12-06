@@ -251,6 +251,20 @@ export class ReviewsAdminService {
     const formattedNote = this.formatModerationNote(dto);
 
     const result = await this.db.$transaction(async (tx) => {
+      const initialReview = await tx.workerReview.findUnique({
+        where: { id: reviewId },
+        select: { id: true, workerUserId: true },
+      });
+
+      if (!initialReview) {
+        throw new NotFoundException('Không tìm thấy đánh giá');
+      }
+
+      // P1-01: Khóa worker_profiles trước khi sửa review và tính lại aggregate,
+      // cùng thứ tự lock với createReview/updateReview (P1-HG-68).
+      await this.lockWorkerProfileForUpdate(tx, initialReview.workerUserId);
+
+      // Đọc lại trạng thái mới nhất sau khi có khóa để previousStatus chính xác
       const existing = await tx.workerReview.findUnique({
         where: { id: reviewId },
       });
@@ -347,34 +361,9 @@ export class ReviewsAdminService {
       where.status = query.status;
     }
 
-    if (query.rating !== undefined) {
-      where.rating = query.rating;
-    } else {
-      const ratingFilter: Prisma.IntFilter = {};
-      if (query.sentiment === ReviewSentiment.NEGATIVE) {
-        ratingFilter.lte = NEGATIVE_MAX_RATING;
-      } else if (query.sentiment === ReviewSentiment.NEUTRAL) {
-        ratingFilter.equals = NEUTRAL_RATING;
-      } else if (query.sentiment === ReviewSentiment.POSITIVE) {
-        ratingFilter.gte = POSITIVE_MIN_RATING;
-      }
-
-      if (query.minRating !== undefined) {
-        ratingFilter.gte =
-          ratingFilter.gte !== undefined
-            ? Math.max(ratingFilter.gte, query.minRating)
-            : query.minRating;
-      }
-      if (query.maxRating !== undefined) {
-        ratingFilter.lte =
-          ratingFilter.lte !== undefined
-            ? Math.min(ratingFilter.lte, query.maxRating)
-            : query.maxRating;
-      }
-
-      if (Object.keys(ratingFilter).length > 0) {
-        where.rating = ratingFilter;
-      }
+    const ratingFilter = this.buildRatingFilter(query);
+    if (ratingFilter !== undefined) {
+      where.rating = ratingFilter;
     }
 
     if (query.workerUserId) {
@@ -416,19 +405,91 @@ export class ReviewsAdminService {
     return where;
   }
 
+  private buildRatingFilter(
+    query: ListAdminReviewsDto,
+  ): number | Prisma.IntFilter | undefined {
+    let min = MIN_RATING_STAR;
+    let max = MAX_RATING_STAR;
+    let hasFilter = false;
+
+    if (query.sentiment === ReviewSentiment.NEGATIVE) {
+      max = Math.min(max, NEGATIVE_MAX_RATING);
+      hasFilter = true;
+    } else if (query.sentiment === ReviewSentiment.NEUTRAL) {
+      min = Math.max(min, NEUTRAL_RATING);
+      max = Math.min(max, NEUTRAL_RATING);
+      hasFilter = true;
+    } else if (query.sentiment === ReviewSentiment.POSITIVE) {
+      min = Math.max(min, POSITIVE_MIN_RATING);
+      hasFilter = true;
+    }
+
+    if (query.minRating !== undefined) {
+      min = Math.max(min, query.minRating);
+      hasFilter = true;
+    }
+    if (query.maxRating !== undefined) {
+      max = Math.min(max, query.maxRating);
+      hasFilter = true;
+    }
+    if (query.rating !== undefined) {
+      min = Math.max(min, query.rating);
+      max = Math.min(max, query.rating);
+      hasFilter = true;
+    }
+
+    if (!hasFilter) {
+      return undefined;
+    }
+
+    if (min > max) {
+      throw new BadRequestException(
+        'Bộ lọc số sao và cảm xúc mâu thuẫn nhau (không có giá trị rating hợp lệ)',
+      );
+    }
+
+    if (min === max) {
+      return min;
+    }
+
+    return { gte: min, lte: max };
+  }
+
+  private async lockWorkerProfileForUpdate(
+    tx: Prisma.TransactionClient,
+    workerUserId: string,
+  ): Promise<void> {
+    if (typeof tx.$queryRaw !== 'function') {
+      return;
+    }
+    try {
+      await tx.$queryRaw`SELECT id FROM user_trust_service.worker_profiles WHERE user_id = ${workerUserId}::uuid FOR UPDATE`;
+    } catch (err: any) {
+      if (
+        err?.code === '42P01' ||
+        (typeof err?.message === 'string' &&
+          err.message.includes('user_trust_service'))
+      ) {
+        await tx.$queryRaw`SELECT id FROM worker_profiles WHERE user_id = ${workerUserId}::uuid FOR UPDATE`;
+      } else {
+        throw err;
+      }
+    }
+  }
+
   private buildOrderBy(
     sortBy?: AdminReviewSortBy,
   ): Prisma.WorkerReviewOrderByWithRelationInput[] {
     if (sortBy === AdminReviewSortBy.OLDEST) {
-      return [{ createdAt: 'asc' }];
+      return [{ createdAt: 'asc' }, { id: 'asc' }];
     }
     if (sortBy === AdminReviewSortBy.HIGHEST_RATING) {
-      return [{ rating: 'desc' }, { createdAt: 'desc' }];
+      return [{ rating: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }];
     }
     if (sortBy === AdminReviewSortBy.LOWEST_RATING) {
-      return [{ rating: 'asc' }, { createdAt: 'desc' }];
+      return [{ rating: 'asc' }, { createdAt: 'desc' }, { id: 'desc' }];
     }
-    return [{ createdAt: 'desc' }];
+    return [{ createdAt: 'desc' }, { id: 'desc' }];
   }
 
   private resolveSentiment(rating: number): ReviewSentiment {

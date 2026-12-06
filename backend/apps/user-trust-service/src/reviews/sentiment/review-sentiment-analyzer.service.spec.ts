@@ -105,5 +105,25 @@ describe('ReviewSentimentAnalyzerService', () => {
     expect(res.confidence).toBe(0);
     expect(res.isSuspicious).toBe(false);
   });
+
+  it('does not leak negation across sentence or clause boundaries (P3-02)', () => {
+    const sentenceCase = analyzer.analyzeReview({
+      rating: 5,
+      comment: 'Không ẩu. Tốt.',
+    });
+    expect(sentenceCase.negatedTerms).toEqual(['ẩu']);
+    expect(sentenceCase.matchedPositiveTerms).toEqual(['không ẩu', 'tốt']);
+    expect(sentenceCase.matchedNegativeTerms).toEqual([]);
+    expect(sentenceCase.textSentiment).toBe(SentimentPolarity.POSITIVE);
+    expect(sentenceCase.score).toBe(3.5);
+
+    const commaCase = analyzer.analyzeReview({
+      rating: 3,
+      comment: 'Không tốt, nhưng nhanh.',
+    });
+    expect(commaCase.negatedTerms).toEqual(['tốt']);
+    expect(commaCase.matchedNegativeTerms).toEqual(['không tốt']);
+    expect(commaCase.matchedPositiveTerms).toEqual(['nhanh']);
+  });
 });
 

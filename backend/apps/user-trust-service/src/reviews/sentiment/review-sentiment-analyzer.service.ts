@@ -38,6 +38,7 @@ export interface ReviewAnalysisResult {
 const CONTACT_OR_LINK_REGEX =
   /https?:\/\/|www\.|(?:\b0[35789]\d{8}\b)|(?:\bzalo\b)/i;
 const REPEATED_CHAR_REGEX = /(.)\1{4,}/i;
+const CLAUSE_SPLIT_REGEX = /[.,!?;:\n\r]+/;
 const PUNCTUATION_REGEX = /[^\p{L}\p{N}\s]/gu;
 
 @Injectable()
@@ -90,48 +91,56 @@ export class ReviewSentimentAnalyzerService {
       };
     }
 
-    const tokens = this.tokenize(rawComment);
-    const normalizedText = tokens.join(' ');
+    const clauses = rawComment
+      .split(CLAUSE_SPLIT_REGEX)
+      .map((clause) => this.tokenize(clause))
+      .filter((clauseTokens) => clauseTokens.length > 0);
+    const normalizedText = clauses.flat().join(' ');
     const matchedPositiveTerms: string[] = [];
     const matchedNegativeTerms: string[] = [];
     const negatedTerms: string[] = [];
 
     let totalScore = 0;
     let matchCount = 0;
-    let index = 0;
 
-    while (index < tokens.length) {
-      const match = this.findLongestMatch(tokens, index);
-      if (!match) {
-        index += 1;
-        continue;
+    for (const tokens of clauses) {
+      let index = 0;
+
+      while (index < tokens.length) {
+        const match = this.findLongestMatch(tokens, index);
+        if (!match) {
+          index += 1;
+          continue;
+        }
+
+        const { entry, tokenLength } = match;
+        const isNegated = this.hasNegationBefore(tokens, index);
+        const intensifier = this.findIntensifierBefore(tokens, index);
+
+        let weight = entry.weight * intensifier;
+        if (isNegated) {
+          weight =
+            entry.weight > 0
+              ? -weight
+              : Math.abs(weight) * NEGATION_DAMPEN_FACTOR;
+          negatedTerms.push(entry.phrase);
+        }
+
+        totalScore += weight;
+        matchCount += 1;
+
+        if (weight > 0) {
+          matchedPositiveTerms.push(
+            isNegated ? `không ${entry.phrase}` : entry.phrase,
+          );
+        } else if (weight < 0) {
+          matchedNegativeTerms.push(
+            isNegated ? `không ${entry.phrase}` : entry.phrase,
+          );
+        }
+
+        index += tokenLength;
       }
-
-      const { entry, tokenLength } = match;
-      const isNegated = this.hasNegationBefore(tokens, index);
-      const intensifier = this.findIntensifierBefore(tokens, index);
-
-      let weight = entry.weight * intensifier;
-      if (isNegated) {
-        weight =
-          entry.weight > 0 ? -weight : Math.abs(weight) * NEGATION_DAMPEN_FACTOR;
-        negatedTerms.push(entry.phrase);
-      }
-
-      totalScore += weight;
-      matchCount += 1;
-
-      if (weight > 0) {
-        matchedPositiveTerms.push(
-          isNegated ? `không ${entry.phrase}` : entry.phrase,
-        );
-      } else if (weight < 0) {
-        matchedNegativeTerms.push(
-          isNegated ? `không ${entry.phrase}` : entry.phrase,
-        );
-      }
-
-      index += tokenLength;
     }
 
     const roundedScore = Number(totalScore.toFixed(2));

@@ -40,6 +40,7 @@ describe('ReviewsAdminService', () => {
 
   beforeEach(() => {
     txMock = {
+      $queryRaw: vi.fn().mockResolvedValue([{ id: 'wp-1' }]),
       workerReview: {
         findUnique: vi.fn().mockResolvedValue(sampleReview),
         update: vi.fn().mockResolvedValue({
@@ -106,10 +107,54 @@ describe('ReviewsAdminService', () => {
       expect.objectContaining({
         where: expect.objectContaining({
           status: AdminReviewStatus.PUBLISHED,
-          rating: { lte: 2 },
+          rating: { gte: 1, lte: 2 },
           OR: expect.any(Array),
         }),
-        orderBy: [{ rating: 'asc' }, { createdAt: 'desc' }],
+        orderBy: [{ rating: 'asc' }, { createdAt: 'desc' }, { id: 'desc' }],
+      }),
+    );
+  });
+
+  it('listReviews rejects contradictory rating + sentiment/range filters with 400 (P3-01)', async () => {
+    await expect(
+      service.listReviews({
+        rating: 5,
+        sentiment: ReviewSentiment.NEGATIVE,
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      service.listReviews({
+        sentiment: ReviewSentiment.POSITIVE,
+        maxRating: 2,
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('listReviews intersects compatible filters and uses id tie-breaker on all sort modes (P3-01, P3-03)', async () => {
+    await service.listReviews({
+      rating: 5,
+      sentiment: ReviewSentiment.POSITIVE,
+      sortBy: AdminReviewSortBy.OLDEST,
+    });
+    expect(dbMock.workerReview.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ rating: 5 }),
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      }),
+    );
+
+    await service.listReviews({ sortBy: AdminReviewSortBy.HIGHEST_RATING });
+    expect(dbMock.workerReview.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        orderBy: [{ rating: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
+      }),
+    );
+
+    await service.listReviews({ sortBy: AdminReviewSortBy.NEWEST });
+    expect(dbMock.workerReview.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       }),
     );
   });
@@ -167,13 +212,39 @@ describe('ReviewsAdminService', () => {
     );
   });
 
-  it('moderateReview hides false positive review, recalculates worker rating, and emits outbox event', async () => {
+  it('moderateReview hides false positive review, locks worker_profiles FOR UPDATE first, recalculates rating, and emits outbox event (P1-01)', async () => {
+    const callOrder: string[] = [];
+    txMock.$queryRaw.mockImplementation(async () => {
+      callOrder.push('lockWorkerProfile');
+      return [{ id: 'wp-1' }];
+    });
+    txMock.workerReview.findUnique
+      .mockResolvedValueOnce({ id: sampleReview.id, workerUserId: sampleReview.workerUserId })
+      .mockResolvedValueOnce({ ...sampleReview, status: AdminReviewStatus.FLAGGED });
+    txMock.workerReview.update.mockImplementation(async (args: any) => {
+      callOrder.push('updateReview');
+      return {
+        ...sampleReview,
+        ...args.data,
+        moderator: { id: 'admin-1', fullName: 'Admin', avatarUrl: null },
+      };
+    });
+    txMock.workerReview.aggregate.mockImplementation(async () => {
+      callOrder.push('aggregateReviews');
+      return { _avg: { rating: 4.0 }, _count: { rating: 2 } };
+    });
+
     const res = await service.moderateReview('admin-1', sampleReview.id, {
       status: AdminReviewStatus.HIDDEN,
       reasonType: ModerationReasonType.FALSE_POSITIVE,
       moderationNote: 'Seeding 5 sao sai sự thật',
     });
 
+    expect(callOrder).toEqual([
+      'lockWorkerProfile',
+      'updateReview',
+      'aggregateReviews',
+    ]);
     expect(res.statusCode).toBe(200);
     expect(res.workerStats).toEqual({ averageRating: 4, ratingCount: 2 });
     expect(txMock.workerReview.update).toHaveBeenCalledWith(
@@ -203,7 +274,7 @@ describe('ReviewsAdminService', () => {
         eventType: REVIEW_MODERATED_EVENT_TYPE,
         payload: expect.objectContaining({
           reviewId: sampleReview.id,
-          previousStatus: AdminReviewStatus.PUBLISHED,
+          previousStatus: AdminReviewStatus.FLAGGED,
           newStatus: AdminReviewStatus.HIDDEN,
           reasonType: ModerationReasonType.FALSE_POSITIVE,
           moderatedByUserId: 'admin-1',
