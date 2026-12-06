@@ -16,6 +16,7 @@ const {
   mockDeleteMutateAsync,
   mockDetailApi,
   mockUploadMutateAsync,
+  mockUseCategoryDetailQuery,
   mockUseServiceListQuery,
   mockUseServiceDetailQuery,
   mockToastError,
@@ -27,6 +28,7 @@ const {
   mockDeleteMutateAsync: vi.fn(),
   mockDetailApi: vi.fn(),
   mockUploadMutateAsync: vi.fn(),
+  mockUseCategoryDetailQuery: vi.fn(),
   mockUseServiceListQuery: vi.fn(),
   mockUseServiceDetailQuery: vi.fn(),
   mockToastError: vi.fn(),
@@ -56,6 +58,7 @@ vi.mock("../hooks/use-service-query-config", () => ({
 vi.mock("@/feature/catagories/hooks/use-categories", () => ({
   useCategoryListQuery: () => ({
     isPending: false,
+    dataUpdatedAt: 0,
     data: {
       data: [
         { id: "cat-1", name: "Điện lạnh" },
@@ -63,6 +66,7 @@ vi.mock("@/feature/catagories/hooks/use-categories", () => ({
       ],
     },
   }),
+  useCategoryDetailQuery: mockUseCategoryDetailQuery,
 }));
 
 vi.mock("@/feature/uploads/hooks/use-upload", () => ({
@@ -100,8 +104,20 @@ vi.mock("../hooks/use-services", () => ({
 }));
 
 const categories: ServiceCategory[] = [
-  { id: "cat-1", name: "Điện lạnh" },
-  { id: "cat-2", name: "Điện nước" },
+  {
+    id: "cat-1",
+    name: "Điện lạnh",
+    suggestionGroups: [
+      {
+        key: "issue",
+        label: "Tình trạng thiết bị",
+        descriptionPrefix: "Tình trạng",
+        selectionMode: "single",
+        options: ["Không lạnh / yếu lạnh", "Chảy nước"],
+      },
+    ],
+  },
+  { id: "cat-2", name: "Điện nước", suggestionGroups: null },
 ];
 
 const configuredService: ServiceItem = {
@@ -160,6 +176,14 @@ function renderWithQueryClient(ui: React.ReactElement, client?: QueryClient) {
 describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCreateMutateAsync.mockReset();
+    mockUpdateMutateAsync.mockReset();
+    mockUpdateStatusMutateAsync.mockReset();
+    mockDeleteMutateAsync.mockReset();
+    mockDetailApi.mockReset();
+    mockUploadMutateAsync.mockReset();
+    mockToastError.mockReset();
+    mockRouterReplace.mockReset();
     mockUseServiceListQuery.mockReturnValue({
       isPending: false,
       isError: false,
@@ -172,9 +196,16 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
         meta: { total: 3, page: 1, limit: 10, totalPages: 1 },
       },
     });
+    mockUseCategoryDetailQuery.mockReturnValue({
+      isPending: false,
+      isError: false,
+      dataUpdatedAt: 0,
+      data: undefined,
+    });
     mockUseServiceDetailQuery.mockReturnValue({
       isPending: false,
       isError: false,
+      dataUpdatedAt: 0,
       data: undefined,
     });
   });
@@ -356,7 +387,7 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
       ) as HTMLInputElement;
 
       fireEvent.change(nameInput, { target: { value: "Sửa điều hòa" } });
-      fireEvent.change(screen.getByLabelText(/Danh mục/i), {
+      fireEvent.change(screen.getByRole("combobox", { name: /Danh mục/i }), {
         target: { value: "cat-1" },
       });
       fireEvent.change(descInput, { target: { value: "Mô tả chi tiết" } });
@@ -405,7 +436,7 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
       fireEvent.change(screen.getByLabelText(/Tên dịch vụ/i), {
         target: { value: "Bảo trì định kỳ" },
       });
-      fireEvent.change(screen.getByLabelText(/Danh mục/i), {
+      fireEvent.change(screen.getByRole("combobox", { name: /Danh mục/i }), {
         target: { value: "cat-1" },
       });
       fireEvent.click(screen.getByLabelText("Disabled"));
@@ -422,6 +453,7 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
         description: null,
         iconUrl: null,
         isActive: false,
+        suggestionGroups: null,
       });
       expect("basePriceMin" in sentPayload).toBe(false);
       expect("basePriceMax" in sentPayload).toBe(false);
@@ -436,7 +468,7 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
       fireEvent.change(screen.getByLabelText(/Tên dịch vụ/i), {
         target: { value: "Sửa máy lạnh" },
       });
-      fireEvent.change(screen.getByLabelText(/Danh mục/i), {
+      fireEvent.change(screen.getByRole("combobox", { name: /Danh mục/i }), {
         target: { value: "cat-1" },
       });
 
@@ -487,7 +519,7 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
       fireEvent.change(screen.getByLabelText(/Tên dịch vụ/i), {
         target: { value: "Sửa điều hòa" },
       });
-      fireEvent.change(screen.getByLabelText(/Danh mục/i), {
+      fireEvent.change(screen.getByRole("combobox", { name: /Danh mục/i }), {
         target: { value: "cat-1" },
       });
       fireEvent.change(screen.getByLabelText(/Giá báo tối thiểu/i), {
@@ -510,6 +542,7 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
         isActive: true,
         basePriceMin: 150000,
         basePriceMax: 450000,
+        suggestionGroups: null,
       });
       expect(onClose).toHaveBeenCalledTimes(1);
     });
@@ -545,7 +578,7 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
       fireEvent.change(screen.getByLabelText(/Tên dịch vụ/i), {
         target: { value: "Dịch vụ thử" },
       });
-      fireEvent.change(screen.getByLabelText(/Danh mục/i), {
+      fireEvent.change(screen.getByRole("combobox", { name: /Danh mục/i }), {
         target: { value: "cat-1" },
       });
       fireEvent.change(screen.getByLabelText(/Giá báo tối thiểu/i), {
@@ -1320,6 +1353,1108 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
         body: { iconUrl: "https://cdn.example.com/icon-b.png" },
       });
       expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("Service suggestionGroups inherit vs override UI (HG-95)", () => {
+    it("shows inherited parent category preview on AddServiceModal and supports JSON quick-paste override", async () => {
+      const onClose = vi.fn();
+      mockCreateMutateAsync.mockResolvedValueOnce({ payload: { data: {} } });
+
+      renderWithQueryClient(
+        <AddServiceModal isOpen onClose={onClose} categories={categories} />,
+      );
+
+      fireEvent.change(screen.getByLabelText(/Tên dịch vụ/i), {
+        target: { value: "Sửa máy lạnh inverter" },
+      });
+      fireEvent.change(screen.getByRole("combobox", { name: /Danh mục/i }), {
+        target: { value: "cat-1" },
+      });
+      fireEvent.change(screen.getByLabelText(/Giá báo tối thiểu/i), {
+        target: { value: "150000" },
+      });
+      fireEvent.change(screen.getByLabelText(/Giá tham khảo tối đa/i), {
+        target: { value: "450000" },
+      });
+
+      expect(
+        screen.getByText(/Đang kế thừa từ danh mục: Điện lạnh/i),
+      ).toBeInTheDocument();
+      expect(screen.getByText("Không lạnh / yếu lạnh")).toBeInTheDocument();
+
+      fireEvent.click(
+        screen.getByRole("radio", { name: "Cấu hình riêng" }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: /Dán JSON/i }));
+      fireEvent.change(screen.getByLabelText(/Dán mảng JSON suggestionGroups/i), {
+        target: {
+          value: JSON.stringify([
+            {
+              key: "severity",
+              label: "Mức độ",
+              descriptionPrefix: "Mức độ",
+              selectionMode: "multiple",
+              options: ["Bình thường", "Khẩn cấp"],
+            },
+          ]),
+        },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Áp dụng JSON" }));
+
+      expect(screen.getByText("Khẩn cấp")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Thêm dịch vụ" }));
+      await waitFor(() => {
+        expect(mockCreateMutateAsync).toHaveBeenCalledTimes(1);
+      });
+
+      expect(mockCreateMutateAsync.mock.calls[0][0].suggestionGroups).toEqual([
+        {
+          key: "severity",
+          label: "Mức độ",
+          descriptionPrefix: "Mức độ",
+          selectionMode: "multiple",
+          options: ["Bình thường", "Khẩn cấp"],
+        },
+      ]);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("sends suggestionGroups: null in PATCH when clicking 'Dùng mặc định danh mục' on EditServiceModal", async () => {
+      const onClose = vi.fn();
+      mockUpdateMutateAsync.mockResolvedValueOnce({ payload: { data: {} } });
+
+      const overriddenService: ServiceItem = {
+        ...configuredService,
+        suggestionGroups: [
+          {
+            key: "issue",
+            label: "Lỗi riêng",
+            selectionMode: "single",
+            options: ["Lỗi bo mạch"],
+          },
+        ],
+      };
+
+      renderWithQueryClient(
+        <EditServiceModal
+          isOpen
+          onClose={onClose}
+          service={overriddenService}
+          categories={categories}
+        />,
+      );
+
+      expect(screen.getByDisplayValue("Lỗi riêng")).toBeInTheDocument();
+      expect(screen.getByText("Lỗi bo mạch")).toBeInTheDocument();
+
+      fireEvent.click(
+        screen.getByRole("radio", { name: "Mặc định danh mục" }),
+      );
+
+      expect(
+        screen.getByText(/Đang kế thừa từ danh mục: Điện lạnh/i),
+      ).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+
+      await waitFor(() => {
+        expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1);
+      });
+
+      expect(mockUpdateMutateAsync.mock.calls[0][0]).toEqual({
+        id: overriddenService.id,
+        body: { suggestionGroups: null },
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("displays inherited vs overridden suggestionGroups status in DetailServiceModal", () => {
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isError: false,
+        data: {
+          ...configuredService,
+          suggestionGroups: null,
+          category: {
+            id: "cat-1",
+            name: "Điện lạnh",
+            imageUrl: null,
+            suggestionGroups: categories[0].suggestionGroups,
+          },
+        },
+      });
+
+      const { rerender } = renderWithQueryClient(
+        <DetailServiceModal
+          isOpen
+          onClose={vi.fn()}
+          service={configuredService}
+          categories={categories}
+          onEdit={vi.fn()}
+        />,
+      );
+
+      expect(
+        screen.getByText("Đang kế thừa từ danh mục"),
+      ).toBeInTheDocument();
+      expect(screen.getByText("Không lạnh / yếu lạnh")).toBeInTheDocument();
+
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isError: false,
+        data: {
+          ...configuredService,
+          suggestionGroups: [
+            {
+              key: "custom_group",
+              label: "Nhóm riêng",
+              selectionMode: "multiple",
+              options: ["Chip riêng"],
+            },
+          ],
+        },
+      });
+
+      rerender(
+        <QueryClientProvider client={new QueryClient()}>
+          <DetailServiceModal
+            isOpen
+            onClose={vi.fn()}
+            service={configuredService}
+            categories={categories}
+            onEdit={vi.fn()}
+          />
+        </QueryClientProvider>,
+      );
+
+      expect(screen.getByText("Cấu hình riêng")).toBeInTheDocument();
+      expect(screen.getByText("Chip riêng")).toBeInTheDocument();
+    });
+
+    it("does not fall back to stale categories list when serviceDetail.category.suggestionGroups is explicitly null", () => {
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isError: false,
+        data: {
+          ...configuredService,
+          suggestionGroups: null,
+          category: {
+            id: "cat-1",
+            name: "Điện lạnh",
+            imageUrl: null,
+            suggestionGroups: null,
+          },
+        },
+      });
+
+      renderWithQueryClient(
+        <DetailServiceModal
+          isOpen
+          onClose={vi.fn()}
+          service={configuredService}
+          categories={categories}
+          onEdit={vi.fn()}
+        />,
+      );
+
+      expect(
+        screen.getByText("Đang kế thừa từ danh mục"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("Danh mục cha chưa cấu hình bộ gợi ý mặc định."),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText("Không lạnh / yếu lạnh"),
+      ).not.toBeInTheDocument();
+    });
+
+    it("blocks EditServiceModal submit on pending chip input even without other changes", async () => {
+      const onCloseEdit = vi.fn();
+      mockUpdateMutateAsync.mockResolvedValueOnce({ payload: { data: {} } });
+
+      const overriddenService: ServiceItem = {
+        ...configuredService,
+        suggestionGroups: [
+          {
+            key: "issue",
+            label: "Lỗi riêng",
+            selectionMode: "single",
+            options: ["Lỗi bo mạch"],
+          },
+        ],
+      };
+
+      renderWithQueryClient(
+        <EditServiceModal
+          isOpen
+          onClose={onCloseEdit}
+          service={overriddenService}
+          categories={categories}
+        />,
+      );
+
+      // Type a pending chip without clicking "Thêm", without other field changes
+      const editChipInput = screen.getByLabelText(/Danh sách lựa chọn/i);
+      fireEvent.change(editChipInput, { target: { value: "Chập điện" } });
+      fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+
+      expect(mockUpdateMutateAsync).not.toHaveBeenCalled();
+      expect(onCloseEdit).not.toHaveBeenCalled();
+      expect(
+        screen.getByText(/Nhóm thứ 1 còn chip gợi ý chưa được thêm/i),
+      ).toBeInTheDocument();
+      expect(editChipInput).toHaveValue("Chập điện");
+
+      // Commit chip with Enter then submit succeeds with updated chip list
+      fireEvent.keyDown(editChipInput, { key: "Enter" });
+      fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+
+      await waitFor(() => {
+        expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1);
+      });
+      expect(mockUpdateMutateAsync.mock.calls[0][0].body.suggestionGroups).toEqual([
+        {
+          key: "issue",
+          label: "Lỗi riêng",
+          selectionMode: "single",
+          options: ["Lỗi bo mạch", "Chập điện"],
+        },
+      ]);
+      expect(onCloseEdit).toHaveBeenCalledTimes(1);
+    });
+
+    it("blocks AddServiceModal submit on pending chip in custom mode and ignores it when switching to inherit", async () => {
+      const onCloseAdd = vi.fn();
+      mockCreateMutateAsync.mockResolvedValueOnce({ payload: { data: {} } });
+
+      renderWithQueryClient(
+        <AddServiceModal isOpen onClose={onCloseAdd} categories={categories} />,
+      );
+
+      fireEvent.change(screen.getByLabelText(/Tên dịch vụ/i), {
+        target: { value: "Bảo trì tủ lạnh" },
+      });
+      fireEvent.change(screen.getByRole("combobox", { name: /Danh mục/i }), {
+        target: { value: "cat-1" },
+      });
+      fireEvent.change(screen.getByLabelText(/Giá báo tối thiểu/i), {
+        target: { value: "100000" },
+      });
+      fireEvent.change(screen.getByLabelText(/Giá tham khảo tối đa/i), {
+        target: { value: "200000" },
+      });
+
+      fireEvent.click(
+        screen.getByRole("radio", { name: "Cấu hình riêng" }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: /Thêm nhóm gợi ý/i }));
+      fireEvent.change(screen.getByLabelText(/Tên nhóm \*/i), {
+        target: { value: "Tình trạng" },
+      });
+      fireEvent.change(screen.getByLabelText(/Mã nhóm \(Key\)/i), {
+        target: { value: "issue" },
+      });
+      fireEvent.change(screen.getByLabelText(/Danh sách lựa chọn/i), {
+        target: { value: "Không đông đá" },
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Thêm dịch vụ" }));
+      expect(mockCreateMutateAsync).not.toHaveBeenCalled();
+      expect(
+        screen.getByText(/Nhóm thứ 1 còn chip gợi ý chưa được thêm/i),
+      ).toBeInTheDocument();
+
+      // Switch back to inherit -> should clear block and submit suggestionGroups: null
+      fireEvent.click(
+        screen.getByRole("radio", { name: "Mặc định danh mục" }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Thêm dịch vụ" }));
+
+      await waitFor(() => {
+        expect(mockCreateMutateAsync).toHaveBeenCalledTimes(1);
+      });
+      expect(mockCreateMutateAsync.mock.calls[0][0].suggestionGroups).toBeNull();
+      expect(onCloseAdd).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps inherited preview consistent across DetailServiceModal and EditServiceModal (P2-06)", () => {
+      const freshGroupsB = [
+        {
+          key: "issue",
+          label: "Nhóm mới từ API",
+          selectionMode: "single" as const,
+          options: ["Option B mới nhất"],
+        },
+      ];
+      const freshDetail: ServiceItem = {
+        ...configuredService,
+        suggestionGroups: null,
+        category: {
+          id: "cat-1",
+          name: "Điện lạnh",
+          imageUrl: null,
+          suggestionGroups: freshGroupsB,
+        },
+      };
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isError: false,
+        dataUpdatedAt: 2000,
+        data: freshDetail,
+      });
+
+      const onEdit = vi.fn();
+      const { unmount } = renderWithQueryClient(
+        <DetailServiceModal
+          isOpen
+          onClose={vi.fn()}
+          service={configuredService}
+          categories={categories}
+          categoriesUpdatedAt={1000}
+          onEdit={onEdit}
+        />,
+      );
+
+      expect(screen.getByText("Option B mới nhất")).toBeInTheDocument();
+      expect(screen.queryByText("Không lạnh / yếu lạnh")).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Chỉnh sửa" }));
+      expect(onEdit).toHaveBeenCalledWith(freshDetail);
+      unmount();
+
+      // Open EditServiceModal with Detail's service and older categories cache (A)
+      renderWithQueryClient(
+        <EditServiceModal
+          isOpen
+          onClose={vi.fn()}
+          service={freshDetail}
+          categories={categories}
+          categoriesUpdatedAt={1000}
+        />,
+      );
+
+      expect(screen.getByText("Option B mới nhất")).toBeInTheDocument();
+      expect(screen.queryByText("Không lạnh / yếu lạnh")).not.toBeInTheDocument();
+    });
+
+    it("uses newer category data over older service snapshot, respects explicit null, and updates preview on category switch (P2-06)", () => {
+      // 1. Detail explicitly sets category.suggestionGroups: null while cache has A -> Edit shows empty
+      const clearedCategoryService: ServiceItem = {
+        ...configuredService,
+        suggestionGroups: null,
+        category: {
+          id: "cat-1",
+          name: "Điện lạnh",
+          imageUrl: null,
+          suggestionGroups: null,
+        },
+      };
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isError: false,
+        dataUpdatedAt: 2000,
+        data: clearedCategoryService,
+      });
+
+      const { unmount } = renderWithQueryClient(
+        <EditServiceModal
+          isOpen
+          onClose={vi.fn()}
+          service={clearedCategoryService}
+          categories={categories}
+          categoriesUpdatedAt={1000}
+        />,
+      );
+      expect(
+        screen.getByText(/Danh mục cha chưa cấu hình bộ gợi ý mặc định/i),
+      ).toBeInTheDocument();
+      expect(screen.queryByText("Không lạnh / yếu lạnh")).not.toBeInTheDocument();
+      unmount();
+
+      // 2. Category list / categoryDetail is NEWER (3000 > 2000) -> newer category C wins
+      const newerCategories: ServiceCategory[] = [
+        {
+          id: "cat-1",
+          name: "Điện lạnh",
+          suggestionGroups: [
+            {
+              key: "severity",
+              label: "Cập nhật mới",
+              selectionMode: "single",
+              options: ["Chip C mới hơn"],
+            },
+          ],
+        },
+        {
+          id: "cat-2",
+          name: "Điện nước",
+          suggestionGroups: [
+            {
+              key: "pipe",
+              label: "Ống nước",
+              selectionMode: "single",
+              options: ["Rò rỉ ống"],
+            },
+          ],
+        },
+      ];
+      mockUseCategoryDetailQuery.mockImplementation((catId?: string) => ({
+        isPending: false,
+        isError: false,
+        dataUpdatedAt: catId ? 3000 : 0,
+        data: newerCategories.find((c) => c.id === catId),
+      }));
+
+      renderWithQueryClient(
+        <EditServiceModal
+          isOpen
+          onClose={vi.fn()}
+          service={clearedCategoryService}
+          categories={newerCategories}
+          categoriesUpdatedAt={3000}
+        />,
+      );
+
+      expect(screen.getByText("Chip C mới hơn")).toBeInTheDocument();
+
+      // 3. Switching to another category updates preview to target category (cat-2)
+      fireEvent.change(screen.getByRole("combobox", { name: /Danh mục/i }), {
+        target: { value: "cat-2" },
+      });
+      expect(screen.getByText("Rò rỉ ống")).toBeInTheDocument();
+      expect(screen.queryByText("Chip C mới hơn")).not.toBeInTheDocument();
+    });
+
+    it("preserves draft custom groups and pending chip text when toggling source back before saving (P3-09)", async () => {
+      const onClose = vi.fn();
+      mockUpdateMutateAsync.mockResolvedValueOnce({ payload: { data: {} } });
+
+      renderWithQueryClient(
+        <EditServiceModal
+          isOpen
+          onClose={onClose}
+          service={{
+            ...configuredService,
+            suggestionGroups: [
+              {
+                key: "issue",
+                label: "Lỗi riêng",
+                selectionMode: "single",
+                options: ["Lỗi bo mạch"],
+              },
+            ],
+          }}
+          categories={categories}
+        />,
+      );
+
+      const chipInput = screen.getByLabelText(/Danh sách lựa chọn/i);
+      fireEvent.change(chipInput, { target: { value: "Chờ thêm" } });
+
+      // Toggle to inherit then back to custom -> pending chip restored
+      fireEvent.click(
+        screen.getByRole("radio", { name: "Mặc định danh mục" }),
+      );
+      fireEvent.click(
+        screen.getByRole("radio", { name: "Cấu hình riêng" }),
+      );
+      expect(screen.getByLabelText(/Danh sách lựa chọn/i)).toHaveValue(
+        "Chờ thêm",
+      );
+
+      // Toggle back to inherit and save -> submits suggestionGroups: null without blocking
+      fireEvent.click(
+        screen.getByRole("radio", { name: "Mặc định danh mục" }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+
+      await waitFor(() => {
+        expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1);
+      });
+      expect(mockUpdateMutateAsync.mock.calls[0][0].body).toEqual({
+        suggestionGroups: null,
+      });
+    });
+
+    it("blocks EditServiceModal and AddServiceModal submit when JSON is pasted without clicking 'Áp dụng JSON' (P2-01)", async () => {
+      const onCloseEdit = vi.fn();
+      mockUpdateMutateAsync.mockResolvedValueOnce({ payload: { data: {} } });
+
+      const pendingJson = JSON.stringify([
+        {
+          key: "severity",
+          label: "Mức độ mới",
+          selectionMode: "multiple",
+          options: ["Khẩn cấp"],
+        },
+      ]);
+
+      const { unmount } = renderWithQueryClient(
+        <EditServiceModal
+          isOpen
+          onClose={onCloseEdit}
+          service={{
+            ...configuredService,
+            suggestionGroups: [
+              {
+                key: "issue",
+                label: "Lỗi riêng",
+                selectionMode: "single",
+                options: ["Lỗi bo mạch"],
+              },
+            ],
+          }}
+          categories={categories}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: /Dán JSON/i }));
+      const editTextarea = screen.getByLabelText(/Dán mảng JSON suggestionGroups/i);
+      fireEvent.change(editTextarea, { target: { value: pendingJson } });
+
+      // No other field changes -> must still block BEFORE no-changes early-return
+      fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+
+      expect(mockUpdateMutateAsync).not.toHaveBeenCalled();
+      expect(onCloseEdit).not.toHaveBeenCalled();
+      expect(editTextarea).toHaveValue(pendingJson);
+      expect(screen.getAllByText(/chưa bấm "Áp dụng JSON"/i).length).toBeGreaterThanOrEqual(1);
+
+      // Apply JSON and submit -> updates service with applied JSON
+      fireEvent.click(screen.getByRole("button", { name: "Áp dụng JSON" }));
+      fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+
+      await waitFor(() => {
+        expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1);
+      });
+      expect(mockUpdateMutateAsync.mock.calls[0][0].body.suggestionGroups).toEqual([
+        {
+          key: "severity",
+          label: "Mức độ mới",
+          selectionMode: "multiple",
+          options: ["Khẩn cấp"],
+        },
+      ]);
+      unmount();
+
+      // AddServiceModal: unapplied JSON blocks in custom mode, ignores on switch to inherit
+      const onCloseAdd = vi.fn();
+      mockCreateMutateAsync.mockResolvedValueOnce({ payload: { data: {} } });
+
+      renderWithQueryClient(
+        <AddServiceModal isOpen onClose={onCloseAdd} categories={categories} />,
+      );
+
+      fireEvent.change(screen.getByLabelText(/Tên dịch vụ/i), {
+        target: { value: "Sửa máy giặt" },
+      });
+      fireEvent.change(screen.getByRole("combobox", { name: /Danh mục/i }), {
+        target: { value: "cat-1" },
+      });
+      fireEvent.change(screen.getByLabelText(/Giá báo tối thiểu/i), {
+        target: { value: "100000" },
+      });
+      fireEvent.change(screen.getByLabelText(/Giá tham khảo tối đa/i), {
+        target: { value: "250000" },
+      });
+      fireEvent.click(screen.getByRole("radio", { name: "Cấu hình riêng" }));
+      fireEvent.click(screen.getByRole("button", { name: /Dán JSON/i }));
+      fireEvent.change(screen.getByLabelText(/Dán mảng JSON suggestionGroups/i), {
+        target: { value: pendingJson },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Thêm dịch vụ" }));
+
+      expect(mockCreateMutateAsync).not.toHaveBeenCalled();
+      expect(screen.getAllByText(/chưa bấm "Áp dụng JSON"/i).length).toBeGreaterThanOrEqual(1);
+
+      fireEvent.click(screen.getByRole("radio", { name: "Mặc định danh mục" }));
+      fireEvent.click(screen.getByRole("button", { name: "Thêm dịch vụ" }));
+
+      await waitFor(() => {
+        expect(mockCreateMutateAsync).toHaveBeenCalledTimes(1);
+      });
+      expect(mockCreateMutateAsync.mock.calls[0][0].suggestionGroups).toBeNull();
+    });
+
+    it("syncs latest own suggestionGroups from serviceDetailQuery without losing dirty user edits, and blocks initial detail error/loading (P2-02)", async () => {
+      const listServiceA: ServiceItem = {
+        ...configuredService,
+        suggestionGroups: [
+          {
+            key: "issue",
+            label: "Nhóm từ list A",
+            selectionMode: "single",
+            options: ["Chip A"],
+          },
+        ],
+      };
+      const serverDetailB: ServiceItem = {
+        ...configuredService,
+        name: "Sửa máy lạnh (server mới)",
+        suggestionGroups: [
+          {
+            key: "issue",
+            label: "Nhóm từ detail B",
+            selectionMode: "multiple",
+            options: ["Chip B1", "Chip B2"],
+          },
+        ],
+      };
+
+      // 1. Initial detail error blocks submit on stale list A and provides retry
+      const refetchDetail = vi.fn();
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isError: true,
+        dataUpdatedAt: 0,
+        data: undefined,
+        refetch: refetchDetail,
+      });
+
+      const { unmount } = renderWithQueryClient(
+        <EditServiceModal
+          isOpen
+          onClose={vi.fn()}
+          service={listServiceA}
+          categories={categories}
+        />,
+      );
+
+      expect(
+        screen.getByText(/Không thể tải dữ liệu dịch vụ mới nhất từ hệ thống/i),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Lưu thay đổi" })).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: "Thử lại" }));
+      expect(refetchDetail).toHaveBeenCalledTimes(1);
+      unmount();
+
+      // 2. Fresh detail B syncs unedited form state (replacing list A) so PATCH diffs against B
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isError: false,
+        dataUpdatedAt: 3000,
+        data: serverDetailB,
+      });
+      mockUpdateMutateAsync.mockResolvedValueOnce({ payload: { data: {} } });
+
+      const onCloseSynced = vi.fn();
+      const { unmount: unmount2 } = renderWithQueryClient(
+        <EditServiceModal
+          isOpen
+          onClose={onCloseSynced}
+          service={listServiceA}
+          categories={categories}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByDisplayValue("Nhóm từ detail B")).toBeInTheDocument();
+      });
+      expect(screen.getByText("Chip B1")).toBeInTheDocument();
+      expect(screen.queryByDisplayValue("Nhóm từ list A")).not.toBeInTheDocument();
+
+      // Edit only service name -> suggestionGroups matches B so minimal PATCH sends only name
+      fireEvent.change(screen.getByLabelText(/Tên dịch vụ/i), {
+        target: { value: "Sửa máy lạnh inverter V2" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+
+      await waitFor(() => {
+        expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1);
+      });
+      expect(mockUpdateMutateAsync.mock.calls[0][0].body).toEqual({
+        name: "Sửa máy lạnh inverter V2",
+      });
+      unmount2();
+
+      // 3. If user already edited name/suggestions before late detail B arrives, dirty edits are preserved
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isError: false,
+        dataUpdatedAt: 0,
+        data: undefined,
+      });
+
+      const { rerender } = renderWithQueryClient(
+        <EditServiceModal
+          isOpen
+          onClose={vi.fn()}
+          service={listServiceA}
+          categories={categories}
+        />,
+      );
+
+      fireEvent.change(screen.getByLabelText(/Tên dịch vụ/i), {
+        target: { value: "Tên admin đang gõ" },
+      });
+      fireEvent.change(screen.getByLabelText(/Danh sách lựa chọn/i), {
+        target: { value: "Chip admin đang nhập" },
+      });
+
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isError: false,
+        dataUpdatedAt: 4000,
+        data: serverDetailB,
+      });
+      rerender(
+        <QueryClientProvider client={new QueryClient()}>
+          <EditServiceModal
+            isOpen
+            onClose={vi.fn()}
+            service={listServiceA}
+            categories={categories}
+          />
+        </QueryClientProvider>,
+      );
+
+      expect(screen.getByLabelText(/Tên dịch vụ/i)).toHaveValue(
+        "Tên admin đang gõ",
+      );
+      expect(screen.getByLabelText(/Danh sách lựa chọn/i)).toHaveValue(
+        "Chip admin đang nhập",
+      );
+      // Still keeps listA draft since user had pending chip edits
+      expect(screen.getByDisplayValue("Nhóm từ list A")).toBeInTheDocument();
+    });
+
+    it("locks EditServiceModal while stale cache A is refetching, stays locked if initial refresh errors even with cache A, keeps confirmed session unlocked during background refetch, and resets on reopen/service switch (P2-02)", () => {
+      const cachedA: ServiceItem = {
+        ...configuredService,
+        suggestionGroups: [
+          {
+            key: "issue",
+            label: "Tình trạng A",
+            selectionMode: "single",
+            options: ["Không lạnh", "Kêu to"],
+          },
+        ],
+      };
+      const freshB: ServiceItem = {
+        ...configuredService,
+        suggestionGroups: [
+          {
+            key: "issue",
+            label: "Tình trạng B",
+            selectionMode: "single",
+            options: ["Không lạnh", "Kêu to", "Chảy nước"],
+          },
+        ],
+      };
+
+      const refetchMock = vi.fn();
+
+      // 1. Cached A + isFetching=true -> locks inputs and Save button, shows loading, no PATCH
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isFetching: true,
+        isError: false,
+        dataUpdatedAt: 1000,
+        data: cachedA,
+        refetch: refetchMock,
+      });
+
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+      });
+      const { rerender } = render(
+        <QueryClientProvider client={queryClient}>
+          <EditServiceModal
+            isOpen
+            onClose={vi.fn()}
+            service={configuredService}
+            categories={categories}
+          />
+        </QueryClientProvider>,
+      );
+
+      expect(mockUseServiceDetailQuery).toHaveBeenCalledWith(
+        configuredService.id,
+        true,
+        { refetchOnMount: "always" },
+      );
+      expect(
+        screen.getByText(/Đang đồng bộ dữ liệu dịch vụ mới nhất từ hệ thống/i),
+      ).toBeInTheDocument();
+      expect(screen.getByLabelText(/Tên dịch vụ/i)).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Lưu thay đổi" })).toBeDisabled();
+      fireEvent.submit(
+        screen.getByRole("button", { name: "Lưu thay đổi" }).closest("form")!,
+      );
+      expect(mockUpdateMutateAsync).not.toHaveBeenCalled();
+
+      // 2. Initial refresh errors while cache A is still present -> stay locked, show error + Retry
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isFetching: false,
+        isError: true,
+        dataUpdatedAt: 1000,
+        data: cachedA,
+        refetch: refetchMock,
+      });
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <EditServiceModal
+            isOpen
+            onClose={vi.fn()}
+            service={configuredService}
+            categories={categories}
+          />
+        </QueryClientProvider>,
+      );
+
+      expect(
+        screen.getByText(/Không thể tải dữ liệu dịch vụ mới nhất từ hệ thống/i),
+      ).toBeInTheDocument();
+      expect(screen.getByLabelText(/Tên dịch vụ/i)).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Lưu thay đổi" })).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: "Thử lại" }));
+      expect(refetchMock).toHaveBeenCalledTimes(1);
+
+      // 3. Retry in progress (isFetching=true) -> loading & still locked
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isFetching: true,
+        isError: false,
+        dataUpdatedAt: 1000,
+        data: cachedA,
+        refetch: refetchMock,
+      });
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <EditServiceModal
+            isOpen
+            onClose={vi.fn()}
+            service={configuredService}
+            categories={categories}
+          />
+        </QueryClientProvider>,
+      );
+      expect(screen.getByRole("button", { name: "Lưu thay đổi" })).toBeDisabled();
+      expect(
+        screen.getByText(/Đang đồng bộ dữ liệu dịch vụ mới nhất từ hệ thống/i),
+      ).toBeInTheDocument();
+
+      // 4. Retry succeeds with fresh B -> unlocks form and shows B
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isFetching: false,
+        isError: false,
+        dataUpdatedAt: 2000,
+        data: freshB,
+        refetch: refetchMock,
+      });
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <EditServiceModal
+            isOpen
+            onClose={vi.fn()}
+            service={configuredService}
+            categories={categories}
+          />
+        </QueryClientProvider>,
+      );
+
+      expect(screen.getByLabelText(/Tên dịch vụ/i)).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Lưu thay đổi" })).toBeEnabled();
+      expect(screen.getByDisplayValue("Tình trạng B")).toBeInTheDocument();
+      expect(screen.getByText("Chảy nước")).toBeInTheDocument();
+
+      // 5. User edits name; later background refetch (isFetching=true) must NOT lock or overwrite draft
+      fireEvent.change(screen.getByLabelText(/Tên dịch vụ/i), {
+        target: { value: "Tên đang chỉnh sửa" },
+      });
+
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isFetching: true,
+        isError: false,
+        dataUpdatedAt: 2000,
+        data: freshB,
+        refetch: refetchMock,
+      });
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <EditServiceModal
+            isOpen
+            onClose={vi.fn()}
+            service={configuredService}
+            categories={categories}
+          />
+        </QueryClientProvider>,
+      );
+
+      expect(screen.getByLabelText(/Tên dịch vụ/i)).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Lưu thay đổi" })).toBeEnabled();
+      expect(screen.getByLabelText(/Tên dịch vụ/i)).toHaveValue(
+        "Tên đang chỉnh sửa",
+      );
+
+      // 6. Close and reopen modal -> confirmation resets, so fetching again locks form
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <EditServiceModal
+            isOpen={false}
+            onClose={vi.fn()}
+            service={configuredService}
+            categories={categories}
+          />
+        </QueryClientProvider>,
+      );
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <EditServiceModal
+            isOpen
+            onClose={vi.fn()}
+            service={configuredService}
+            categories={categories}
+          />
+        </QueryClientProvider>,
+      );
+
+      expect(screen.getByRole("button", { name: "Lưu thay đổi" })).toBeDisabled();
+      expect(
+        screen.getByText(/Đang đồng bộ dữ liệu dịch vụ mới nhất từ hệ thống/i),
+      ).toBeInTheDocument();
+
+      // 7. Switching to another service id while confirmed also requires fresh confirmation
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isFetching: false,
+        isError: false,
+        dataUpdatedAt: 2000,
+        data: freshB,
+        refetch: refetchMock,
+      });
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <EditServiceModal
+            isOpen
+            onClose={vi.fn()}
+            service={configuredService}
+            categories={categories}
+          />
+        </QueryClientProvider>,
+      );
+      expect(screen.getByRole("button", { name: "Lưu thay đổi" })).toBeEnabled();
+
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isFetching: true,
+        isError: false,
+        dataUpdatedAt: 1000,
+        data: legacyDisabledService,
+        refetch: refetchMock,
+      });
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <EditServiceModal
+            isOpen
+            onClose={vi.fn()}
+            service={legacyDisabledService}
+            categories={categories}
+          />
+        </QueryClientProvider>,
+      );
+      expect(screen.getByRole("button", { name: "Lưu thay đổi" })).toBeDisabled();
+    });
+
+    it("distinguishes loading/error states vs explicit null for inherited preview (P3-01) and shows selectionMode in preview (P3-02)", () => {
+      const refetchParent = vi.fn();
+      const categoriesWithoutGroups: ServiceCategory[] = [
+        { id: "cat-1", name: "Điện lạnh" },
+      ];
+
+      // Loading state -> does NOT falsely show "Danh mục cha chưa cấu hình"
+      mockUseCategoryDetailQuery.mockReturnValue({
+        isPending: true,
+        isError: false,
+        dataUpdatedAt: 0,
+        data: undefined,
+        refetch: refetchParent,
+      });
+
+      const { unmount } = renderWithQueryClient(
+        <AddServiceModal
+          isOpen
+          onClose={vi.fn()}
+          categories={categoriesWithoutGroups}
+        />,
+      );
+
+      fireEvent.change(screen.getByRole("combobox", { name: /Danh mục/i }), {
+        target: { value: "cat-1" },
+      });
+      expect(
+        screen.getByText(/Đang tải bộ gợi ý mặc định từ danh mục cha/i),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText("Danh mục cha chưa cấu hình bộ gợi ý mặc định."),
+      ).not.toBeInTheDocument();
+      unmount();
+
+      // Error state -> shows error + retry button
+      mockUseCategoryDetailQuery.mockReturnValue({
+        isPending: false,
+        isError: true,
+        dataUpdatedAt: 0,
+        data: undefined,
+        refetch: refetchParent,
+      });
+
+      const { unmount: unmount2 } = renderWithQueryClient(
+        <EditServiceModal
+          isOpen
+          onClose={vi.fn()}
+          service={configuredService}
+          categories={categoriesWithoutGroups}
+        />,
+      );
+
+      expect(
+        screen.getByText(/Không thể tải bộ gợi ý mặc định từ danh mục cha/i),
+      ).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Thử lại" }));
+      expect(refetchParent).toHaveBeenCalledTimes(1);
+      unmount2();
+
+      // P3-02: preview shows selectionMode badge (Chọn một & Chọn nhiều)
+      mockUseServiceDetailQuery.mockReturnValue({
+        isPending: false,
+        isError: false,
+        dataUpdatedAt: 2000,
+        data: {
+          ...configuredService,
+          suggestionGroups: [
+            {
+              key: "issue",
+              label: "Tình trạng",
+              options: ["Không lạnh"],
+            },
+            {
+              key: "severity",
+              label: "Mức độ",
+              selectionMode: "multiple",
+              options: ["Khẩn cấp"],
+            },
+          ],
+        },
+      });
+
+      renderWithQueryClient(
+        <DetailServiceModal
+          isOpen
+          onClose={vi.fn()}
+          service={configuredService}
+          categories={categories}
+          onEdit={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByText("Chọn một")).toBeInTheDocument();
+      expect(screen.getByText("Chọn nhiều")).toBeInTheDocument();
     });
   });
 });

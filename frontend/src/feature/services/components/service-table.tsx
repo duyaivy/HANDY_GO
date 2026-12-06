@@ -78,14 +78,22 @@ export default function ServiceTable() {
 
   const {
     data: serviceData,
+    dataUpdatedAt: serviceListUpdatedAt,
     isPending,
     isError,
   } = useServiceListQuery(queryConfig);
-  const { data: categoryData, isPending: isCategoryPending } =
-    useCategoryListQuery({ page: "1", limit: "100" });
+  const {
+    data: categoryData,
+    dataUpdatedAt: categoryListUpdatedAt,
+    isPending: isCategoryPending,
+  } = useCategoryListQuery({ page: "1", limit: "100" });
 
   const categories: ServiceCategory[] = (categoryData?.data ?? []).map(
-    (category) => ({ id: category.id, name: category.name }),
+    (category) => ({
+      id: category.id,
+      name: category.name,
+      suggestionGroups: category.suggestionGroups,
+    }),
   );
 
   const services: ServiceItem[] = serviceData?.data ?? [];
@@ -948,6 +956,7 @@ export default function ServiceTable() {
           isOpen
           onClose={closeModal}
           categories={categories}
+          categoriesUpdatedAt={categoryListUpdatedAt}
         />
       )}
 
@@ -959,6 +968,8 @@ export default function ServiceTable() {
           onClose={closeModal}
           service={selectedService}
           categories={categories}
+          serviceUpdatedAt={serviceListUpdatedAt}
+          categoriesUpdatedAt={categoryListUpdatedAt}
           onServiceRefreshed={setSelectedService}
         />
       )}
@@ -971,6 +982,8 @@ export default function ServiceTable() {
           onClose={closeModal}
           service={selectedService}
           categories={categories}
+          serviceUpdatedAt={serviceListUpdatedAt}
+          categoriesUpdatedAt={categoryListUpdatedAt}
           onEdit={openEditModal}
         />
       )}

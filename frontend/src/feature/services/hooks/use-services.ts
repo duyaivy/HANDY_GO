@@ -78,7 +78,11 @@ export const useDeleteServiceMutation = () => {
     },
   });
 };
-export const useServiceDetailQuery = (id: string, enabled = true) =>
+export const useServiceDetailQuery = (
+  id: string,
+  enabled = true,
+  options?: { refetchOnMount?: boolean | "always" },
+) =>
   useQuery({
     queryKey: ["services", "detail", id],
     queryFn: async () => {
@@ -86,4 +90,7 @@ export const useServiceDetailQuery = (id: string, enabled = true) =>
       return response.payload.data;
     },
     enabled: enabled && !!id,
+    ...(options?.refetchOnMount !== undefined
+      ? { refetchOnMount: options.refetchOnMount }
+      : {}),
   });
