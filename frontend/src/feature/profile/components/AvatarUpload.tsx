@@ -38,6 +38,7 @@ import {
 } from "@/components/ui/alert-dialog";
 
 import {
+    useIsProfileMutating,
     useUploadAvatar,
     useRemoveAvatar,
 } from "../hooks/use-profile";
@@ -76,9 +77,12 @@ export default function AvatarUpload({
 
     const uploadAvatar = useUploadAvatar();
     const removeAvatar = useRemoveAvatar();
+    const isProfileMutating = useIsProfileMutating();
 
     const isProcessing =
-        uploadAvatar.isPending || removeAvatar.isPending;
+        uploadAvatar.isPending ||
+        removeAvatar.isPending ||
+        isProfileMutating;
 
     useEffect(() => {
         if (!previewUrl) {
@@ -233,7 +237,7 @@ export default function AvatarUpload({
             <Dialog
                 open={isOpen}
                 onOpenChange={(open) => {
-                    if (uploadAvatar.isPending) return;
+                    if (!open && isProcessing) return;
 
                     setIsOpen(open);
 
@@ -242,7 +246,10 @@ export default function AvatarUpload({
                     }
                 }}
             >
-                <DialogContent className="sm:max-w-md">
+                <DialogContent
+                    showCloseButton={!isProcessing}
+                    className="sm:max-w-md"
+                >
                     <DialogHeader>
                         <DialogTitle>
                             Thay đổi ảnh đại diện
@@ -276,7 +283,7 @@ export default function AvatarUpload({
                         <Button
                             type="button"
                             variant="outline"
-                            disabled={uploadAvatar.isPending}
+                            disabled={isProcessing}
                             onClick={() => inputRef.current?.click()}
                         >
                             <Upload size={15} />
@@ -292,7 +299,7 @@ export default function AvatarUpload({
                         <Button
                             type="button"
                             variant="outline"
-                            disabled={uploadAvatar.isPending}
+                            disabled={isProcessing}
                             onClick={() => {
                                 setIsOpen(false);
                                 resetSelection();
@@ -306,7 +313,7 @@ export default function AvatarUpload({
                             type="button"
                             onClick={handleUpload}
                             disabled={
-                                !selectedFile || uploadAvatar.isPending
+                                !selectedFile || isProcessing
                             }
                             className="bg-[#FF5E14] text-white hover:bg-[#E8510D]"
                         >
@@ -328,9 +335,8 @@ export default function AvatarUpload({
             <AlertDialog
                 open={isRemoveOpen}
                 onOpenChange={(open) => {
-                    if (!removeAvatar.isPending) {
-                        setIsRemoveOpen(open);
-                    }
+                    if (!open && isProcessing) return;
+                    setIsRemoveOpen(open);
                 }}
             >
                 <AlertDialogContent>
@@ -347,13 +353,13 @@ export default function AvatarUpload({
 
                     <AlertDialogFooter>
                         <AlertDialogCancel
-                            disabled={removeAvatar.isPending}
+                            disabled={isProcessing}
                         >
                             Hủy
                         </AlertDialogCancel>
 
                         <AlertDialogAction
-                            disabled={removeAvatar.isPending}
+                            disabled={isProcessing}
                             onClick={(event) => {
                                 event.preventDefault();
                                 handleRemove();

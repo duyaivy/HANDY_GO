@@ -18,6 +18,7 @@ import {
 import { Button } from "@/components/ui/button";
 
 
+import { useIsProfileMutating } from "../hooks/use-profile";
 import {
     formatProfileDate,
     formatRoles,
@@ -68,6 +69,7 @@ export default function ProfileInformation({
     profile,
 }: Props) {
     const [isEditing, setIsEditing] = useState(false);
+    const isProfileMutating = useIsProfileMutating();
 
     const status = getAccountStatus(account.status);
 
@@ -94,6 +96,7 @@ export default function ProfileInformation({
                     <Button
                         type="button"
                         variant="outline"
+                        disabled={isProfileMutating}
                         onClick={() => setIsEditing(true)}
                         className="
               border-orange-200

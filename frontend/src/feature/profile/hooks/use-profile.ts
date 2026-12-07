@@ -4,6 +4,7 @@ import {
     useQuery,
     useMutation,
     useQueryClient,
+    useIsMutating,
 } from "@tanstack/react-query";
 
 import {
@@ -23,7 +24,29 @@ export const profileKeys = {
 
     detail: (userId: string) =>
         ["profile", userId, "detail"] as const,
+
+    mutations: (userId: string) =>
+        ["profile", userId, "mutation"] as const,
+
+    update: (userId: string) =>
+        ["profile", userId, "mutation", "update"] as const,
+
+    uploadAvatar: (userId: string) =>
+        ["profile", userId, "mutation", "upload-avatar"] as const,
+
+    removeAvatar: (userId: string) =>
+        ["profile", userId, "mutation", "remove-avatar"] as const,
 };
+
+export function useIsProfileMutating() {
+    const user = useAuthUser();
+
+    return (
+        useIsMutating({
+            mutationKey: profileKeys.mutations(user.id),
+        }) > 0
+    );
+}
 
 export function useAccountInformation() {
     const user = useAuthUser();
@@ -66,6 +89,8 @@ export function useUpdateProfile() {
     const user = useAuthUser();
 
     return useMutation({
+        mutationKey: profileKeys.update(user.id),
+
         mutationFn: async (body: UpdateProfileBody) => {
             const response =
                 await profileApiRequest.updateProfile(body);
@@ -98,6 +123,8 @@ export function useUploadAvatar() {
     const user = useAuthUser();
 
     return useMutation({
+        mutationKey: profileKeys.uploadAvatar(user.id),
+
         mutationFn: async (file: File) => {
             const response =
                 await profileApiRequest.uploadAvatar(file);
@@ -135,6 +162,8 @@ export function useRemoveAvatar() {
     const user = useAuthUser();
 
     return useMutation({
+        mutationKey: profileKeys.removeAvatar(user.id),
+
         mutationFn: async () => {
             const response =
                 await profileApiRequest.removeAvatar();

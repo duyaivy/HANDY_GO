@@ -18,6 +18,7 @@ import {
 
 import {
     useAccountInformation,
+    useIsProfileMutating,
     useUserProfile,
 } from "../hooks/use-profile";
 
@@ -131,12 +132,23 @@ export default function ProfileDialog({
     open,
     onOpenChange,
 }: Props) {
+    const isMutating = useIsProfileMutating();
+
+    const handleOpenChange = (nextOpen: boolean) => {
+        if (!nextOpen && isMutating) {
+            return;
+        }
+
+        onOpenChange(nextOpen);
+    };
+
     return (
         <Dialog
             open={open}
-            onOpenChange={onOpenChange}
+            onOpenChange={handleOpenChange}
         >
             <DialogContent
+                showCloseButton={!isMutating}
                 className="
           flex max-h-[90dvh] w-full
           flex-col gap-0 overflow-hidden
@@ -162,7 +174,8 @@ export default function ProfileDialog({
                     <Button
                         type="button"
                         variant="outline"
-                        onClick={() => onOpenChange(false)}
+                        disabled={isMutating}
+                        onClick={() => handleOpenChange(false)}
                     >
                         Đóng
                     </Button>

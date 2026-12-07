@@ -18,10 +18,11 @@ const updateProfileSchema = z
         "Không có thông tin cần cập nhật",
     );
 
-export async function GET() {
+export async function GET(request: Request) {
     return proxyProfileRequest({
         method: "GET",
         backendPath: "users/me",
+        signal: request.signal,
     });
 }
 
@@ -61,5 +62,6 @@ export async function PATCH(request: Request) {
         method: "PATCH",
         backendPath: "users/me",
         body: result.data,
+        signal: request.signal,
     });
 }

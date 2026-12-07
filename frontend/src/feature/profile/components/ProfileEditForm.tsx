@@ -12,7 +12,10 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
-import { useUpdateProfile } from "../hooks/use-profile";
+import {
+    useIsProfileMutating,
+    useUpdateProfile,
+} from "../hooks/use-profile";
 
 import { getProfileErrorMessage } from "../profile-utils";
 import { profileSchema } from "../schema/profile.schema";
@@ -32,6 +35,8 @@ export default function ProfileEditForm({
     const [error, setError] = useState("");
 
     const updateProfile = useUpdateProfile();
+    const isProfileMutating = useIsProfileMutating();
+    const isBusy = updateProfile.isPending || isProfileMutating;
 
     const isChanged =
         name.trim() !== (fullName || "").trim();
@@ -41,7 +46,7 @@ export default function ProfileEditForm({
     ) => {
         event.preventDefault();
 
-        if (updateProfile.isPending || !isChanged) {
+        if (isBusy || !isChanged) {
             return;
         }
 
@@ -104,7 +109,7 @@ export default function ProfileEditForm({
                     placeholder="Nhập họ và tên"
                     maxLength={150}
                     autoComplete="name"
-                    disabled={updateProfile.isPending}
+                    disabled={isBusy}
                     aria-invalid={Boolean(error)}
                     aria-describedby={
                         error ? "profile-name-error" : undefined
@@ -136,7 +141,7 @@ export default function ProfileEditForm({
                     type="button"
                     variant="outline"
                     onClick={onCancel}
-                    disabled={updateProfile.isPending}
+                    disabled={isBusy}
                 >
                     <X size={16} />
                     Hủy
@@ -145,7 +150,7 @@ export default function ProfileEditForm({
                 <Button
                     type="submit"
                     disabled={
-                        updateProfile.isPending || !isChanged
+                        isBusy || !isChanged
                     }
                     className="bg-[#FF5E14] text-white hover:bg-[#E8510D]"
                 >

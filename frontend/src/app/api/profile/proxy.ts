@@ -5,6 +5,14 @@ type ProfileProxyOptions = {
     method: "GET" | "PATCH" | "POST";
     backendPath: string;
     body?: Record<string, unknown> | FormData;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+};
+
+const DEFAULT_TIMEOUTS_MS: Record<ProfileProxyOptions["method"], number> = {
+    GET: 10_000,
+    PATCH: 15_000,
+    POST: 30_000,
 };
 
 export function validateProfileOrigin(request: Request) {
@@ -18,7 +26,13 @@ export async function proxyProfileRequest({
     method,
     backendPath,
     body,
+    signal,
+    timeoutMs,
 }: ProfileProxyOptions) {
+    if (signal?.aborted) {
+        return new NextResponse(null, { status: 499 });
+    }
+
     const accessToken = (await cookies())
         .get("accessToken")?.value;
 
@@ -40,6 +54,12 @@ export async function proxyProfileRequest({
     }
 
     const isFormData = body instanceof FormData;
+    const effectiveTimeoutMs =
+        timeoutMs ?? DEFAULT_TIMEOUTS_MS[method];
+    const timeoutSignal = AbortSignal.timeout(effectiveTimeoutMs);
+    const requestSignal = signal
+        ? AbortSignal.any([signal, timeoutSignal])
+        : timeoutSignal;
 
     try {
         const response = await fetch(
@@ -61,6 +81,7 @@ export async function proxyProfileRequest({
                             ? body
                             : JSON.stringify(body),
                 cache: "no-store",
+                signal: requestSignal,
             },
         );
 
@@ -91,6 +112,20 @@ export async function proxyProfileRequest({
             },
         });
     } catch (error) {
+        if (signal?.aborted) {
+            return new NextResponse(null, { status: 499 });
+        }
+
+        if (error instanceof Error && error.name === "TimeoutError") {
+            return NextResponse.json(
+                {
+                    message:
+                        "Backend phản hồi quá thời gian cho phép",
+                },
+                { status: 504 },
+            );
+        }
+
         console.error(
             `[Profile] ${method} ${backendPath}`,
             error,
