@@ -129,6 +129,8 @@ export class AdminOrdersController {
   @ApiOperation({
     summary:
       'List durable dispute refund payment event reconciliation items (HG-82)',
+    description:
+      'Filter durable reconciliation items by one or more statuses (pending_reconciliation, quarantined, replayed, reconciled_late), orderId, and pagination.',
   })
   async listDisputeReconciliations(
     @CurrentUser() user: RequestUserIdentity,

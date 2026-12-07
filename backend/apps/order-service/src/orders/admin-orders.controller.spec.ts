@@ -178,11 +178,11 @@ describe('AdminOrdersController', () => {
       const user = { userId: mockAdminId, roles: ['Admin'], permissions: [] };
 
       const response = await controller.listDisputeReconciliations(user, {
-        status: 'pending_reconciliation',
+        status: ['pending_reconciliation'],
       });
 
       expect(reconciliationMock.listReconciliations).toHaveBeenCalledWith(
-        { status: 'pending_reconciliation' },
+        { status: ['pending_reconciliation'] },
         ['Admin'],
       );
       expect(response.statusCode).toBe(HttpStatus.OK);
