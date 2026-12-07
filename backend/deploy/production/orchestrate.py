@@ -17,6 +17,7 @@ import tarfile
 import time
 import uuid
 import urllib.request
+import zlib
 
 from release_log import emit, load_secrets, redact
 
@@ -150,15 +151,17 @@ sys.stdin.read()
 
     def executor(self, role, action, target=None, wait_lock=True, data=None):
         # Execute reviewed runner code, never host.py from an old release/artifact.
-        sources = {name: (HERE / name).read_text() for name in ('host.py', 'release_log.py', 'services.json')}
-        loader = ('import base64,json,sys,types; '
-                  's=json.loads(base64.b64decode(sys.argv[1])); '
+        sources = {name: (HERE / name).read_text() for name in ('host.py', 'release_log.py', 'services.json', 'database-identity.mjs')}
+        loader = ('import base64,json,sys,types,zlib; '
+                  's=json.loads(zlib.decompress(base64.b64decode(sys.argv[1]))); '
                   'm=types.ModuleType("release_log"); exec(s["release_log.py"],m.__dict__); '
                   'sys.modules["release_log"]=m; '
                   'd=types.ModuleType("deployment_services"); d.REGISTRY=json.loads(s["services.json"])["services"]; '
+                  'd.DATABASE_IDENTITY_SCRIPT=s["database-identity.mjs"]; '
                   'sys.modules["deployment_services"]=d; sys.argv=sys.argv[1:]; '
                   'exec(compile(s["host.py"],"trusted-host.py","exec"),{"__name__":"__main__"})')
-        payload = base64.b64encode(json.dumps(sources).encode()).decode()
+        # SSH runs the entire remote command as one shell argument on Linux.
+        payload = base64.b64encode(zlib.compress(json.dumps(sources).encode())).decode()
         command = ['python3', '-u', '-c', loader, payload, action, role,
                    target or self.target, self.transaction]
         if action != 'inspect':
@@ -234,7 +237,7 @@ sys.stdin.read()
         if not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?', domain) or '.' not in domain:
             raise ValueError('Invalid public API domain')
         files = {}
-        for name in ('host.py', 'release_log.py', 'services.json', 'compose.production.yml', 'nginx/nginx.conf', 'nginx/handygo.conf', 'env-preflight.mjs'):
+        for name in ('host.py', 'release_log.py', 'services.json', 'compose.production.yml', 'nginx/nginx.conf', 'nginx/handygo.conf', 'env-preflight.mjs', 'database-identity.mjs'):
             content = (HERE / name).read_bytes()
             if name == 'nginx/handygo.conf':
                 content = content.replace(b'API_DOMAIN', domain.encode())
@@ -258,7 +261,7 @@ sys.stdin.read()
                 raise ValueError('Only digest image references are accepted')
         values = module.validate_env(Path(self.args.env_file))
         module.validate_service_endpoints(values, registry)
-        from database_plan import validate_database_plan, validate_migration_owners, onboarding_migration_proof
+        from database_plan import database_targets, validate_database_plan, validate_migration_owners, onboarding_migration_proof
         validate_migration_owners(HERE.parents[1], registry, module.MIGRATIONS)
         migration_scope = (sorted({service for services in module.ONBOARDING_MIGRATIONS.values()
                                    for service in services})
@@ -278,6 +281,7 @@ sys.stdin.read()
             'nginx_image': self.args.nginx_image, 'platform': 'linux/amd64',
             'config_sha256': digest(shared_env), 'migration_hash': digest(migration_bytes),
             'database_budget': database_budget,
+            'database_targets': database_targets(values, registry),
             'run_migrations': self.args.run_migrations,
             'rollback_compatible': True,
             'onboard_vps4': bool(getattr(self.args, 'onboard_vps4', False)),

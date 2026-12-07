@@ -1,4 +1,6 @@
 
+import { ServiceSuggestionGroup } from "@/shared/validators/suggestion-groups.schema";
+
 export interface ServiceItem {
   id: string;
   categoryId: string;
@@ -6,6 +8,15 @@ export interface ServiceItem {
   description: string | null;
   iconUrl: string | null;
   isActive: boolean;
+  basePriceMin?: string | null;
+  basePriceMax?: string | null;
+  suggestionGroups?: ServiceSuggestionGroup[] | null;
+  category?: {
+    id: string;
+    name: string;
+    imageUrl?: string | null;
+    suggestionGroups?: ServiceSuggestionGroup[] | null;
+  };
   createdAt: string;
   updatedAt: string;
 }
@@ -13,6 +24,7 @@ export interface ServiceItem {
 export interface ServiceCategory {
   id: string;
   name: string;
+  suggestionGroups?: ServiceSuggestionGroup[] | null;
 }
 
 export interface ServiceFormData {
@@ -21,4 +33,7 @@ export interface ServiceFormData {
   description: string | null;
   iconUrl: string | null;
   isActive: boolean;
+  basePriceMin?: number;
+  basePriceMax?: number;
+  suggestionGroups?: ServiceSuggestionGroup[] | null;
 }

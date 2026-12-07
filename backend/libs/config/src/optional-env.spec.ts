@@ -61,7 +61,7 @@ describe('optional environment configuration', () => {
     expect(() => validateEnvironment({ UPSTREAM: value }, { serviceName: 'test', defaultPort: 3999, requiredUrls: ['UPSTREAM'] })).toThrow('required');
   });
 
-  it.each(services)('resolves runtime and migration overrides consistently for %s', service => {
+  it.each(services)('resolves runtime and migration overrides strictly without global DATABASE_URL fallback for %s', service => {
     const suffix = service.toUpperCase().replaceAll('-', '_');
     const schema = service.replaceAll('-', '_') + '_service';
     vi.stubEnv('NODE_ENV', 'production');
@@ -69,30 +69,28 @@ describe('optional environment configuration', () => {
     // Deployment preflight owns DDL confirmation; standalone CLI adds no new gate.
     vi.stubEnv(`DB_DDL_VERIFIED_${suffix}`, undefined);
     vi.stubEnv('DATABASE_URL', 'postgresql://u:p@session/db');
+    vi.stubEnv('DIRECT_URL', 'postgresql://global:p@direct-global/db');
     vi.stubEnv('DB_POOL_MAX', '2');
     for (const blank of [undefined, '', ' \t ']) {
       vi.stubEnv(`DIRECT_URL_${suffix}`, blank);
       vi.stubEnv(`DATABASE_URL_${suffix}`, blank);
       vi.stubEnv(`DB_POOL_MAX_${suffix}`, blank);
       vi.stubEnv('DB_POOL_TIMEOUT_MS', blank);
-      expect(runtimeDatabaseUrl(service, 'unused')).toBe('postgresql://u:p@session/db');
-      expect(databasePoolConfig(runtimeDatabaseUrl(service, 'unused'), service).max).toBe(2);
-      expect(migrationUrl(service, schema)).toContain(`session/db?schema=${schema}`);
+      expect(() => runtimeDatabaseUrl(service)).toThrow(`DATABASE_URL_${suffix} is required`);
+      expect(() => migrationUrl(service, schema)).toThrow(`DIRECT_URL_${suffix} or DATABASE_URL_${suffix} is required`);
     }
     vi.stubEnv(`DATABASE_URL_${suffix}`, 'postgresql://u:p@override/db');
-    expect(runtimeDatabaseUrl(service, 'unused')).toContain('@override/');
-    expect(migrationUrl(service, schema)).toContain('@override/');
+    expect(runtimeDatabaseUrl(service)).toContain('@override/');
+    expect(databasePoolConfig(runtimeDatabaseUrl(service), service).max).toBe(2);
+    expect(migrationUrl(service, schema)).toContain(`@override/db?schema=${schema}`);
     vi.stubEnv(`DIRECT_URL_${suffix}`, 'postgresql://ddl:p@direct/db');
     expect(migrationUrl(service, schema)).toContain('@direct/');
     vi.stubEnv(`DIRECT_URL_${suffix}`, 'invalid');
     expect(() => migrationUrl(service, schema)).toThrow('Invalid migration URL');
     vi.stubEnv(`DIRECT_URL_${suffix}`, undefined);
     vi.stubEnv(`DATABASE_URL_${suffix}`, 'invalid');
-    expect(() => databasePoolConfig(runtimeDatabaseUrl(service, 'unused'), service)).toThrow('Invalid PostgreSQL');
-    vi.stubEnv(`DATABASE_URL_${suffix}`, undefined);
-    vi.stubEnv('DATABASE_URL', undefined);
-    expect(() => runtimeDatabaseUrl(service, 'unused')).toThrow('required');
-    expect(() => migrationUrl(service, schema)).toThrow('required');
+    expect(() => runtimeDatabaseUrl(service)).toThrow('Invalid PostgreSQL');
+    expect(() => migrationUrl(service, schema)).toThrow('Invalid migration URL');
   });
 
   it.each([['5432', 'aws-0-region.pooler.supabase.com'], ['6543', 'aws-0-region.pooler.supabase.com'], ['6543', 'AWS-0-REGION.POOLER.SUPABASE.COM']])('accepts Supabase port %s at runtime; migration requires session semantics', (port, hostname) => {
@@ -102,13 +100,12 @@ describe('optional environment configuration', () => {
     vi.stubEnv('NODE_ENV', 'production');
     vi.stubEnv('HANDYGO_MIGRATION', '1');
     vi.stubEnv('DIRECT_URL_ORDER', undefined);
-    vi.stubEnv('DATABASE_URL_ORDER', undefined);
-    vi.stubEnv('DATABASE_URL', url);
+    vi.stubEnv('DATABASE_URL_ORDER', url);
     if (port === '6543') expect(() => migrationUrl('order', 'order_service')).toThrow('transaction pooler');
     else expect(migrationUrl('order', 'order_service')).toContain(':5432/');
   });
 
-  it('prioritizes service-specific database config over global DIRECT_URL in migrationUrl', () => {
+  it('ignores global DIRECT_URL and DATABASE_URL even when only service-specific DATABASE_URL_ORDER is set', () => {
     vi.stubEnv('DIRECT_URL', 'postgresql://global:p@direct-global:5432/db');
     vi.stubEnv('DATABASE_URL', 'postgresql://global:p@db-global:5432/db');
     vi.stubEnv('DIRECT_URL_ORDER', undefined);
@@ -116,5 +113,6 @@ describe('optional environment configuration', () => {
 
     expect(migrationUrl('order', 'order_service')).toContain('@order-db:5432/');
     expect(migrationUrl('order', 'order_service')).not.toContain('@direct-global:5432/');
+    expect(runtimeDatabaseUrl('order')).toContain('@order-db:5432/');
   });
 });

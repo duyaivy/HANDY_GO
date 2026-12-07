@@ -3,7 +3,11 @@ import { AppException, ERROR_CODES } from '@app/common';
 import type { Prisma, Refund } from '@prisma/payment-client';
 import { AdminAuditService } from '../common/audit/admin-audit.service.js';
 import { PaymentPrismaService } from '../common/database/payment-prisma.service.js';
-import { parseOrderAmount } from '../common/money/payment-money.js';
+import {
+  calculateAllocation,
+  formatCommissionRate,
+  parseOrderAmount,
+} from '../common/money/payment-money.js';
 import type { PaymentTx } from '../common/outbox/payment-events.js';
 import { paymentRefundedEvent } from '../common/outbox/payment-events.js';
 import { PaymentOutboxService } from '../common/outbox/payment-outbox.service.js';
@@ -145,7 +149,11 @@ export class RefundsService {
       if (!['succeeded', 'partially_refunded'].includes(payment.status))
         conflict('Only settled payments can be refunded');
       const sum = await tx.refund.aggregate({
-        where: { paymentId, status: { in: [...reservedStatuses] } },
+        where: {
+          paymentId,
+          status: { in: [...reservedStatuses] },
+          isExtraCostCompensation: false,
+        },
         _sum: { amountVnd: true },
       });
       if ((sum._sum.amountVnd ?? 0n) + amount > payment.amount)
@@ -449,8 +457,27 @@ export class RefundsService {
             : null,
         },
       });
+      if (
+        (current as { isExtraCostCompensation?: boolean })
+          .isExtraCostCompensation === true
+      ) {
+        await this.audit.record(tx, {
+          actorUserId: current.approvedByUserId!,
+          action: 'refund.extra_cost_compensation_completed',
+          entityType: 'refund',
+          entityId: id,
+          after: serialize(completed),
+          reason:
+            'Automatic compensation refund for cancelled extra cost verified on Wallet ledger',
+        });
+        return { paymentStatus: locked.status, refund: completed };
+      }
       const sum = await tx.refund.aggregate({
-        where: { paymentId, status: 'completed' },
+        where: {
+          paymentId,
+          status: 'completed',
+          isExtraCostCompensation: false,
+        },
         _sum: { amountVnd: true },
       });
       const completedTotal = sum._sum.amountVnd ?? 0n;
@@ -463,6 +490,63 @@ export class RefundsService {
               : 'partially_refunded',
         },
       });
+      if (typeof tx.paymentSettlement?.updateMany === 'function') {
+        const cancelPendingSettlementWithDurableRelease = async () => {
+          const existingSettlement =
+            typeof tx.paymentSettlement?.findUnique === 'function'
+              ? await tx.paymentSettlement.findUnique({
+                  where: { paymentId },
+                })
+              : null;
+          if (existingSettlement && existingSettlement.status !== 'pending') {
+            return;
+          }
+          const claimToRelease =
+            existingSettlement?.orderClaimId ??
+            existingSettlement?.pendingReleaseClaimId ??
+            null;
+          await tx.paymentSettlement.updateMany({
+            where: { paymentId, status: 'pending' },
+            data: {
+              status: 'cancelled',
+              failureReason: 'Order payment fully refunded from escrow',
+              ...(claimToRelease
+                ? {
+                    orderClaimId: null,
+                    pendingReleaseClaimId: claimToRelease,
+                    pendingReleaseSettled: false,
+                    pendingReleaseSettledAt: null,
+                    nextRetryAt: new Date(),
+                  }
+                : {}),
+            },
+          });
+        };
+
+        if (updated.status === 'refunded') {
+          await cancelPendingSettlementWithDurableRelease();
+        } else if (updated.status === 'partially_refunded') {
+          const netGross = locked.amount - completedTotal;
+          if (netGross > 0n) {
+            const { platformFee, workerEarning } = calculateAllocation(
+              netGross,
+              formatCommissionRate(locked.commissionRatePercent),
+            );
+            await tx.paymentSettlement.updateMany({
+              where: { paymentId, status: 'pending' },
+              data: {
+                grossAmount: netGross,
+                platformFee,
+                workerEarning,
+                disputeFrozenAt: null,
+                nextRetryAt: new Date(),
+              },
+            });
+          } else {
+            await cancelPendingSettlementWithDurableRelease();
+          }
+        }
+      }
       await this.outbox.enqueue(tx, paymentRefundedEvent(updated, completed));
       if (current.disputeResolutionId) {
         await this.outbox.enqueue(tx, {

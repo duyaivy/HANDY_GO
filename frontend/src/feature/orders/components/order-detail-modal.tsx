@@ -17,14 +17,16 @@ import {
   STATUS_COLORS,
   STATUS_LABELS,
 } from "@/lib/order-utils";
+import {
+  MAX_RESOLUTION_NOTE_LENGTH,
+  MIN_RESOLUTION_NOTE_LENGTH,
+} from "@/feature/dispute/dispute-utils";
 
 import OrderOverviewTab from "./order-overview-tab";
 import OrderHistoryTab from "./order-history-tab";
 import OrderEvidenceTab from "./order-evidence-tab";
-import OrderDisputeTab from "./order-dispute-tab";
 
 import type {
-  DisputeAction,
   Order,
   OrderDetail,
   OrderEvidence,
@@ -46,11 +48,7 @@ interface OrderDetailModalProps {
   onClose: () => void;
   onViewUser: (id: string, role: "customer" | "worker") => void;
   onCancelOrder: (orderId: string, reason: string) => Promise<void>;
-  onResolveDispute: (
-    orderId: string,
-    action: DisputeAction,
-    resolutionNote: string,
-  ) => Promise<void>;
+  onViewDispute: (orderId: string, orderCode: string) => void;
 }
 
 const TABS: { value: Tab; label: string }[] = [
@@ -76,29 +74,48 @@ export default function OrderDetailModal({
   onClose,
   onCancelOrder,
   onViewUser,
-  onResolveDispute,
+  onViewDispute,
 }: OrderDetailModalProps) {
   const [tab, setTab] = useState<Tab>(
     order?.status === "disputed" ? "dispute" : "overview",
   );
 
   const [isCancelling, setIsCancelling] = useState(false);
-  const [action, setAction] = useState<DisputeAction>("resume_previous_state");
   const [note, setNote] = useState("");
   const [confirming, setConfirming] = useState(false);
   const [success, setSuccess] = useState("");
   const [actionError, setActionError] = useState("");
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
-
   const orderDialogRef = useRef<HTMLDivElement>(null);
   const confirmDialogRef = useRef<HTMLDivElement>(null);
   const previewDialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const evidenceCount = evidences.length;
+  const currentStatus = detail?.status ?? order?.status ?? "created";
+  const isDisputed = currentStatus === "disputed";
+
+  const orderId = order?.id;
+  const orderStateKey = order ? `${order.id}:${currentStatus}` : "closed";
+  const [trackedOrderStateKey, setTrackedOrderStateKey] =
+    useState(orderStateKey);
+  if (trackedOrderStateKey !== orderStateKey) {
+    setTrackedOrderStateKey(orderStateKey);
+    setTab(currentStatus === "disputed" ? "dispute" : "overview");
+    setIsCancelling(false);
+    setNote("");
+    setConfirming(false);
+    setActionError("");
+    setSuccess("");
+    setPreviewIndex(null);
+  }
+  const activeOrderStateKeyRef = useRef(orderStateKey);
+  useEffect(() => {
+    activeOrderStateKeyRef.current = orderStateKey;
+  }, [orderStateKey]);
 
   useEffect(() => {
-    if (!order) return;
+    if (!orderId) return;
 
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -106,11 +123,11 @@ export default function OrderDetailModal({
     return () => {
       document.body.style.overflow = previousOverflow;
     };
-  }, [order]);
+  }, [orderId]);
 
   // Lưu vị trí focus trước khi mở, khôi phục khi đóng modal đơn hàng.
   useEffect(() => {
-    if (!order) return;
+    if (!orderId) return;
 
     previousFocusRef.current =
       document.activeElement instanceof HTMLElement
@@ -126,13 +143,11 @@ export default function OrderDetailModal({
       const previousFocus = previousFocusRef.current;
       if (previousFocus?.isConnected) previousFocus.focus();
     };
-    // Modal được mount theo key của đơn hàng; chỉ khởi tạo khi mở.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [order?.id]);
+  }, [orderId]);
 
   // Giữ Tab / Shift+Tab trong hộp thoại đang ở trên cùng.
   useEffect(() => {
-    if (!order || hasNestedModalOpen) return;
+    if (!orderId || hasNestedModalOpen) return;
 
     const activeDialog =
       previewIndex !== null
@@ -199,7 +214,7 @@ export default function OrderDetailModal({
       document.removeEventListener("keydown", handleFocusKey, true);
       document.removeEventListener("focusin", handleFocusIn);
     };
-  }, [order?.id, hasNestedModalOpen, confirming, previewIndex]);
+  }, [orderId, hasNestedModalOpen, confirming, previewIndex]);
 
   useEffect(() => {
     if (!order) return;
@@ -236,32 +251,72 @@ export default function OrderDetailModal({
 
   if (!order) return null;
 
-  const currentStatus = detail?.status ?? order.status;
   const paymentState = detail?.paymentState ?? order.paymentState;
   const disputeReason = detail?.disputeReason ?? order.disputeReason;
+  const disputeCategory = detail?.disputeCategory ?? order.disputeCategory;
+  const disputedAt = detail?.disputedAt ?? order.disputedAt;
   const previousStatus = detail?.disputePreviousStatus ?? order.previousStatus;
+  // Identify the initiator of the current dispute from the order history.
+  // History timestamps can be slightly later than disputedAt.
+  const openedAtMs = Date.parse(disputedAt ?? "");
+  const disputeHistory = detail?.id === order.id
+    ? [...history]
+      .filter((item) => item.toStatus === "disputed")
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0]
+    : undefined;
+  const historyTimeMs = Date.parse(disputeHistory?.createdAt ?? "");
+  const isCurrentDisputeHistory =
+    Boolean(disputeHistory) &&
+    Number.isFinite(historyTimeMs) &&
+    (!Number.isFinite(openedAtMs) || historyTimeMs >= openedAtMs) &&
+    (!previousStatus || disputeHistory?.fromStatus === previousStatus);
+
+  const disputedByUserId = isCurrentDisputeHistory
+    ? disputeHistory?.changedByUserId
+    : undefined;
+  const customerUserId = detail?.customerUserId ?? order.customer;
+  const workerUserId = detail?.workerUserId ?? order.worker;
+  const disputedByRole = !disputedByUserId
+    ? null
+    : disputedByUserId === customerUserId
+      ? "customer"
+      : disputedByUserId === workerUserId
+        ? "worker"
+        : null;
+  const disputeParties = [
+    {
+      role: "customer" as const,
+      id: customerUserId,
+      label: "Khách hàng",
+      name: order.customerName?.trim(),
+    },
+    {
+      role: "worker" as const,
+      id: workerUserId,
+      label: "Thợ thực hiện",
+      name: order.workerName?.trim(),
+    },
+  ];
+  const orderedDisputeParties = disputedByRole === "worker"
+    ? [disputeParties[1], disputeParties[0]]
+    : disputeParties;
+
   const resolutionNote = detail?.disputeResolutionNote ?? order.resolutionNote;
+  const isDetailReady = Boolean(detail && detail.id === order.id && !isLoading && !error);
+  const canCancel = isDetailReady && (currentStatus === "created" || currentStatus === "confirmed");
 
-  const canCancel =
-    currentStatus === "created" || currentStatus === "confirmed";
+  const trimmedNoteLength = note.trim().length;
+  const isNoteValid =
+    trimmedNoteLength >= MIN_RESOLUTION_NOTE_LENGTH &&
+    trimmedNoteLength <= MAX_RESOLUTION_NOTE_LENGTH;
 
-  const isDisputed = currentStatus === "disputed";
-
-  const canSubmit =
-    note.trim().length >= 5 &&
-    !isSubmitting &&
-    (isCancelling ||
-      action !== "resume_previous_state" ||
-      Boolean(previousStatus));
-
-  const showFooter =
-    isCancelling || canCancel || (tab === "dispute" && isDisputed);
+  const canSubmit = isCancelling && canCancel && isNoteValid && !isSubmitting;
+  const showFooter = isCancelling || canCancel;
 
   const resetAction = () => {
     setIsCancelling(false);
     setConfirming(false);
     setNote("");
-    setAction("resume_previous_state");
     setActionError("");
   };
 
@@ -282,21 +337,20 @@ export default function OrderDetailModal({
   const handleConfirm = async () => {
     if (!canSubmit || !confirming) return;
 
+    const requestOrderKey = orderStateKey;
+    const requestOrderId = order.id;
+    const requestNote = note.trim();
     setActionError("");
 
     try {
-      if (isCancelling) {
-        await onCancelOrder(order.id, note.trim());
-        setSuccess("Đơn hàng đã được hủy.");
-      } else {
-        await onResolveDispute(order.id, action, note.trim());
-        setSuccess("Tranh chấp đã được giải quyết.");
-      }
-
+      await onCancelOrder(requestOrderId, requestNote);
+      if (activeOrderStateKeyRef.current !== requestOrderKey) return;
+      setSuccess("Đơn hàng đã được hủy.");
       setConfirming(false);
       setIsCancelling(false);
       setNote("");
     } catch (submitError) {
+      if (activeOrderStateKeyRef.current !== requestOrderKey) return;
       setConfirming(false);
       setActionError(
         submitError instanceof Error
@@ -320,38 +374,29 @@ export default function OrderDetailModal({
         htmlFor="order-action-note"
         className="mt-5 block text-[13px] font-medium text-slate-900"
       >
-        {isCancelling ? "Lý do hủy đơn hàng" : "Lý do đưa ra quyết định"}{" "}
+        Lý do hủy đơn hàng{" "}
         <span className="text-rose-500">*</span>
       </label>
-
-      {!isCancelling && (
-        <p className="mt-1 text-[12px] leading-5 text-slate-500">
-          Giải thích ngắn gọn căn cứ đưa ra quyết định sau khi xem xét tranh
-          chấp và bằng chứng.
-        </p>
-      )}
 
       <textarea
         id="order-action-note"
         value={note}
+        maxLength={MAX_RESOLUTION_NOTE_LENGTH}
         onChange={(event) => {
           setNote(event.target.value);
           setActionError("");
         }}
         rows={3}
-        placeholder={
-          isCancelling
-            ? "Nhập lý do hủy đơn hàng..."
-            : "Nhập lý do lựa chọn phương án giải quyết tranh chấp này..."
-        }
+        placeholder="Nhập lý do hủy đơn hàng..."
         className={`${inputClass} mt-2 resize-y`}
       />
 
-      {note.trim().length > 0 && note.trim().length < 5 && (
-        <p className="mt-1.5 text-xs text-rose-600">
-          Nội dung cần có ít nhất 5 ký tự.
-        </p>
-      )}
+      {trimmedNoteLength > 0 &&
+        trimmedNoteLength < MIN_RESOLUTION_NOTE_LENGTH && (
+          <p className="mt-1.5 text-xs text-rose-600">
+            Nội dung cần có ít nhất {MIN_RESOLUTION_NOTE_LENGTH} ký tự.
+          </p>
+        )}
 
       {actionError && (
         <p role="alert" className="mt-2 break-words text-[13px] text-rose-600">
@@ -403,9 +448,8 @@ export default function OrderDetailModal({
 
             <div className="mt-3 flex flex-wrap items-center gap-1.5 sm:gap-2">
               <span
-                className={`inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium sm:text-[12px] ${
-                  STATUS_COLORS[currentStatus]
-                }`}
+                className={`inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium sm:text-[12px] ${STATUS_COLORS[currentStatus]
+                  }`}
               >
                 <span
                   aria-hidden="true"
@@ -432,7 +476,7 @@ export default function OrderDetailModal({
           </button>
         </div>
 
-        {/* TABS: chia đều chiều ngang trên mobile, cuộn ngang nếu vẫn không đủ chỗ */}
+        {/* TABS */}
         {!isCancelling && (
           <div
             role="tablist"
@@ -455,11 +499,10 @@ export default function OrderDetailModal({
                   aria-selected={active}
                   type="button"
                   onClick={() => handleTabChange(item.value)}
-                  className={`relative flex-1 shrink-0 cursor-pointer whitespace-nowrap px-2.5 py-3 text-[12px] font-medium transition-colors sm:flex-none sm:px-3 sm:text-[13px] ${FOCUS_RING} ${
-                    active
-                      ? "text-slate-900"
-                      : "text-slate-500 hover:text-slate-900"
-                  }`}
+                  className={`relative flex-1 shrink-0 cursor-pointer whitespace-nowrap px-2.5 py-3 text-[12px] font-medium transition-colors sm:flex-none sm:px-3 sm:text-[13px] ${FOCUS_RING} ${active
+                    ? "text-slate-900"
+                    : "text-slate-500 hover:text-slate-900"
+                    }`}
                 >
                   <span className="inline-flex items-center justify-center gap-1.5">
                     {item.label}
@@ -480,9 +523,8 @@ export default function OrderDetailModal({
 
                   <span
                     aria-hidden="true"
-                    className={`absolute inset-x-2.5 -bottom-px h-0.5 rounded-full transition-opacity sm:inset-x-3 ${
-                      active ? "bg-[#FF5E14] opacity-100" : "opacity-0"
-                    }`}
+                    className={`absolute inset-x-2.5 -bottom-px h-0.5 rounded-full transition-opacity sm:inset-x-3 ${active ? "bg-[#FF5E14] opacity-100" : "opacity-0"
+                      }`}
                   />
                 </button>
               );
@@ -501,11 +543,10 @@ export default function OrderDetailModal({
           "
         >
           <div
-            className={`min-w-0 px-4 pt-5 sm:px-7 sm:pt-6 ${
-              showFooter
-                ? "pb-5 sm:pb-6"
-                : "pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6"
-            }`}
+            className={`min-w-0 px-4 pt-5 sm:px-7 sm:pt-6 ${showFooter
+              ? "pb-5 sm:pb-6"
+              : "pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6"
+              }`}
           >
             {isLoading && (
               <p
@@ -562,19 +603,97 @@ export default function OrderDetailModal({
                 )}
 
                 {tab === "dispute" && (
-                  <OrderDisputeTab
-                    disputeReason={disputeReason}
-                    previousStatus={previousStatus}
-                    resolutionNote={resolutionNote}
-                    isDisputed={isDisputed}
-                    action={action}
-                    onActionChange={setAction}
-                    onResetConfirmation={() => {
-                      setConfirming(false);
-                      setActionError("");
-                    }}
-                    actionForm={actionForm}
-                  />
+                  <>
+                    {(isDisputed || disputedAt) && (
+                      <section className="mb-5 min-w-0 space-y-2.5" aria-label="Các bên khiếu nại">
+                        <h3 className="text-[13px] font-semibold text-slate-900">
+                          Các bên khiếu nại
+                        </h3>
+                        {!disputedByRole && (
+                          <p role="status" className="text-[12px] text-slate-500">
+                            {isLoading
+                              ? "Đang xác định người gửi khiếu nại..."
+                              : "Chưa xác định được người gửi khiếu nại từ lịch sử đơn hàng."}
+                          </p>
+                        )}
+                        <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+                          {orderedDisputeParties.map((party) => {
+                            const isInitiator = party.role === disputedByRole;
+                            return (
+                              <div
+                                key={party.role}
+                                className={`min-w-0 rounded-xl border p-3 ${isInitiator
+                                  ? "border-orange-200 bg-orange-50/40"
+                                  : "border-slate-200 bg-white"
+                                  }`}
+                              >
+                                <p className="text-[12px] font-medium text-slate-500">
+                                  {disputedByRole
+                                    ? isInitiator
+                                      ? "Người gửi khiếu nại"
+                                      : "Bên còn lại"
+                                    : party.label}
+                                </p>
+                                <button
+                                  type="button"
+                                  disabled={!party.id}
+                                  onClick={() => onViewUser(party.id, party.role)}
+                                  title={party.name || party.id}
+                                  className={`mt-1 block max-w-full truncate text-left text-[13px] font-semibold text-slate-900 hover:text-[#FF5E14] hover:underline disabled:cursor-default ${FOCUS_RING}`}
+                                >
+                                  {party.name || (party.id ? "Xem hồ sơ" : "Chưa cập nhật")}
+                                </button>
+                                <p className={`mt-1 text-[12px] ${isInitiator ? "font-medium text-orange-700" : "text-slate-500"}`}>
+                                  {party.label}
+                                </p>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    )}
+                    {isDisputed || disputedAt ? (
+                      <section className="space-y-3">
+                        <div className="rounded-xl border border-rose-100 bg-rose-50/60 p-4">
+                          <h3 className="flex items-center gap-2 text-[13px] font-semibold text-rose-900">
+                            <AlertTriangle size={16} /> Nội dung khiếu nại
+                          </h3>
+                          <p className="mt-2 whitespace-pre-wrap break-words text-[13px] text-slate-700">
+                            {disputeReason || "Chưa cập nhật lý do khiếu nại."}
+                          </p>
+                          <dl className="mt-3 space-y-2 border-t border-rose-100 pt-3 text-[12px] text-slate-600">
+                            {disputeCategory && <div>Loại khiếu nại: {disputeCategory}</div>}
+                            {disputedAt && <div>Thời điểm khiếu nại: {new Date(disputedAt).toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" })}</div>}
+                            {previousStatus && <div>Trạng thái trước tranh chấp: {STATUS_LABELS[previousStatus]}</div>}
+                          </dl>
+                        </div>
+                        {!isDisputed && resolutionNote && (
+                          <div className="rounded-xl border border-slate-200 p-4">
+                            <h3 className="text-[13px] font-semibold">Ghi chú xử lý</h3>
+                            <p className="mt-2 whitespace-pre-wrap break-words text-[13px] text-slate-600">{resolutionNote}</p>
+                          </div>
+                        )}
+                        {isDisputed && (
+                          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                            <h3 className="text-[14px] font-semibold">Xử lý khiếu nại</h3>
+                            <p className="mt-1 text-[13px] leading-6 text-slate-500">
+                              Chuyển đến trang Quản lý khiếu nại để xem quyết định hiện hành và giải quyết khiếu nại của đơn hàng này.
+                            </p>
+                            <button
+                              type="button"
+                              disabled={!isDetailReady || isSubmitting}
+                              onClick={() => onViewDispute(order.id, order.orderCode)}
+                              className={`mt-3 inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-[#FF5E14] px-4 text-[13px] font-medium text-white hover:bg-[#E65310] disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto ${FOCUS_RING}`}
+                            >
+                              Chuyển đến quản lý khiếu nại <ChevronRight size={16} />
+                            </button>
+                          </div>
+                        )}
+                      </section>
+                    ) : (
+                      <p className="text-[13px] text-slate-500">Không có thông tin khiếu nại.</p>
+                    )}
+                  </>
                 )}
               </div>
             ) : (
@@ -650,16 +769,7 @@ export default function OrderDetailModal({
                 <Ban size={15} />
                 Hủy đơn hàng
               </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirming(true)}
-                disabled={!canSubmit}
-                className={`inline-flex h-11 w-full cursor-pointer items-center justify-center rounded-lg bg-[#FF5E14] px-5 text-[13px] font-medium text-white transition-colors hover:bg-[#E65310] disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 sm:h-10 sm:w-auto ${FOCUS_RING}`}
-              >
-                Xác nhận giải quyết
-              </button>
-            )}
+            ) : null}
           </div>
         )}
       </div>
@@ -704,18 +814,14 @@ export default function OrderDetailModal({
               id="order-confirm-title"
               className="mt-4 text-[16px] font-semibold text-slate-900"
             >
-              {isCancelling
-                ? "Xác nhận hủy đơn hàng"
-                : "Xác nhận giải quyết tranh chấp"}
+              Xác nhận hủy đơn hàng
             </h3>
 
             <p
               id="order-confirm-description"
               className="mt-2 text-[13px] leading-6 text-slate-500"
             >
-              {isCancelling
-                ? "Bạn có chắc chắn muốn hủy đơn hàng này không? Hành động sẽ cập nhật trạng thái đơn hàng."
-                : "Bạn có chắc chắn muốn giải quyết tranh chấp này không? Hành động sẽ cập nhật trạng thái đơn hàng."}
+              Bạn có chắc chắn muốn hủy đơn hàng này không? Hành động sẽ cập nhật trạng thái đơn hàng.
             </p>
 
             <div className="mt-6 flex justify-end">

@@ -5,6 +5,8 @@ import re
 import shlex
 from urllib.parse import urlsplit, parse_qs
 
+from host import database_destination, migration_database_key
+
 # Compatibility export for existing callers/tests, derived from the authoritative registry.
 # Runtime budget checks use the supplied (possibly historical) registry instead.
 SERVICES = tuple(entry['migration'] for entry in json.loads(
@@ -43,7 +45,9 @@ def endpoint(raw, label):
         url = urlsplit(raw.strip())
         if url.scheme not in ('postgres', 'postgresql') or not url.hostname or not url.username or not url.path.strip('/') or not 1 <= (url.port if url.port is not None else 5432) <= 65535:
             raise ValueError()
-        return url, (url.hostname.lower(), url.port or 5432, url.username, url.path)
+        if {'host', 'hostaddr', 'port', 'user', 'password', 'dbname', 'database'} & parse_qs(url.query, keep_blank_values=True).keys():
+            raise ValueError()
+        return url
     except ValueError:
         raise ValueError(f'{label}: valid PostgreSQL endpoint required') from None
 
@@ -54,47 +58,60 @@ def migration_schema(service):
 
 def migration_endpoint(values, service, migrating=False):
     suffix = service.upper().replace('-', '_')
-    override = values.get('DATABASE_URL_' + suffix, '').strip()
-    direct = values.get('DIRECT_URL_' + suffix, '').strip() or (
-        values.get('DIRECT_URL', '').strip() if not override else '')
-    raw = direct or override or values.get('DATABASE_URL', '').strip()
-    url, _ = endpoint(raw, 'DIRECT_URL_' + suffix if direct else service)
-    schema = parse_qs(url.query).get('schema', [migration_schema(service)])
-    if direct and schema != [migration_schema(service)]:
-        raise ValueError(f'DIRECT_URL_{suffix}: wrong migration schema')
+    label = migration_database_key(values, service)
+    url = endpoint(values.get(label, ''), label)
+    schema = parse_qs(url.query, keep_blank_values=True).get('schema', [migration_schema(service)])
+    if schema != [migration_schema(service)]:
+        raise ValueError(f'{label}: wrong migration schema')
     if migrating:
         # Supavisor transaction mode cannot preserve Prisma Migrate advisory locks.
         # Do not guess pool modes for other providers or rewrite credentials/ports.
-        if url.hostname.lower().endswith('.pooler.supabase.com') and (url.port if url.port is not None else 5432) == 6543:
+        hostname = url.hostname.rstrip('.')
+        if url.port == 6543 and hostname.endswith(('.pooler.supabase.com', '.supabase.co')):
             raise ValueError(f'{service}: migrations require a direct or session endpoint; transaction pooler unsupported')
         if values.get('DB_DDL_VERIFIED_' + suffix) != 'true':
             raise ValueError(f'DB_DDL_VERIFIED_{suffix}: confirm effective endpoint targets same database and permits DDL')
     return url
 
 
+def database_targets(values, registry):
+    """Fingerprint runtime destinations without storing credentials in the release manifest."""
+    import hashlib
+    targets = {}
+    for service, (_, entry) in migration_services(registry).items():
+        if not entry.get('deploy'):
+            continue
+        key = 'DATABASE_URL_' + service.upper().replace('-', '_')
+        url = endpoint(values.get(key, ''), key)
+        identity = database_destination(url)
+        targets[service] = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+    return targets
+
+
 def validate_database_plan(values, registry, run_migrations=False, migration_scope=None):
-    groups, endpoints = {}, {}
+    groups = {}
     registered = migration_services(registry)
     scope = None if migration_scope is None else set(migration_scope)
     if scope is not None and not scope <= set(registered):
         raise ValueError('Migration scope references unregistered service')
-    for service, (name, entry) in registered.items():
+    for service, (_, entry) in registered.items():
         if not entry.get('deploy'):
             continue
         suffix = service.upper().replace('-', '_')
-        url, identity = endpoint(values.get('DATABASE_URL_' + suffix, '').strip() or values.get('DATABASE_URL', '').strip(), service)
+        url = endpoint(values.get('DATABASE_URL_' + suffix, '').strip(), 'DATABASE_URL_' + suffix)
+        if parse_qs(url.query, keep_blank_values=True).get('schema', [migration_schema(service)]) != [migration_schema(service)]:
+            raise ValueError(f'DATABASE_URL_{suffix}: wrong service schema')
         if {'connection_limit', 'pool_timeout'} & parse_qs(url.query).keys():
             raise ValueError(f'{service}: configure driver pool with DB_POOL_*')
         group = values.get('DB_POOL_GROUP_' + suffix, '')
         if not re.fullmatch(r'[A-Z][A-Z0-9_]*', group):
             raise ValueError(f'DB_POOL_GROUP_{suffix}: verified provider pool group required')
-        if identity in endpoints and endpoints[identity] != group:
-            raise ValueError(f'{service}: identical endpoint cannot be split across budget groups')
-        endpoints[identity] = group
+
         maximum = integer(values, 'DB_POOL_MAX_' + suffix, values.get('DB_POOL_MAX', '').strip() or None, maximum=100)
         replicas = integer(values, 'DB_POOL_REPLICAS_' + suffix)
         groups[group] = groups.get(group, 0) + maximum * replicas
-        migration_endpoint(values, service, migrating=run_migrations and (scope is None or service in scope))
+        migrating = run_migrations and (scope is None or service in scope)
+        migration_endpoint(values, service, migrating=migrating)
     integer(values, 'DB_POOL_TIMEOUT_MS', '5000', maximum=60000)
     integer(values, 'DB_POOL_IDLE_MS', '10000', maximum=300000)
     result = {}

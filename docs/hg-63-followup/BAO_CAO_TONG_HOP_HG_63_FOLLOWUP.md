@@ -34,14 +34,14 @@ Trong đợt xử lý follow-up cho UI Mobile App (sau khi merge PR #56 vào `ma
 ### 1. Khắc phục triệt để lỗi Radar Mapbox Zoom toàn quốc ở lần mở đầu tiên (TASK-02 & TASK-04)
 - **Nguyên nhân gốc rễ:** Native Mapbox SDK phát ra sự kiện máy ảnh cold-start (`onCameraChanged`, `onMapIdle`) với mức zoom mặc định chưa khởi tạo (mức 3-4, toàn cảnh Việt Nam) và ghi đè lên biến lưu trữ zoom trước khi animation kịp chạy. Kết hợp với việc mở từ tab Hoạt động trước đó không truyền tọa độ nên map bị rơi vào camera mặc định.
 - **Giải pháp:**
-  - Gia cố [`handy-map.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/components/map/handy-map.tsx): Khóa không cho các sự kiện cold-start ghi đè `currentZoomRef` cho đến khi map hoàn tất layout và zoom $\ge 6$. Ép buộc mức zoom mục tiêu `14.5` trong `handleDidFinishLoadingMap`.
-  - Cập nhật [`customer-orders-screen.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/customer/screens/customer-orders-screen.tsx): Truyền trực tiếp `latitude`, `longitude` qua route params khi nhấn *"Xem Radar thợ →"*.
-  - Trong [`radar.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/app/customer/booking/radar.tsx): Bổ sung bộ timer đa tầng (0ms, 150ms, 600ms) và gọi `flyTo` ngay khi API chi tiết yêu cầu phản hồi tọa độ.
+  - Gia cố [`handy-map.tsx`](../../mobile/src/components/map/handy-map.tsx): Khóa không cho các sự kiện cold-start ghi đè `currentZoomRef` cho đến khi map hoàn tất layout và zoom $\ge 6$. Ép buộc mức zoom mục tiêu `14.5` trong `handleDidFinishLoadingMap`.
+  - Cập nhật [`customer-orders-screen.tsx`](../../mobile/src/features/orders/customer/screens/customer-orders-screen.tsx): Truyền trực tiếp `latitude`, `longitude` qua route params khi nhấn *"Xem Radar thợ →"*.
+  - Trong [`radar.tsx`](../../mobile/src/app/customer/booking/radar.tsx): Bổ sung bộ timer đa tầng (0ms, 150ms, 600ms) và gọi `flyTo` ngay khi API chi tiết yêu cầu phản hồi tọa độ.
 
 ### 2. Thuật toán phân giải & Bảo toàn tên dịch vụ Đa Tầng 100% (TASK-04 & TASK-06)
 - **Nguyên nhân:** Khi khách thoát app hoặc mở từ danh sách đơn, `useBookingDraftStore` bị reset về `'Dịch vụ tiện ích'`, trong khi database của backend chỉ lưu `service_id` mà không lưu chuỗi chữ tên tiếng Việt.
 - **Giải pháp:**
-  - Xây dựng cơ chế phân giải 5 tầng tại [`services.ts`](file:///d:/SCHOOL/PBL6/mobile/src/constants/services.ts):
+  - Xây dựng cơ chế phân giải 5 tầng tại [`services.ts`](../../mobile/src/constants/services.ts):
     1. Ưu tiên tên trực tiếp từ server (`serverRequest.service.name` / `serviceName`).
     2. Tham số điều hướng (`searchParams.serviceName`).
     3. Bảng tra cứu 40+ mã UUID Catalog chính thức của toàn bộ 7 nhóm ngành.

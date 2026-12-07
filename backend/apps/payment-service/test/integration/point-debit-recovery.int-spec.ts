@@ -1,3 +1,4 @@
+import { isolatedPaymentTestDatabase } from './isolated-payment-test-database.js';
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { ValidationPipe } from '@nestjs/common';
@@ -51,7 +52,7 @@ beforeAll(async () => {
     url.pathname !== '/handygo_hg51_payment_test'
   )
     throw new Error('Isolated Payment test DB required');
-  process.env.DATABASE_URL_WALLET = raw;
+  isolatedPaymentTestDatabase('WALLET');
   db = new PaymentPrismaService();
   walletDb = new WalletPrismaService();
   ledger = new WalletLedgerService(walletDb);
@@ -71,9 +72,27 @@ beforeAll(async () => {
   const origin = await app.getUrl();
   config.getUrl = () => origin;
   client = new WalletClient(config as never);
+  const eligibility = {
+    getEligibility: async (orderId: string) => {
+      const p = await db.client.payment.findUniqueOrThrow({ where: { orderId } });
+      return {
+        orderId,
+        customerUserId: p.customerUserId,
+        workerUserId: p.workerUserId,
+        status: 'created',
+        paymentState: 'unpaid',
+        amount: p.amount,
+        currency: 'VND',
+        isEligibleForPayment: true,
+        isEligibleForSettlement: false,
+        hasOpenDispute: false,
+        settlementEligibleAt: null,
+      };
+    },
+  };
   orders = new PaymentOrdersService(
     db,
-    {} as never,
+    eligibility as never,
     client,
     new PaymentOutboxService(db),
     new PaymentQueryService(db),
@@ -81,6 +100,11 @@ beforeAll(async () => {
   await walletDb.wallet.upsert({
     where: { systemKey: 'PLATFORM_FEES' },
     create: { systemKey: 'PLATFORM_FEES' },
+    update: {},
+  });
+  await walletDb.wallet.upsert({
+    where: { systemKey: 'ORDER_ESCROW' },
+    create: { systemKey: 'ORDER_ESCROW' },
     update: {},
   });
   await db.client.commissionRule.create({
@@ -144,7 +168,7 @@ async function fixture(balance: bigint, reservedBalance = 0n) {
       method: 'point',
       commissionRuleId: ruleId,
       commissionRatePercent: '10',
-      orderCompletedAt: new Date(),
+      orderCompletedAt: null,
     },
   });
   paymentIds.push(payment.id);
@@ -354,7 +378,17 @@ describe('Point recovery with real Wallet HTTP and PostgreSQL', () => {
     expect(
       (await walletDb.wallet.findUniqueOrThrow({ where: { id: f.target.id } }))
         .balance,
-    ).toBe(90n);
+    ).toBe(0n);
+    expect(
+      await walletDb.walletTransaction.count({
+        where: {
+          operationId: `${paid.id}:${paid.attempts[1].id}`,
+          direction: 'credit',
+          type: 'escrow_hold',
+          amount: 100n,
+        },
+      }),
+    ).toBe(1);
     expect(
       await walletDb.walletTransaction.count({
         where: {
@@ -404,7 +438,16 @@ describe('Point recovery with real Wallet HTTP and PostgreSQL', () => {
             where: { id: f.target.id },
           })
         ).balance,
-      ).toBe(balance ? 90n : 0n);
+      ).toBe(0n);
+      expect(
+        await walletDb.walletTransaction.count({
+          where: {
+            operationId: `${state.id}:${state.attempts[0].id}`,
+            direction: 'credit',
+            type: 'escrow_hold',
+          },
+        }),
+      ).toBe(balance ? 1 : 0);
     },
   );
 

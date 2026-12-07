@@ -13,6 +13,12 @@ enum PaymentMethod {
   @@map("payment_method")
 }
 
+enum PaymentFlow {
+  legacy_postpaid
+  upfront_escrow
+  @@map("payment_flow")
+}
+
 enum PaymentStatus {
   pending
   processing
@@ -39,6 +45,7 @@ enum SettlementStatus {
   settled
   receivable
   failed
+  cancelled
   @@map("settlement_status")
 }
 
@@ -99,27 +106,30 @@ model CommissionRule {
 }
 
 model Payment {
-  id                    String          @id @default(uuid()) @db.Uuid
-  orderId               String          @unique @map("order_id") @db.Uuid
-  customerUserId        String          @map("customer_user_id") @db.Uuid
-  workerUserId          String          @map("worker_user_id") @db.Uuid
+  id                    String               @id @default(uuid()) @db.Uuid
+  orderId               String               @unique @map("order_id") @db.Uuid
+  customerUserId        String               @map("customer_user_id") @db.Uuid
+  workerUserId          String               @map("worker_user_id") @db.Uuid
+  baseAmount            BigInt?              @map("base_amount")
   amount                BigInt
-  currency              String          @default("VND") @db.VarChar(10)
+  currency              String               @default("VND") @db.VarChar(10)
   method                PaymentMethod?
-  status                PaymentStatus   @default(pending)
-  commissionRuleId      String          @map("commission_rule_id") @db.Uuid
-  commissionRatePercent Decimal         @map("commission_rate_percent") @db.Decimal(5, 2)
-  platformFee           BigInt          @map("platform_fee")
-  workerEarning         BigInt          @map("worker_earning")
-  orderCompletedAt      DateTime?       @map("order_completed_at") @db.Timestamptz(6)
-  paidAt                DateTime?       @map("paid_at") @db.Timestamptz(6)
-  cashConfirmedByUserId String?         @map("cash_confirmed_by_user_id") @db.Uuid
-  failureReason         String?         @map("failure_reason")
-  idempotencyKey        String?         @unique @map("idempotency_key") @db.VarChar(150)
-  createdAt             DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt             DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
-  commissionRule        CommissionRule  @relation(fields: [commissionRuleId], references: [id])
+  paymentFlow           PaymentFlow          @default(upfront_escrow) @map("payment_flow")
+  status                PaymentStatus        @default(pending)
+  commissionRuleId      String               @map("commission_rule_id") @db.Uuid
+  commissionRatePercent Decimal              @map("commission_rate_percent") @db.Decimal(5, 2)
+  platformFee           BigInt               @map("platform_fee")
+  workerEarning         BigInt               @map("worker_earning")
+  orderCompletedAt      DateTime?            @map("order_completed_at") @db.Timestamptz(6)
+  paidAt                DateTime?            @map("paid_at") @db.Timestamptz(6)
+  cashConfirmedByUserId String?              @map("cash_confirmed_by_user_id") @db.Uuid
+  failureReason         String?              @map("failure_reason")
+  idempotencyKey        String?              @unique @map("idempotency_key") @db.VarChar(150)
+  createdAt             DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+  commissionRule        CommissionRule       @relation(fields: [commissionRuleId], references: [id])
   attempts              PaymentAttempt[]
+  extraCharges          PaymentExtraCharge[]
   settlement            PaymentSettlement?
   receivable            CommissionReceivable?
   refunds               Refund[]
@@ -129,24 +139,46 @@ model Payment {
   @@map("payments")
 }
 
+model PaymentExtraCharge {
+  id            String           @id @default(uuid()) @db.Uuid
+  paymentId     String           @map("payment_id") @db.Uuid
+  extraCostId   String           @unique @map("extra_cost_id") @db.Uuid
+  orderId       String           @map("order_id") @db.Uuid
+  amount        BigInt
+  status        PaymentStatus    @default(pending)
+  paidAt        DateTime?        @map("paid_at") @db.Timestamptz(6)
+  failureReason String?          @map("failure_reason")
+  createdAt     DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+  payment       Payment          @relation(fields: [paymentId], references: [id])
+  attempts      PaymentAttempt[]
+
+  @@index([paymentId, status])
+  @@index([orderId])
+  @@map("payment_extra_charges")
+}
+
 model PaymentAttempt {
-  id                String        @id @default(uuid()) @db.Uuid
-  paymentId         String        @map("payment_id") @db.Uuid
-  attemptNo         Int           @map("attempt_no")
+  id                String              @id @default(uuid()) @db.Uuid
+  paymentId         String              @map("payment_id") @db.Uuid
+  extraChargeId     String?             @map("extra_charge_id") @db.Uuid
+  attemptNo         Int                 @map("attempt_no")
   method            PaymentMethod
-  provider          String        @db.VarChar(50)
-  providerReference String?       @map("provider_reference") @db.VarChar(150)
-  status            AttemptStatus @default(pending)
-  failureReason     String?       @map("failure_reason")
-  attemptedAt       DateTime      @default(now()) @map("attempted_at") @db.Timestamptz(6)
-  completedAt       DateTime?     @map("completed_at") @db.Timestamptz(6)
-  payment           Payment       @relation(fields: [paymentId], references: [id])
+  provider          String              @db.VarChar(50)
+  providerReference String?             @map("provider_reference") @db.VarChar(150)
+  status            AttemptStatus       @default(pending)
+  failureReason     String?             @map("failure_reason")
+  attemptedAt       DateTime            @default(now()) @map("attempted_at") @db.Timestamptz(6)
+  completedAt       DateTime?           @map("completed_at") @db.Timestamptz(6)
+  payment           Payment             @relation(fields: [paymentId], references: [id])
+  extraCharge       PaymentExtraCharge? @relation(fields: [extraChargeId], references: [id], onDelete: Restrict)
 
   nextRetryAt DateTime @default(now()) @map("next_retry_at") @db.Timestamptz(6)
 
   @@unique([paymentId, attemptNo])
   @@map("payment_attempts")
   @@index([status, nextRetryAt, id])
+  @@index([extraChargeId, status])
 }
 
 model PaymentSettlement {
@@ -157,12 +189,29 @@ model PaymentSettlement {
   platformFee      BigInt           @map("platform_fee")
   workerEarning    BigInt           @map("worker_earning")
   walletTransferId String?          @unique @map("wallet_transfer_id") @db.Uuid
-  settledAt        DateTime?        @map("settled_at") @db.Timestamptz(6)
-  failureReason    String?          @map("failure_reason")
-  createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt        DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
-  payment          Payment          @relation(fields: [paymentId], references: [id])
+  releaseAt        DateTime?        @map("release_at") @db.Timestamptz(6)
+  disputeFrozenAt  DateTime?        @map("dispute_frozen_at") @db.Timestamptz(6)
+  nextRetryAt              DateTime         @default(now()) @map("next_retry_at") @db.Timestamptz(6)
+  settledAt                DateTime?        @map("settled_at") @db.Timestamptz(6)
+  failureReason            String?          @map("failure_reason")
+  disbursementOperationId  String?          @map("disbursement_operation_id") @db.VarChar(160)
+  disbursementAttemptNo    Int              @default(0) @map("disbursement_attempt_no")
+  disbursementDispatchedAt DateTime?        @map("disbursement_dispatched_at") @db.Timestamptz(6)
+  orderClaimId             String?          @map("order_claim_id") @db.VarChar(150)
+  pendingReleaseClaimId    String?          @map("pending_release_claim_id") @db.VarChar(150)
+  pendingReleaseSettled    Boolean?         @map("pending_release_settled")
+  pendingReleaseSettledAt  DateTime?        @map("pending_release_settled_at") @db.Timestamptz(6)
+  leaseToken               String?          @map("lease_token") @db.Uuid
+  leaseExpiresAt           DateTime?        @map("lease_expires_at") @db.Timestamptz(6)
+  leaseVersion             Int              @default(0) @map("lease_version")
+  claimGeneration          Int              @default(0) @map("claim_generation")
+  createdAt                DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+  payment                  Payment          @relation(fields: [paymentId], references: [id])
 
+  @@index([status, disputeFrozenAt, releaseAt, nextRetryAt], map: "payment_settlements_due_scan_idx")
+  @@index([status, nextRetryAt], map: "payment_settlements_processing_reconcile_idx")
+  @@index([pendingReleaseClaimId, nextRetryAt], map: "payment_settlements_pending_release_idx")
   @@map("payment_settlements")
 }
 
@@ -297,9 +346,10 @@ model Refund {
   requestedByUserId String?      @map("requested_by_user_id") @db.Uuid
   amountVnd         BigInt       @map("amount_vnd")
   status            RefundStatus @default(pending)
-  reason            String
-  idempotencyKey    String       @unique @map("idempotency_key") @db.VarChar(150)
-  walletTransferId  String?      @map("wallet_transfer_id") @db.Uuid
+  reason                  String
+  idempotencyKey          String       @unique @map("idempotency_key") @db.VarChar(150)
+  isExtraCostCompensation Boolean      @default(false) @map("is_extra_cost_compensation")
+  walletTransferId        String?      @map("wallet_transfer_id") @db.Uuid
   providerRefundId  String?      @map("provider_refund_id") @db.VarChar(150)
   failureReason     String?      @map("failure_reason")
   approvedByUserId  String?      @map("approved_by_user_id") @db.Uuid

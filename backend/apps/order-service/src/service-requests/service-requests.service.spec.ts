@@ -63,7 +63,10 @@ describe('ServiceRequestsService', () => {
     pricingEstimatorMock = {
       estimatePrice: vi.fn(),
     };
-    catalogPricingMock = { getMinimumPrice: vi.fn().mockResolvedValue(150000) };
+    catalogPricingMock = {
+      getMinimumPrice: vi.fn().mockResolvedValue(150000),
+      getServicePricing: vi.fn().mockResolvedValue(null),
+    };
 
     service = new ServiceRequestsService(
       prismaMock as unknown as PrismaService,
@@ -235,7 +238,7 @@ describe('ServiceRequestsService', () => {
       );
     });
 
-    it('should fallback to schema-qualified catalog_service.services when PricingEstimatorService fails (HG96-REM-02)', async () => {
+    it('should fallback to Catalog internal API when PricingEstimatorService fails without querying catalog DB directly', async () => {
       const dto = {
         serviceId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
         description: 'Sửa bồn rửa',
@@ -248,12 +251,13 @@ describe('ServiceRequestsService', () => {
         new Error('AI Service 500 Internal Error'),
       );
 
-      prismaMock.$queryRaw.mockResolvedValueOnce([
-        {
-          base_price_min: 180000,
-          base_price_max: 380000,
-        },
-      ]);
+      catalogPricingMock.getServicePricing.mockResolvedValueOnce({
+        id: dto.serviceId,
+        name: 'Sửa bồn rửa',
+        isActive: true,
+        basePriceMin: 180000,
+        basePriceMax: 380000,
+      });
 
       prismaMock.serviceRequest.create.mockResolvedValue({
         id: mockRequestId,
@@ -264,10 +268,8 @@ describe('ServiceRequestsService', () => {
 
       await service.createDraft(mockUserId, dto);
 
-      // Verify that queryRaw was executed with schema-qualified catalog_service.services
-      expect(prismaMock.$queryRaw).toHaveBeenCalled();
-      const rawCallArgs = JSON.stringify(prismaMock.$queryRaw.mock.calls);
-      expect(rawCallArgs).toContain('catalog_service');
+      expect(catalogPricingMock.getServicePricing).toHaveBeenCalledWith(dto.serviceId);
+      expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
 
       // Persisted values should be the catalog base prices
       expect(prismaMock.serviceRequest.create).toHaveBeenCalledWith(
@@ -280,7 +282,7 @@ describe('ServiceRequestsService', () => {
       );
     });
 
-    it('should handle AI timeout deterministically and fallback to catalog baseline (HG96-REM-01)', async () => {
+    it('should handle AI timeout deterministically and fallback to Catalog internal API baseline', async () => {
       const dto = {
         serviceId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
         description: 'Sửa bồn rửa',
@@ -290,12 +292,13 @@ describe('ServiceRequestsService', () => {
         new Error('AI Service request timed out after 15000ms'),
       );
 
-      prismaMock.$queryRaw.mockResolvedValueOnce([
-        {
-          base_price_min: 200000,
-          base_price_max: 420000,
-        },
-      ]);
+      catalogPricingMock.getServicePricing.mockResolvedValueOnce({
+        id: dto.serviceId,
+        name: 'Sửa bồn rửa',
+        isActive: true,
+        basePriceMin: 200000,
+        basePriceMax: 420000,
+      });
 
       prismaMock.serviceRequest.create.mockResolvedValue({
         id: mockRequestId,
@@ -306,6 +309,7 @@ describe('ServiceRequestsService', () => {
 
       await service.createDraft(mockUserId, dto);
 
+      expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
       expect(prismaMock.serviceRequest.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
@@ -325,7 +329,7 @@ describe('ServiceRequestsService', () => {
       pricingEstimatorMock.estimatePrice.mockRejectedValueOnce(
         new Error('Service not found'),
       );
-      prismaMock.$queryRaw.mockResolvedValueOnce([]);
+      catalogPricingMock.getServicePricing.mockResolvedValueOnce(null);
 
       prismaMock.serviceRequest.create.mockResolvedValue({
         id: mockRequestId,
@@ -346,10 +350,12 @@ describe('ServiceRequestsService', () => {
       );
     });
 
-    it('should resolve catalog baseline when PricingEstimatorService is not provided', async () => {
+    it('should resolve catalog baseline via CatalogPricingClient when PricingEstimatorService is not provided', async () => {
       const serviceWithoutEstimator = new ServiceRequestsService(
         prismaMock as unknown as PrismaService,
         outboxRepoMock as unknown as OrderOutboxRepository,
+        undefined,
+        catalogPricingMock,
       );
 
       const dto = {
@@ -357,12 +363,13 @@ describe('ServiceRequestsService', () => {
         description: 'Sửa bồn rửa',
       };
 
-      prismaMock.$queryRaw.mockResolvedValueOnce([
-        {
-          base_price_min: 175000,
-          base_price_max: 325000,
-        },
-      ]);
+      catalogPricingMock.getServicePricing.mockResolvedValueOnce({
+        id: dto.serviceId,
+        name: 'Sửa bồn rửa',
+        isActive: true,
+        basePriceMin: 175000,
+        basePriceMax: 325000,
+      });
 
       prismaMock.serviceRequest.create.mockResolvedValue({
         id: mockRequestId,
@@ -373,6 +380,7 @@ describe('ServiceRequestsService', () => {
 
       await serviceWithoutEstimator.createDraft(mockUserId, dto);
 
+      expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
       expect(prismaMock.serviceRequest.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({

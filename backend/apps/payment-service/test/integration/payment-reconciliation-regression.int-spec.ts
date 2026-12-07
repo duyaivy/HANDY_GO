@@ -64,26 +64,27 @@ afterAll(async () => {
   else process.env.DATABASE_URL_PAYMENT = previousUrl;
 });
 
-it('rolls back completion if the transactional outbox fails', async () => {
-  const service = new PaymentOrdersService(
-    database,
-    {
-      getEligibility: async () => ({
-        customerUserId,
-        workerUserId,
-        amount: 100n,
-        isEligibleForSettlement: true,
-        completedAt,
-      }),
-    } as never,
+it('rolls back legacy order completion if the transactional outbox fails', async () => {
+  const events = new OrderEventsService(
     {} as never,
+    new CommissionRuleService(),
     {
       enqueue: vi.fn().mockRejectedValue(new Error('outbox unavailable')),
     } as never,
-    {} as never,
   );
   await expect(
-    service.open(customerUserId, { orderId, method: 'point' }),
+    database.client.$transaction((tx) =>
+      events.onCompleted(
+        {
+          orderId,
+          customerUserId,
+          workerUserId,
+          agreedPrice: '100',
+          completedAt: completedAt.toISOString(),
+        },
+        tx,
+      ),
+    ),
   ).rejects.toThrow('outbox unavailable');
   expect(
     (
@@ -99,7 +100,7 @@ it('rolls back completion if the transactional outbox fails', async () => {
   ).toBe(0);
 });
 
-it('concurrent HTTP open and completed delivery commit exactly one pending event', async () => {
+it('concurrent upfront HTTP open and legacy completed delivery commit cleanly without duplicate pending events', async () => {
   const outbox = new PaymentOutboxService(database);
   const events = new OrderEventsService(
     {} as never,
@@ -110,11 +111,17 @@ it('concurrent HTTP open and completed delivery commit exactly one pending event
     database,
     {
       getEligibility: async () => ({
+        orderId,
         customerUserId,
         workerUserId,
+        status: 'created',
+        paymentState: 'unpaid',
         amount: 100n,
-        isEligibleForSettlement: true,
-        completedAt,
+        currency: 'VND',
+        isEligibleForPayment: true,
+        isEligibleForSettlement: false,
+        hasOpenDispute: false,
+        settlementEligibleAt: null,
       }),
     } as never,
     {} as never,
@@ -142,12 +149,13 @@ it('concurrent HTTP open and completed delivery commit exactly one pending event
     }),
   ).toBe(1);
   expect(
-    (
-      await database.client.payment.findUniqueOrThrow({
-        where: { id: paymentId },
-      })
-    ).orderCompletedAt,
-  ).toEqual(completedAt);
+    await database.client.payment.findUniqueOrThrow({
+      where: { id: paymentId },
+    }),
+  ).toMatchObject({
+    method: 'point',
+    orderCompletedAt: completedAt,
+  });
 });
 
 it('concurrent database sweeps visit all 21 unresolved attempts without claiming one twice', async () => {

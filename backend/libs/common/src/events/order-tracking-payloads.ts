@@ -15,6 +15,7 @@ export interface OrderCreatedPayload {
   serviceId: string;
   agreedPrice: string;
   currency: 'VND';
+  paymentFlow?: 'legacy_postpaid' | 'upfront_escrow';
   scheduledAt: string | null;
   addressText: string;
   latitude: number;

@@ -1,3 +1,5 @@
+import { ServiceSuggestionGroup } from "@/shared/validators/suggestion-groups.schema";
+
 export interface CategoryItem {
   id: string;
   parentId: string | null;
@@ -5,6 +7,7 @@ export interface CategoryItem {
   description: string | null;
   imageUrl: string | null;
   isActive: boolean;
+  suggestionGroups?: ServiceSuggestionGroup[] | null;
   createdAt: string;
   updatedAt: string;
 

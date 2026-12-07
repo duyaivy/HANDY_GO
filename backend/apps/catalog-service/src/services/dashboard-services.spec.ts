@@ -12,7 +12,13 @@ describe('Catalog dashboard summaries', () => {
   const findMany = vi
     .fn()
     .mockResolvedValue([{ id, name: 'Vệ sinh nhà cửa', iconUrl: null }]);
-  const findUnique = vi.fn().mockResolvedValue({ isActive: true, basePriceMin: '150000.00', basePriceMax: '450000.00' });
+  const findUnique = vi.fn().mockResolvedValue({
+    id,
+    name: 'Vệ sinh nhà cửa',
+    isActive: true,
+    basePriceMin: '150000.00',
+    basePriceMax: '450000.00',
+  });
   const prisma = { service: { findMany, findUnique } };
   const services = new ServicesService(
     prisma as never,
@@ -48,7 +54,13 @@ describe('Catalog dashboard summaries', () => {
     await supertest(app.getHttpServer()).get(path).expect(403);
     expect(findUnique).not.toHaveBeenCalled();
     const { body } = await supertest(app.getHttpServer()).get(path).set('x-internal-secret', 'test-secret').expect(200);
-    expect(body.data).toEqual({ isActive: true, basePriceMin: 150000, basePriceMax: 450000 });
+    expect(body.data).toEqual({
+      id,
+      name: 'Vệ sinh nhà cửa',
+      isActive: true,
+      basePriceMin: 150000,
+      basePriceMax: 450000,
+    });
   });
 
   it('fetches inactive services by ID without isActive filtering', async () => {

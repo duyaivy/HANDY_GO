@@ -86,6 +86,7 @@ export const CategoryTable = () => {
     imageUrl: category.imageUrl,
     servicesCount: category._count.services,
     isActive: category.isActive,
+    suggestionGroups: category.suggestionGroups ?? null,
     createdAt: category.createdAt,
     updatedAt: category.updatedAt,
   }));

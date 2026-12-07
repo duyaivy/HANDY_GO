@@ -2,23 +2,26 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import amqp from 'amqplib';
+import { PrismaClient as CatalogClient } from '@prisma/catalog-client';
 import { PrismaClient as OrderClient } from '@prisma/order-client';
 import { PrismaClient as TrackingClient } from '@prisma/tracking-client';
 import { PrismaPg } from '@prisma/adapter-pg';
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 30_000 });
 const required = process.env.HG64_E2E_REQUIRED === '1';
+const catalogUrl = process.env.HG64_CATALOG_DATABASE_URL;
 const orderUrl = process.env.HG64_ORDER_DATABASE_URL;
 const trackingUrl = process.env.HG64_TRACKING_DATABASE_URL;
 const orderApi = process.env.HG64_ORDER_URL;
 const gatewayApi = process.env.HG64_GATEWAY_URL;
 const rabbitUrl = process.env.HG64_RABBITMQ_URL;
 const privateKeyPath = process.env.HG64_JWT_PRIVATE_KEY_PATH;
-const missing = Object.entries({ orderUrl, trackingUrl, orderApi, gatewayApi, rabbitUrl, privateKeyPath })
+const missing = Object.entries({ catalogUrl, orderUrl, trackingUrl, orderApi, gatewayApi, rabbitUrl, privateKeyPath })
   .filter(([, value]) => !value).map(([key]) => key);
 if (required && missing.length) throw new Error(`HG64 integration environment missing: ${missing.join(', ')}`);
 
 describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway', () => {
+  const catalog = new CatalogClient({ adapter: new PrismaPg({ connectionString: catalogUrl!, max: 1 }) });
   const orders = new OrderClient({ adapter: new PrismaPg({ connectionString: orderUrl! }) });
   const tracking = new TrackingClient({ adapter: new PrismaPg({ connectionString: trackingUrl! }) });
   const serviceId = randomUUID();
@@ -120,11 +123,30 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
     await channel.waitForConfirms();
   };
 
+  const payOrder = async (orderId: string) => {
+    const paymentId = randomUUID();
+    await publish('payment.succeeded', {
+      eventId: paymentId,
+      eventType: 'payment.succeeded',
+      orderId,
+      payload: { orderId },
+    });
+    await waitFor(
+      async () => (await orders.order.findUnique({ where: { id: orderId } }))?.paymentState === 'paid',
+      'order paymentState paid',
+    );
+    await waitFor(
+      async () => (await tracking.trackingEvent.count({ where: { eventId: paymentId } })) === 1,
+      'payment timeline',
+    );
+    return paymentId;
+  };
+
   beforeAll(async () => {
     privateKey = readFileSync(privateKeyPath!, 'utf8');
     await orders.$connect();
     await tracking.$connect();
-    await orders.$executeRaw`
+    await catalog.$executeRaw`
       WITH category AS (
         INSERT INTO catalog_service.categories (id, name, updated_at)
         VALUES (${randomUUID()}::uuid, 'HG64 integration', now())
@@ -142,6 +164,7 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
     if (channel) await channel.close();
     if (connection) await connection.close();
     await orders.$disconnect();
+    await catalog.$disconnect();
     await tracking.$disconnect();
   });
 
@@ -170,6 +193,11 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
       const saved = await tracking.trackingEvent.findUniqueOrThrow({ where: { eventId: confirmed.id } });
       await waitFor(async () => stream.includes(`id: ${saved.id}`), 'Gateway SSE confirmation');
 
+      // HG-99: customer pays upfront before the worker starts execution.
+      await payOrder(f.orderId);
+      const paid = await gatewayGet(`/api/v1/tracking/requests/${f.serviceRequestId}/summary`, f.customerId);
+      expect(paid.payment.status).toBe('succeeded');
+
       await requestOrder(`/api/v1/orders/${f.orderId}/start`, 'POST', f.workerId, 'worker');
       await assertTransition(f.orderId, 'confirmed', 'in_progress');
       await requestOrder(`/api/v1/orders/${f.orderId}/evidence`, 'POST', f.workerId, 'worker', {
@@ -186,13 +214,8 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
       expect(completed.id).toBeTruthy();
       const summary = await gatewayGet(`/api/v1/tracking/requests/${f.serviceRequestId}/summary`, f.customerId);
       expect(summary.currentPhase).toBe('COMPLETED');
+      expect(summary.payment.status).toBe('succeeded');
       expect(await orders.outboxEvent.count({ where: { aggregateId: f.orderId, eventType: { in: ['order.confirmed', 'order.started', 'order.finished'] } } })).toBe(0);
-
-      const paymentId = randomUUID();
-      await publish('payment.succeeded', { eventId: paymentId, eventType: 'payment.succeeded', orderId: f.orderId, payload: { orderId: f.orderId } });
-      await waitFor(async () => (await tracking.trackingEvent.count({ where: { eventId: paymentId } })) === 1, 'payment timeline');
-      const paid = await gatewayGet(`/api/v1/tracking/requests/${f.serviceRequestId}/summary`, f.customerId);
-      expect(paid.payment.status).toBe('succeeded');
 
       await publish('order.status.changed', {
         ...confirmed.payload as object, eventId: confirmed.id, eventType: 'order.status.changed',
@@ -209,6 +232,7 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
   it('tracks rework, dispute and cancellation from real Order API actions', async () => {
     const rework = await createOrder();
     await requestOrder(`/api/v1/orders/${rework.orderId}/confirm-readiness`, 'POST', rework.workerId, 'worker');
+    await payOrder(rework.orderId);
     await requestOrder(`/api/v1/orders/${rework.orderId}/start`, 'POST', rework.workerId, 'worker');
     await requestOrder(`/api/v1/orders/${rework.orderId}/evidence`, 'POST', rework.workerId, 'worker', {
       mediaType: 'image', mediaUrl: 'https://res.cloudinary.com/hg64-test/image/upload/rework.jpg',
@@ -221,6 +245,7 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
 
     const dispute = await createOrder();
     await requestOrder(`/api/v1/orders/${dispute.orderId}/confirm-readiness`, 'POST', dispute.workerId, 'worker');
+    await payOrder(dispute.orderId);
     await requestOrder(`/api/v1/orders/${dispute.orderId}/start`, 'POST', dispute.workerId, 'worker');
     await requestOrder(`/api/v1/orders/${dispute.orderId}/dispute`, 'POST', dispute.customerId, 'customer', { reason: 'Work caused additional damage' });
     await assertTransition(dispute.orderId, 'in_progress', 'disputed');

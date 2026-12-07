@@ -754,6 +754,7 @@ describe('D3 — Messaging and Integration Suite (BE-04, BE-05, BE-06, BE-07, BE
 
     it('should emit order.status.changed on start (confirmed -> in_progress)', async () => {
       currentOrder.status = 'confirmed';
+      currentOrder.paymentState = 'paid';
       await service.start(ORDER_ID, WORKER_ID);
 
       await publisher.publishPendingEvents();
@@ -834,6 +835,7 @@ describe('D3 — Messaging and Integration Suite (BE-04, BE-05, BE-06, BE-07, BE
 
     it('should emit dedicated order.completed ONLY (no order.status.changed) on confirmCompletion to avoid double notifications', async () => {
       currentOrder.status = 'awaiting_customer_confirmation';
+      currentOrder.paymentState = 'paid';
       await service.confirmCompletion(ORDER_ID, CUSTOMER_ID);
 
       await publisher.publishPendingEvents();

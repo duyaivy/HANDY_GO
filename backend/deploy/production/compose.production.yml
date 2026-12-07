@@ -3,9 +3,6 @@ name: handygo
 x-app: &app
   image: ${APP_IMAGE:?Digest reference required}
   profiles: [disabled]
-  env_file:
-    - path: ${APP_ENV_FILE:?Shared application ENV required}
-      format: raw
   init: true
   restart: unless-stopped
   user: '1000:1000'
@@ -58,6 +55,9 @@ services:
       retries: 3
   api-gateway:
     <<: *app
+    env_file:
+      - path: ${SERVICE_ENV_DIR:?Service ENV directory required}/api-gateway.env
+        format: raw
     profiles: [vps1]
     command: [node, dist/apps/api-gateway/main.js]
     environment:
@@ -71,6 +71,9 @@ services:
     ports: ['${PRIVATE_IP:?WireGuard IP required}:3000:3000']
   auth-service:
     <<: *app
+    env_file:
+      - path: ${SERVICE_ENV_DIR:?Service ENV directory required}/auth-service.env
+        format: raw
     profiles: [vps1]
     command: [node, dist/apps/auth-service/main.js]
     environment: {PORT: '3001', NODE_OPTIONS: '--max-old-space-size=112'}
@@ -79,6 +82,9 @@ services:
     ports: ['${PRIVATE_IP:?WireGuard IP required}:3001:3001']
   user-trust-service:
     <<: *app
+    env_file:
+      - path: ${SERVICE_ENV_DIR:?Service ENV directory required}/user-trust-service.env
+        format: raw
     profiles: [vps1]
     command: [node, dist/apps/user-trust-service/main.js]
     environment:
@@ -91,6 +97,9 @@ services:
     memswap_limit: 352m
   notification-service:
     <<: *app
+    env_file:
+      - path: ${SERVICE_ENV_DIR:?Service ENV directory required}/notification-service.env
+        format: raw
     profiles: [vps1]
     command: [node, dist/apps/notification-service/main.js]
     environment: {PORT: '3008', NODE_OPTIONS: '--max-old-space-size=64'}
@@ -99,6 +108,9 @@ services:
     ports: ['${PRIVATE_IP:?WireGuard IP required}:3008:3008']
   order-service:
     <<: *app
+    env_file:
+      - path: ${SERVICE_ENV_DIR:?Service ENV directory required}/order-service.env
+        format: raw
     profiles: [vps2]
     command: [node, dist/apps/order-service/main.js]
     environment:
@@ -111,6 +123,9 @@ services:
     ports: ['${PRIVATE_IP:?WireGuard IP required}:3004:3004']
   bidding-service:
     <<: *app
+    env_file:
+      - path: ${SERVICE_ENV_DIR:?Service ENV directory required}/bidding-service.env
+        format: raw
     profiles: [vps2]
     command: [node, dist/apps/bidding-service/main.js]
     environment:
@@ -122,6 +137,9 @@ services:
     ports: ['${PRIVATE_IP:?WireGuard IP required}:3005:3005']
   matching-service:
     <<: *app
+    env_file:
+      - path: ${SERVICE_ENV_DIR:?Service ENV directory required}/matching-service.env
+        format: raw
     profiles: [vps2]
     command: [node, dist/apps/matching-service/main.js]
     environment: {PORT: '3006', NODE_OPTIONS: '--max-old-space-size=80'}
@@ -130,6 +148,9 @@ services:
     ports: ['${PRIVATE_IP:?WireGuard IP required}:3006:3006']
   tracking-service:
     <<: *app
+    env_file:
+      - path: ${SERVICE_ENV_DIR:?Service ENV directory required}/tracking-service.env
+        format: raw
     profiles: [vps2]
     command: [node, dist/apps/tracking-service/main.js]
     environment: {PORT: '3010', NODE_OPTIONS: '--max-old-space-size=64'}
@@ -138,6 +159,9 @@ services:
     ports: ['${PRIVATE_IP:?WireGuard IP required}:3010:3010']
   payment-service:
     <<: *app
+    env_file:
+      - path: ${SERVICE_ENV_DIR:?Service ENV directory required}/payment-service.env
+        format: raw
     profiles: [vps3]
     command: [node, dist/apps/payment-service/main.js]
     environment:
@@ -149,6 +173,9 @@ services:
     ports: ['${PRIVATE_IP:?WireGuard IP required}:3007:3007']
   wallet-service:
     <<: *app
+    env_file:
+      - path: ${SERVICE_ENV_DIR:?Service ENV directory required}/wallet-service.env
+        format: raw
     profiles: [vps3]
     command: [node, dist/apps/wallet-service/main.js]
     environment:
@@ -159,6 +186,9 @@ services:
     ports: ['${PRIVATE_IP:?WireGuard IP required}:3009:3009']
   catalog-service:
     <<: *app
+    env_file:
+      - path: ${SERVICE_ENV_DIR:?Service ENV directory required}/catalog-service.env
+        format: raw
     profiles: [vps3]
     command: [node, dist/apps/catalog-service/main.js]
     environment: {PORT: '3003', NODE_OPTIONS: '--max-old-space-size=128'}
@@ -167,6 +197,9 @@ services:
     ports: ['${PRIVATE_IP:?WireGuard IP required}:3003:3003']
   message-service:
     <<: *app
+    env_file:
+      - path: ${SERVICE_ENV_DIR:?Service ENV directory required}/message-service.env
+        format: raw
     profiles: [vps4]
     command: [node, dist/message-runtime/apps/message-service/src/main.js]
     environment: {PORT: '3009', NODE_OPTIONS: '--max-old-space-size=128'}

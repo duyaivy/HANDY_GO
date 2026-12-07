@@ -14,7 +14,10 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
     pnpm install --frozen-lockfile --store-dir=/pnpm/store
 COPY . .
 # Placeholder is for Prisma config parsing only. No database is contacted during build.
-RUN DATABASE_URL=postgresql://build:build@localhost:5432/build \
+RUN DATABASE_URL_ORDER=postgresql://build:build@localhost:5432/build \
+    DATABASE_URL_BIDDING=postgresql://build:build@localhost:5432/build \
+    DATABASE_URL_MATCHING=postgresql://build:build@localhost:5432/build \
+    DATABASE_URL_TRACKING=postgresql://build:build@localhost:5432/build \
     DATABASE_URL_MESSAGE=postgresql://build:build@localhost:5432/build \
     pnpm run prisma:generate
 # Build the approved registry, including explicitly approved health-only scaffolds.
@@ -50,6 +53,7 @@ FROM build AS production-dependencies
 # Preserve non-package generated clients across pnpm prune.
 RUN cp -a node_modules/@prisma/auth-client /auth-client \
     && cp -a node_modules/@prisma/bidding-client /bidding-client \
+    && cp -a node_modules/@prisma/catalog-client /catalog-client \
     && cp -a node_modules/@prisma/matching-client /matching-client \
     && cp -a node_modules/@prisma/message-client /message-client \
     && cp -a node_modules/@prisma/notification-client /notification-client \
@@ -61,6 +65,7 @@ RUN cp -a node_modules/@prisma/auth-client /auth-client \
     && pnpm prune --prod \
     && cp -a /auth-client node_modules/@prisma/auth-client \
     && cp -a /bidding-client node_modules/@prisma/bidding-client \
+    && cp -a /catalog-client node_modules/@prisma/catalog-client \
     && cp -a /matching-client node_modules/@prisma/matching-client \
     && cp -a /message-client node_modules/@prisma/message-client \
     && cp -a /notification-client node_modules/@prisma/notification-client \
@@ -79,6 +84,6 @@ COPY --from=production-dependencies --chown=node:node /app/node_modules ./node_m
 COPY --from=build --chown=node:node /artifacts ./dist
 COPY --chown=node:node package.json ./
 COPY --chown=node:node libs/common/src/templates/template.html ./libs/common/src/templates/template.html
-COPY --chown=node:node deploy/production/verify.mjs ./ops/verify.mjs
+COPY --chown=node:node deploy/production/verify.mjs deploy/production/env-preflight.mjs ./ops/
 USER node
 CMD ["node", "dist/apps/api-gateway/main.js"]

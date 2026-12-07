@@ -1,14 +1,17 @@
 """Failure-path tests: multi-host deployments are compensating operations, not atomic."""
 import argparse
+import base64
 import contextlib
 import importlib.util
 import io
 import json
 from pathlib import Path
+import shlex
 import tempfile
 import sys
 import tarfile
 import unittest
+import zlib
 from unittest.mock import Mock, patch
 
 PROD = Path(__file__).resolve().parents[1]
@@ -42,10 +45,9 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 host.validate_env(path)
 
-    def test_env_accepts_shared_database_without_service_urls(self):
+    def test_env_requires_per_service_database_urls_and_rejects_global_database_url(self):
         values = {
             'NODE_ENV': 'production',
-            'DATABASE_URL': 'postgresql://user:password@db.example.com/postgres?sslmode=verify-full',
             'RABBITMQ_URL': 'amqps://broker.example.com/vhost',
             'REDIS_URL': 'rediss://cache.example.com',
             'OTP_SECRET': 'a' * 32,
@@ -58,15 +60,22 @@ class ReleaseTests(unittest.TestCase):
             'CLOUDINARY_API_KEY': 'test-api-key',
             'CLOUDINARY_API_SECRET': 'test-api-secret',
         }
+        for services in host.MIGRATIONS.values():
+            for service in services:
+                suffix = service.upper().replace('-', '_')
+                schema = 'message' if service == 'message' else f"{service.replace('-', '_')}_service"
+                values[f'DATABASE_URL_{suffix}'] = (
+                    f'postgresql://user:password@db.example.com/handygo_{service}?schema={schema}&sslmode=verify-full'
+                )
         path = self.root / 'shared.env'
-        optional = tuple(prefix + service.upper().replace('-', '_') for prefix in ('DATABASE_URL_', 'DIRECT_URL_') for services in host.MIGRATIONS.values() for service in services) + ('FIREBASE_SA_BASE64', 'GOOGLE_APPLICATION_CREDENTIALS', 'CLOUDINARY_VIDEO_CHUNK_SIZE_MB', 'NOTIFICATION_EVENT_QUEUE', 'AI_SERVICE_TIMEOUT_MS')
-        for overrides in ({}, dict.fromkeys(optional, ''), dict.fromkeys(optional, '   '), {'DIRECT_URL_AUTH': values['DATABASE_URL']}):
+        optional = tuple('DIRECT_URL_' + service.upper().replace('-', '_') for services in host.MIGRATIONS.values() for service in services) + ('FIREBASE_SA_BASE64', 'GOOGLE_APPLICATION_CREDENTIALS', 'CLOUDINARY_VIDEO_CHUNK_SIZE_MB', 'NOTIFICATION_EVENT_QUEUE', 'AI_SERVICE_TIMEOUT_MS')
+        for overrides in ({}, dict.fromkeys(optional, ''), dict.fromkeys(optional, '   '), {'DIRECT_URL_AUTH': values['DATABASE_URL_AUTH']}):
             with self.subTest(overrides=overrides):
                 expected = {**values, **overrides}
                 path.write_text(''.join(f'{key}={value}\n' for key, value in expected.items()))
                 self.assertEqual(host.validate_env(path), expected)
 
-        for required in ('DATABASE_URL', 'SMTP_USER'):
+        for required in ('DATABASE_URL_AUTH', 'DATABASE_URL_ORDER', 'SMTP_USER'):
             for replacement in (None, '', '   '):
                 with self.subTest(required=required, replacement=replacement):
                     invalid = {**values}
@@ -77,6 +86,50 @@ class ReleaseTests(unittest.TestCase):
                     path.write_text(''.join(f'{key}={value}\n' for key, value in invalid.items()))
                     with self.assertRaises(ValueError):
                         host.validate_env(path)
+
+        path.write_text(''.join(f'{key}={value}\n' for key, value in {**values, 'DATABASE_URL': values['DATABASE_URL_AUTH']}.items()))
+        with self.assertRaisesRegex(ValueError, 'Global DATABASE_URL'):
+            host.validate_env(path)
+
+        path.write_text(''.join(f'{key}={value}\n' for key, value in {**values, 'DATABASE_URL_AUTH': 'postgresql://user:pw@db/handygo_auth?schema=wallet_service'}.items()))
+        with self.assertRaisesRegex(ValueError, 'invalid schema'):
+            host.validate_env(path)
+
+    def test_host_isolates_database_credentials_per_runtime_container_and_migration(self):
+        bundle = self.root / 'releases' / RELEASE
+        bundle.mkdir(parents=True)
+        shared = (PROD / 'env/production.env.example').read_text().replace('REPLACE_', 'fixture-secret-at-least-thirty-two-characters-')
+        shared += '\nDIRECT_URL_AUTH=postgresql://auth_ddl:ddl_pw@direct-auth/handygo_auth?schema=auth_service\n'
+        (bundle / 'shared.env').write_text(shared)
+        (bundle / 'compose.production.yml').write_bytes((PROD / 'compose.production.yml').read_bytes())
+        host.write(self.root / 'host.json', {'role': 'vps1', 'private_ip': '10.77.0.1'})
+        host.write(bundle / 'manifest.json', {
+            'schema_version': 1,
+            'release_id': RELEASE,
+            'hosts': {'vps1': ['api-gateway', 'auth-service', 'user-trust-service', 'notification-service']},
+            'app_image': 'ghcr.io/example/backend@sha256:' + 'a' * 64,
+            'migration_image': 'ghcr.io/example/backend@sha256:' + 'b' * 64,
+            'nginx_image': 'nginx@sha256:' + 'c' * 64,
+        })
+        with patch.object(host, 'ROOT', self.root):
+            obj = host.Host('vps1', RELEASE)
+            obj._prepare_isolated_env_files()
+            gateway_env = (bundle / 'service-envs/api-gateway.env').read_text()
+            self.assertNotIn('DATABASE_URL', gateway_env)
+            self.assertNotIn('DIRECT_URL', gateway_env)
+            auth_env = (bundle / 'service-envs/auth-service.env').read_text()
+            self.assertIn('DATABASE_URL_AUTH=', auth_env)
+            self.assertNotIn('DATABASE_URL_USER_TRUST=', auth_env)
+            self.assertNotIn('DATABASE_URL_ORDER=', auth_env)
+            self.assertNotIn('DIRECT_URL_AUTH=', auth_env)
+            mig_env = obj._migration_env_file('auth').read_text()
+            self.assertIn('DIRECT_URL_AUTH=', mig_env)
+            self.assertNotIn('DATABASE_URL_AUTH=', mig_env)
+            self.assertNotIn('DATABASE_URL_ORDER=', mig_env)
+            self.assertNotIn('SMTP_PASS=', mig_env)
+            user_trust_mig_env = obj._migration_env_file('user-trust').read_text().splitlines()
+            self.assertEqual([line.partition('=')[0] for line in user_trust_mig_env],
+                             ['NODE_ENV', 'DATABASE_URL_USER_TRUST'])
 
     def make_coordinator(self, failure=None, unreachable=False, bootstrap=False):
         obj = coordinator.Coordinator.__new__(coordinator.Coordinator)
@@ -200,7 +253,7 @@ class ReleaseTests(unittest.TestCase):
                                       app_image='ghcr.io/example/backend@sha256:' + 'c' * 64,
                                       migration_image='ghcr.io/example/backend@sha256:' + 'd' * 64,
                                       nginx_image='nginx@sha256:' + 'e' * 64,
-                                      run_id=100, attempt=1, run_migrations=False)
+                                      run_id=100, attempt=1, run_migrations=True)
         manifest, data = coordinator.Coordinator.bundle(obj)
         with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as archive:
             self.assertIn('release_log.py', archive.getnames())
@@ -238,6 +291,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_host_cannot_steal_existing_transaction(self):
         obj = host.Host.__new__(host.Host)
+        obj._prepare_isolated_env_files = Mock()
         obj.role, obj.release_id = 'vps1', RELEASE
         host.write(self.root / 'pending.json', {'transaction': OLD})
         with patch.object(host, 'ROOT', self.root), self.assertRaisesRegex(RuntimeError, 'Unfinished'):
@@ -245,6 +299,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_first_deploy_partial_commit_is_preserved_for_bootstrap_recovery(self):
         obj = host.Host.__new__(host.Host)
+        obj._prepare_isolated_env_files = Mock()
         obj.release_id, obj.names = RELEASE, ['catalog-service']
         obj.owner = Mock(return_value={'touched': True, 'previous': None, 'phase': 'COMMITTED'})
         obj.compose = Mock()
@@ -291,6 +346,18 @@ class ReleaseTests(unittest.TestCase):
             self.assertNotIn('stderr', run.call_args.kwargs)
             self.assertEqual(run.call_args.args[0], ['ssh', '-i', f'/tmp/handygo_{role}', obj.targets[role], 'remote'])
 
+    def test_remote_command_fits_linux_argument_limit_and_transports_reviewed_sources(self):
+        obj = coordinator.Coordinator.__new__(coordinator.Coordinator)
+        obj.target = obj.transaction = RELEASE
+        obj.ssh_run = Mock(return_value=b'{}')
+        obj.executor('vps3', 'inspect')
+        command = obj.ssh_run.call_args.args[1]
+        self.assertLess(len(command.encode()), 128 * 1024)
+        payload = shlex.split(command)[4]
+        sources = json.loads(zlib.decompress(base64.b64decode(payload)))
+        self.assertEqual(sources, {name: (PROD / name).read_text()
+                                  for name in ('host.py', 'release_log.py', 'services.json', 'database-identity.mjs')})
+
     def test_missing_role_key_blocks_before_ssh(self):
         args = argparse.Namespace(run_id=100, attempt=1, rollback_release='', env_file=None,
                                   output=str(self.root / 'output'))
@@ -303,6 +370,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_rollback_never_executes_migrations_from_old_manifest(self):
         obj = host.Host.__new__(host.Host)
+        obj._prepare_isolated_env_files = Mock()
         obj.role, obj.release_id = 'vps1', OLD
         obj.manifest = {'run_migrations': True}
         obj.names = ['auth-service', 'user-trust-service', 'api-gateway', 'nginx']
@@ -317,14 +385,17 @@ class ReleaseTests(unittest.TestCase):
 
     def test_host_only_unlocks_terminal_or_untouched_state(self):
         obj = host.Host.__new__(host.Host)
+        obj._prepare_isolated_env_files = Mock()
         obj.owner = Mock(return_value={'phase': 'APPLYING'})
         with self.assertRaisesRegex(RuntimeError, 'not safe'):
             obj.finish(RELEASE)
 
     def test_preflight_rejects_old_compose_and_wrong_wireguard_address(self):
         obj = host.Host.__new__(host.Host)
-        obj.owner, obj.validate_bundle = Mock(), Mock()
+        obj._prepare_isolated_env_files = Mock()
+        obj.owner, obj.validate_bundle = Mock(return_value={}), Mock()
         obj.metadata = {'private_ip': '10.77.0.1'}
+        obj.manifest = {'run_migrations': False}
         for replies, message in ((['2.29.0'], 'Compose >= 2.30'),
                                  (['v2.30.0', '7: wg0 inet 10.77.0.10/24 scope global wg0'], 'WireGuard IP')):
             with self.subTest(replies=replies), patch.object(host, 'run', side_effect=replies):
@@ -333,6 +404,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_memory_budget_accepts_active_swap_or_sufficient_physical_ram(self):
         obj = host.Host.__new__(host.Host)
+        obj._prepare_isolated_env_files = Mock()
         obj.role, obj.manifest = 'vps1', {'memory_mib': {'vps1': 704}}
         for ram, swap in ((900, 1024), (984, 0), (1024, 1024), (900, 84)):
             with self.subTest(ram=ram, swap=swap):
@@ -348,6 +420,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_memory_budget_rejects_inactive_insufficient_or_unsupported_swap(self):
         obj = host.Host.__new__(host.Host)
+        obj._prepare_isolated_env_files = Mock()
         obj.role, obj.manifest = 'vps1', {'memory_mib': {'vps1': 704}}
         for ram, swap, supported, message in (
                 (900, 0, 'true', 'RAM \\+ active swap'),
@@ -362,10 +435,12 @@ class ReleaseTests(unittest.TestCase):
 
     def test_preflight_records_memory_capacity_before_pulling(self):
         obj = host.Host.__new__(host.Host)
+        obj._prepare_isolated_env_files = Mock()
         obj.role, obj.names = 'vps2', ['order-service']
         obj.metadata = {'private_ip': '10.77.0.2'}
         obj.manifest = {'memory_mib': {'vps2': 528}, 'run_migrations': False}
-        obj.owner, obj.validate_bundle, obj.compose = Mock(), Mock(), Mock()
+        obj.owner, obj.validate_bundle, obj.compose = Mock(return_value={}), Mock(), Mock()
+        obj.uses_isolated_env = Mock(return_value=False)
         meminfo = 'MemTotal: 716800 kB\nSwapTotal: 1048576 kB\n'
         with patch.object(Path, 'read_text', return_value=meminfo), \
                 patch.object(host, 'run', side_effect=['2.30.0', 'inet 10.77.0.2/24', 'x86_64', 'true']), \
@@ -377,7 +452,9 @@ class ReleaseTests(unittest.TestCase):
 
     def test_migration_container_has_bounded_swap(self):
         obj = host.Host.__new__(host.Host)
+        obj._prepare_isolated_env_files = Mock()
         obj.role, obj.release_id, obj.bundle = 'vps3', RELEASE, self.root
+        (self.root / 'shared.env').write_text('NODE_ENV=production\n')
         obj.names = ['catalog-service']
         obj.manifest = {'run_migrations': True, 'migration_image': 'test-migration-image'}
         obj.owner = Mock(return_value={'previous': None})
@@ -391,6 +468,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_run_migrations_false_never_stops_or_invokes_prisma(self):
         obj = host.Host.__new__(host.Host)
+        obj._prepare_isolated_env_files = Mock()
         obj.role, obj.release_id, obj.bundle = 'vps2', RELEASE, self.root
         obj.names = ['order-service']
         obj.manifest = {'run_migrations': False}
@@ -402,11 +480,32 @@ class ReleaseTests(unittest.TestCase):
         obj.compose.assert_any_call('up', '-d', '--no-build', '--no-deps', '--wait', '--wait-timeout', '240', 'order-service')
         self.assertFalse(any(c.args[0] == 'stop' for c in obj.compose.call_args_list))
 
+    def test_migration_rollout_recreates_a_stopped_container_with_the_same_digest(self):
+        obj = host.Host.__new__(host.Host)
+        obj.role, obj.release_id, obj.names = 'vps4', RELEASE, ['message-service']
+        obj.manifest = {'run_migrations': True, 'migration_image': 'test-image',
+                        'container_verification_version': 1, 'app_image': 'same-image'}
+        obj._prepare_isolated_env_files = Mock()
+        obj._migration_env_file = Mock(return_value=self.root / 'message.env')
+        before = {'id': 'original', 'image': 'same-image', 'restart_count': 0, 'created': '2026-10-01T00:00:00Z',
+                  'started_at': '2026-10-01T00:00:01Z', 'running': True, 'oom_killed': False, 'health': 'healthy'}
+        after = dict(before, id='replacement', created='2026-10-16T00:00:01Z', started_at='2026-10-16T00:00:02Z')
+        obj._now = Mock(return_value='2026-10-16T00:00:00Z')
+        obj._container_snapshot = Mock(side_effect=[before, before, after])
+        obj.owner = Mock(return_value={'previous': None, 'container_evidence': {'baseline': {'message-service': before}}})
+        obj.compose, obj.verify = Mock(), Mock()
+        with patch.object(host, 'ROOT', self.root), patch.object(host, 'run', return_value='same-image'):
+            self.assertTrue(obj.apply(RELEASE)['verified'])
+        self.assertEqual(obj.compose.call_args_list[0].args, ('stop', 'message-service'))
+        self.assertIn('--force-recreate', obj.compose.call_args.args)
+
     def test_wallet_migrates_once_on_vps3_before_any_service_starts(self):
         calls = Mock()
         for role in host.ROLES:
             obj = host.Host.__new__(host.Host)
+            obj._prepare_isolated_env_files = Mock()
             obj.role, obj.release_id, obj.bundle = role, RELEASE, self.root
+            (self.root / 'shared.env').write_text('NODE_ENV=production\n')
             obj.names = ['wallet-service'] if role == 'vps3' else ['auth-service']
             obj.manifest = {'run_migrations': True, 'migration_image': 'test-image'}
             obj.owner = Mock(return_value={'previous': None})
@@ -428,7 +527,9 @@ class ReleaseTests(unittest.TestCase):
                  'vps3': ('catalog-service',), 'vps2': ('order-service',)}
         for role, names in roles.items():
             obj = host.Host.__new__(host.Host)
+            obj._prepare_isolated_env_files = Mock()
             obj.role, obj.release_id, obj.bundle = role, RELEASE, self.root
+            (self.root / 'shared.env').write_text('NODE_ENV=production\n')
             obj.names = list(names)
             obj.manifest = {'run_migrations': True, 'onboard_vps4': True,
                             'migration_image': 'test-image'}
@@ -451,7 +552,9 @@ class ReleaseTests(unittest.TestCase):
 
     def test_wallet_migration_failure_blocks_service_start(self):
         obj = host.Host.__new__(host.Host)
+        obj._prepare_isolated_env_files = Mock()
         obj.role, obj.release_id, obj.bundle = 'vps3', RELEASE, self.root
+        (self.root / 'shared.env').write_text('NODE_ENV=production\n')
         obj.names = ['catalog-service', 'wallet-service']
         obj.manifest = {'run_migrations': True, 'migration_image': 'test-image'}
         obj.owner = Mock(return_value={'previous': None})
@@ -468,6 +571,7 @@ class ReleaseTests(unittest.TestCase):
         shared = self.root / 'shared.env'
         shared.write_text('original')
         obj = host.Host.__new__(host.Host)
+        obj._prepare_isolated_env_files = Mock()
         obj.bundle = self.root
         obj.manifest = {'config_sha256': hashlib.sha256(b'original').hexdigest(),
                         'files': {'compose.production.yml': hashlib.sha256(b'approved').hexdigest()}}

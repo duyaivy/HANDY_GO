@@ -35,7 +35,7 @@ export class DashboardService {
       await Promise.all([
         this.prisma.order.aggregate({
           where: { status: 'completed', completedAt: createdAt },
-          _sum: { agreedPrice: true },
+          _sum: { agreedPrice: true, extraCostsTotal: true },
         }),
         this.prisma.order.count({ where: { createdAt } }),
         this.prisma.order.groupBy({
@@ -58,7 +58,9 @@ export class DashboardService {
       ...acceptedWorkers.map((row) => row.workerUserId),
       ...quotedWorkers,
     ]);
-    const total = revenue._sum.agreedPrice?.toNumber() ?? 0;
+    const agreedRevenue = revenue._sum.agreedPrice?.toNumber() ?? 0;
+    const extraRevenue = revenue._sum.extraCostsTotal?.toNumber() ?? 0;
+    const total = Math.round((agreedRevenue + extraRevenue) * 100) / 100;
     if (
       !Number.isFinite(total) ||
       !Number.isSafeInteger(Math.round(total * 100))

@@ -24,7 +24,7 @@ graph TD
 
 ### Vị Trí 1: Radar Tìm Thợ & Tạo Đề Xuất Nhận Việc (Customer Booking)
 
-- **File nguồn:** [`mobile/src/app/customer/booking/radar.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/app/customer/booking/radar.tsx)
+- **File nguồn:** [`mobile/src/app/customer/booking/radar.tsx`](../../mobile/src/app/customer/booking/radar.tsx)
 - **Dòng mã nguồn:** L17-L21, L49-L89, L127-L180
 
 #### Hiện trạng Fallback:
@@ -62,7 +62,7 @@ graph TD
 
 ### Vị Trí 2: Màn Hình Danh Sách Đơn Khách Hàng (Customer Orders)
 
-- **File nguồn:** [`mobile/src/features/orders/customer/screens/customer-orders-screen.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/customer/screens/customer-orders-screen.tsx)
+- **File nguồn:** [`mobile/src/features/orders/customer/screens/customer-orders-screen.tsx`](../../mobile/src/features/orders/customer/screens/customer-orders-screen.tsx)
 - **Dòng mã nguồn:** L174-L260
 
 #### Hiện trạng Fallback:
@@ -80,7 +80,7 @@ graph TD
 
 ### Vị Trí 3: Màn Hình Chi Tiết Đơn Hàng & Nghiệm Thu (Customer Order Detail)
 
-- **File nguồn:** [`mobile/src/features/orders/customer/screens/customer-order-detail-screen.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/customer/screens/customer-order-detail-screen.tsx)
+- **File nguồn:** [`mobile/src/features/orders/customer/screens/customer-order-detail-screen.tsx`](../../mobile/src/features/orders/customer/screens/customer-order-detail-screen.tsx)
 - **Dòng mã nguồn:** L41-L47, L120-L143, L221-L260
 
 #### Hiện trạng Fallback:
@@ -106,7 +106,7 @@ graph TD
 
 ### Vị Trí 4: Màn Hình Quản Lý Việc Làm Của Thợ (Worker Jobs Tab)
 
-- **File nguồn:** [`mobile/src/features/orders/worker/screens/worker-jobs-screen.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/worker/screens/worker-jobs-screen.tsx)
+- **File nguồn:** [`mobile/src/features/orders/worker/screens/worker-jobs-screen.tsx`](../../mobile/src/features/orders/worker/screens/worker-jobs-screen.tsx)
 - **Dòng mã nguồn:** L184-L210, L263-L293
 
 #### Hiện trạng Fallback:
@@ -126,7 +126,7 @@ graph TD
 
 ### Vị Trí 5: Màn Hình Chi Tiết Thi Công Của Thợ (Worker Job Detail)
 
-- **File nguồn:** [`mobile/src/features/orders/worker/screens/worker-job-detail-screen.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/worker/screens/worker-job-detail-screen.tsx)
+- **File nguồn:** [`mobile/src/features/orders/worker/screens/worker-job-detail-screen.tsx`](../../mobile/src/features/orders/worker/screens/worker-job-detail-screen.tsx)
 - **Dòng mã nguồn:** L30-L38, L97-L105
 
 #### Hiện trạng Tích hợp:
@@ -143,7 +143,7 @@ graph TD
 
 ### Vị Trí 6: Màn Hình Nộp Bằng Chứng Nghiệm Thu (Worker Job Complete)
 
-- **File nguồn:** [`mobile/src/features/orders/worker/screens/worker-job-complete-screen.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/worker/screens/worker-job-complete-screen.tsx)
+- **File nguồn:** [`mobile/src/features/orders/worker/screens/worker-job-complete-screen.tsx`](../../mobile/src/features/orders/worker/screens/worker-job-complete-screen.tsx)
 - **Dòng mã nguồn:** L25-L27, L40-L65
 
 #### Hiện trạng Fallback:
@@ -166,8 +166,8 @@ graph TD
 
 | Dịch vụ chuẩn bị hoàn thành | File cần sửa | Việc cần làm | Độ ưu tiên |
 |---|---|---|:---:|
-| **Bidding Service** | [`radar.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/app/customer/booking/radar.tsx) | Thay thế `DUMMY_BID_ID` bằng `realBid.id`, thay danh sách thợ cứng bằng danh sách bids động | **Cao** |
-| **Notification Service (FCM/OneSignal)** | [`use-worker-jobs.ts`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/hooks/use-worker-jobs.ts) | Nhận Push Notification khi có Proposal mới và tự động refetch | **Cao** |
-| **Payment Service (Escrow/VNPay)** | [`customer-order-detail-screen.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/customer/screens/customer-order-detail-screen.tsx) | Tích hợp xác nhận thanh toán trực tuyến trước khi chuyển `completed` | **Trung bình** |
-| **Review & Rating Service** | [`customer-order-detail-screen.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/customer/screens/customer-order-detail-screen.tsx) | Mở màn hình đánh giá sao sau khi nghiệm thu thành công | **Trung bình** |
-| **Tracking Service (SSE & Live Timeline)** | [`customer-order-detail-screen.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/customer/screens/customer-order-detail-screen.tsx), [`worker-job-detail-screen.tsx`](file:///d:/SCHOOL/PBL6/mobile/src/features/orders/worker/screens/worker-job-detail-screen.tsx) | ✅ **Live Production SSE** - Đã hoàn thành tích hợp 100% trong HG-64 | **Hoàn thành** |
+| **Bidding Service** | [`radar.tsx`](../../mobile/src/app/customer/booking/radar.tsx) | Thay thế `DUMMY_BID_ID` bằng `realBid.id`, thay danh sách thợ cứng bằng danh sách bids động | **Cao** |
+| **Notification Service (FCM/OneSignal)** | [`use-worker-jobs.ts`](../../mobile/src/features/orders/hooks/use-worker-jobs.ts) | Nhận Push Notification khi có Proposal mới và tự động refetch | **Cao** |
+| **Payment Service (Escrow/VNPay)** | [`customer-order-detail-screen.tsx`](../../mobile/src/features/orders/customer/screens/customer-order-detail-screen.tsx) | Tích hợp xác nhận thanh toán trực tuyến trước khi chuyển `completed` | **Trung bình** |
+| **Review & Rating Service** | [`customer-order-detail-screen.tsx`](../../mobile/src/features/orders/customer/screens/customer-order-detail-screen.tsx) | Mở màn hình đánh giá sao sau khi nghiệm thu thành công | **Trung bình** |
+| **Tracking Service (SSE & Live Timeline)** | [`customer-order-detail-screen.tsx`](../../mobile/src/features/orders/customer/screens/customer-order-detail-screen.tsx), [`worker-job-detail-screen.tsx`](../../mobile/src/features/orders/worker/screens/worker-job-detail-screen.tsx) | ✅ **Live Production SSE** - Đã hoàn thành tích hợp 100% trong HG-64 | **Hoàn thành** |

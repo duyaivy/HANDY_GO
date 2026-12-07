@@ -11,20 +11,22 @@ import host
 from database_plan import (
     SERVICES,
     migration_endpoint,
+    migration_schema,
     validate_database_plan,
     validate_migration_owners,
 )
 
 
 class DatabaseIncidentTests(unittest.TestCase):
-    def test_global_direct_url_matches_prisma_precedence(self):
+    def test_service_direct_url_precedence_and_no_global_fallback(self):
         values = {
-            "DATABASE_URL": "postgresql://u:p@runtime/db",
-            "DIRECT_URL": "postgresql://u:p@session/db",
+            "DATABASE_URL": "postgresql://u:p@global-runtime/db",
+            "DIRECT_URL": "postgresql://u:p@global-session/db",
             "DB_DDL_VERIFIED_AUTH": "true",
         }
-        self.assertEqual(migration_endpoint(values, "auth", True).hostname, "session")
-        values["DIRECT_URL"] = "postgresql://u:p@aws.pooler.supabase.com:6543/db"
+        with self.assertRaisesRegex(ValueError, "DATABASE_URL_AUTH"):
+            migration_endpoint(values, "auth", True)
+        values["DATABASE_URL_AUTH"] = "postgresql://u:p@aws.pooler.supabase.com:6543/db"
         with self.assertRaisesRegex(ValueError, "transaction pooler"):
             migration_endpoint(values, "auth", True)
         values["DATABASE_URL_AUTH"] = "postgresql://u:p@override/db"
@@ -54,7 +56,6 @@ class DatabaseIncidentTests(unittest.TestCase):
     def setUp(self):
         self.registry = json.loads((PROD / "services.json").read_text())["services"]
         self.values = {
-            "DATABASE_URL": "postgresql://tenant:secret@pool.example/postgres",
             "DB_POOL_MAX": "1",
             "DB_POOL_LIMIT_PRIMARY": "16",
             "DB_POOL_RESERVE_PRIMARY": str(16 - len(SERVICES)),
@@ -63,9 +64,10 @@ class DatabaseIncidentTests(unittest.TestCase):
             suffix = service.upper().replace("-", "_")
             self.values.update(
                 {
+                    f"DATABASE_URL_{suffix}": f"postgresql://{service}_app:secret@pool.example/db_{service}",
                     f"DB_POOL_GROUP_{suffix}": "PRIMARY",
                     f"DB_POOL_REPLICAS_{suffix}": "1",
-                    f"DIRECT_URL_{suffix}": "postgresql://ddl:secret@direct.example/postgres",
+                    f"DIRECT_URL_{suffix}": f"postgresql://{service}_ddl:secret@pool.example/db_{service}",
                     f"DB_DDL_VERIFIED_{suffix}": "true",
                 }
             )
@@ -87,7 +89,8 @@ class DatabaseIncidentTests(unittest.TestCase):
 
     def test_distinct_endpoints_have_independent_verified_budgets(self):
         values = self.values | {
-            "DATABASE_URL_ORDER": "postgresql://other:secret@other.example/db",
+            "DATABASE_URL_ORDER": "postgresql://other:secret@other.example/db_order",
+            "DIRECT_URL_ORDER": "postgresql://order_ddl:secret@other.example/db_order",
             "DB_POOL_GROUP_ORDER": "OTHER",
             "DB_POOL_LIMIT_OTHER": "15",
             "DB_POOL_RESERVE_OTHER": "2",
@@ -96,11 +99,27 @@ class DatabaseIncidentTests(unittest.TestCase):
             set(validate_database_plan(values, self.registry)), {"PRIMARY", "OTHER"}
         )
 
-    def test_identical_endpoint_cannot_escape_limit_by_group_rename(self):
-        with self.assertRaisesRegex(ValueError, "cannot be split"):
-            validate_database_plan(
-                self.values | {"DB_POOL_GROUP_ORDER": "OTHER"}, self.registry
-            )
+    def test_services_can_share_database_and_roles_with_separate_schemas(self):
+        values = dict(self.values)
+        for service in SERVICES:
+            suffix = service.upper().replace("-", "_")
+            schema = migration_schema(service)
+            values[f"DATABASE_URL_{suffix}"] = f"postgresql://app:secret@pool.example/shared?schema={schema}"
+            values[f"DIRECT_URL_{suffix}"] = f"postgresql://ddl:secret@pool.example/shared?schema={schema}"
+
+        for run_migrations in (False, True):
+            with self.subTest(run_migrations=run_migrations):
+                plan = validate_database_plan(values, self.registry, run_migrations=run_migrations)
+                self.assertEqual(
+                    plan["PRIMARY"]["application_connections"], len(SERVICES)
+                )
+
+    def test_offline_plan_accepts_different_host_port_and_database_names(self):
+        validate_database_plan(
+            self.values | {"DIRECT_URL_ORDER": "postgresql://order_ddl:secret@direct.example:5433/other"},
+            self.registry,
+            run_migrations=True,
+        )
 
     def test_invalid_missing_budget_and_ddl_values_fail_closed(self):
         for update in (
@@ -123,7 +142,7 @@ class DatabaseIncidentTests(unittest.TestCase):
             values = dict(self.values)
             for service in SERVICES:
                 suffix = service.upper().replace("-", "_")
-                for prefix in ("DIRECT_URL_", "DATABASE_URL_", "DB_POOL_MAX_"):
+                for prefix in ("DIRECT_URL_", "DB_POOL_MAX_"):
                     key = prefix + suffix
                     values.pop(key, None)
                     if blank is not None:
@@ -212,20 +231,30 @@ class DatabaseIncidentTests(unittest.TestCase):
             if not key.startswith("DIRECT_URL_")
         }
         for port in (5432, 6543):
-            values["DATABASE_URL"] = (
-                f"postgresql://postgres.tenant:secret@aws-0-region.pooler.supabase.com:{port}/postgres"
-            )
+            for service in SERVICES:
+                suffix = service.upper().replace("-", "_")
+                values[f"DATABASE_URL_{suffix}"] = (
+                    f"postgresql://{service}.tenant:secret@aws-0-region.pooler.supabase.com:{port}/db_{service}"
+                )
             validate_database_plan(values, self.registry)  # runtime accepts both modes
             if port == 5432:
                 validate_database_plan(values, self.registry, run_migrations=True)
             else:
                 with self.assertRaisesRegex(ValueError, "transaction pooler"):
                     validate_database_plan(values, self.registry, run_migrations=True)
-                for service in SERVICES:
-                    values["DIRECT_URL_" + service.upper().replace("-", "_")] = (
-                        "postgresql://ddl:secret@session.example/db"
-                    )
-                validate_database_plan(values, self.registry, run_migrations=True)
+        for service in SERVICES:
+            suffix = service.upper().replace('-', '_')
+            values[f'DIRECT_URL_{suffix}'] = f'postgresql://{service}_ddl:secret@db.tenant.supabase.co:5432/db_{service}'
+        validate_database_plan(values, self.registry, run_migrations=True)
+        with self.assertRaisesRegex(ValueError, 'transaction pooler'):
+            validate_database_plan(
+                values | {'DIRECT_URL_AUTH': 'postgresql://auth_ddl:secret@db.tenant.supabase.co:6543/db_auth'},
+                self.registry, run_migrations=True,
+            )
+        validate_database_plan(
+            values | {'DIRECT_URL_AUTH': 'postgresql://auth:secret@db.tenant.supabase.co:5432/db_auth'},
+            self.registry, run_migrations=True,
+        )
 
     def test_selected_override_is_used_and_invalid_nonempty_override_is_rejected(self):
         values = self.values | {
@@ -235,18 +264,19 @@ class DatabaseIncidentTests(unittest.TestCase):
             migration_endpoint(values, "auth", migrating=True).hostname,
             "chosen.example",
         )
-        for key in ("DIRECT_URL_AUTH", "DATABASE_URL_AUTH", "DATABASE_URL"):
+        for key in ("DIRECT_URL_AUTH", "DATABASE_URL_AUTH"):
             for invalid in (
                 "invalid",
                 "https://example.com/db",
                 "postgresql:///db",
                 "postgresql://u:p@db:99999/db",
                 "postgresql://u:p@db:0/db",
+                "postgresql://u:p@db/db?schema=wallet_service",
             ):
                 with self.subTest(key=key, invalid=invalid), self.assertRaises(
                     ValueError
                 ):
-                    validate_database_plan(self.values | {key: invalid}, self.registry)
+                    validate_database_plan(self.values | {key: invalid}, self.registry, run_migrations=True)
 
     def test_all_prisma_services_have_exactly_one_correct_owner_and_script(self):
         validate_migration_owners(PROD.parents[1], self.registry, host.MIGRATIONS)
@@ -280,6 +310,8 @@ class DatabaseIncidentTests(unittest.TestCase):
                     "prod-20261103-41694703128-a1",
                     Path(directory),
                 )
+                (obj.bundle / "shared.env").write_text("NODE_ENV=production\n")
+                (obj.bundle / "compose.production.yml").write_bytes((PROD / "compose.production.yml").read_bytes())
                 obj.names = [name + "-service" for name in host.MIGRATIONS["vps2"]]
                 obj.manifest = {"run_migrations": True, "migration_image": "fixture"}
                 obj.owner = Mock(return_value={"previous": None})
@@ -427,7 +459,12 @@ class OnboardingMigrationProofTests(unittest.TestCase):
                 "apps/order-service/prisma/migrations/20261122001000_add_order_dispute_category/migration.sql",
                 "apps/order-service/prisma/migrations/20261122002000_add_inbound_event_reconciliations/migration.sql",
                 "apps/order-service/prisma/migrations/20261129000000_add_service_request_minimum_bid_price/migration.sql",
+                "apps/order-service/prisma/migrations/20261129210000_hg99_order_extra_costs/migration.sql",
+                "apps/order-service/prisma/migrations/20261205150000_hg99_settlement_claim_tombstones/migration.sql",
                 "apps/payment-service/prisma/migrations/20261121002000_dispute_refund_link/migration.sql",
+                "apps/payment-service/prisma/migrations/20261129100000_hg99_escrow_settlement_and_extra_charges/migration.sql",
+                "apps/payment-service/prisma/migrations/20261203120000_hg99_durable_claim_release/migration.sql",
+                "apps/payment-service/prisma/migrations/20261203150000_hg99_scanner_lease_fencing/migration.sql",
                 "apps/user-trust-service/prisma/migrations/20261125000001_add_worker_order_contributions/migration.sql",
             }
             for source in PROD.parents[1].glob(

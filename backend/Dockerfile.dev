@@ -22,7 +22,11 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
 COPY . .
 
 # Client generation needs a valid URL in config, but does not connect to a database.
-RUN DATABASE_URL_MESSAGE=postgresql://postgres:postgres@localhost:5432/handygo?schema=message \
+RUN DATABASE_URL_ORDER=postgresql://postgres:postgres@localhost:5432/handygo?schema=order_service \
+  DATABASE_URL_BIDDING=postgresql://postgres:postgres@localhost:5432/handygo?schema=bidding_service \
+  DATABASE_URL_MATCHING=postgresql://postgres:postgres@localhost:5432/handygo?schema=matching_service \
+  DATABASE_URL_TRACKING=postgresql://postgres:postgres@localhost:5432/handygo?schema=tracking_service \
+  DATABASE_URL_MESSAGE=postgresql://postgres:postgres@localhost:5432/handygo?schema=message \
   pnpm run prisma:generate
 
 CMD ["pnpm", "exec", "nest", "start", "api-gateway", "--watch"]
