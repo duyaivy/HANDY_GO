@@ -196,6 +196,10 @@ describe('Catalog search (real PostgreSQL)', () => {
         });
       try {
         const filter =
+          kind === 'categories'
+            ? { parentId: [categoryId] }
+            : { categoryId: [categoryId] };
+        const expectedRowField =
           kind === 'categories' ? { parentId: categoryId } : { categoryId };
         const query = { search: 'don dep', isActive: false, ...filter };
         const result = (await service.findAll(query)) as any;
@@ -205,7 +209,7 @@ describe('Catalog search (real PostgreSQL)', () => {
           id: original.id,
           name: 'Dọn dẹp',
           isActive: false,
-          ...filter,
+          ...expectedRowField,
         });
         expect(await service.findAll(query)).toEqual(result);
       } finally {
@@ -279,7 +283,9 @@ describe('Catalog search (real PostgreSQL)', () => {
     });
     it(`${kind}: AND filters, false status and page/count/order survive warm cache`, async () => {
       const filter =
-        kind === 'categories' ? { parentId: categoryId } : { categoryId };
+        kind === 'categories'
+          ? { parentId: [categoryId] }
+          : { categoryId: [categoryId] };
       const query = {
         search: 'cat tia',
         isActive: false,
@@ -306,8 +312,8 @@ describe('Catalog search (real PostgreSQL)', () => {
           (await service.findAll({
             ...query,
             ...(kind === 'categories'
-              ? { parentId: other }
-              : { categoryId: other }),
+              ? { parentId: [other] }
+              : { categoryId: [other] }),
           })) as any
         ).meta.total,
       ).toBe(0);

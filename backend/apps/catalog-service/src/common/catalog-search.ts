@@ -56,8 +56,15 @@ export async function searchCatalogPage(
           )})`,
     );
   }
-  if (kind === 'services' && query.categoryId) {
-    predicates.push(Prisma.sql`category_id = ${query.categoryId}::uuid`);
+  const categoryIds = normalizeMultiSelectValues(query.categoryId);
+  if (kind === 'services' && categoryIds.length > 0) {
+    predicates.push(
+      categoryIds.length === 1
+        ? Prisma.sql`category_id = ${categoryIds[0]}::uuid`
+        : Prisma.sql`category_id IN (${Prisma.join(
+            categoryIds.map((id) => Prisma.sql`${id}::uuid`),
+          )})`,
+    );
   }
 
   // One statement means count and page share both predicates and MVCC snapshot.
