@@ -10,6 +10,7 @@ import { AuthModule } from '@app/auth';
 import { CloudinaryModule } from '@app/cloudinary';
 import { KycModule } from './kyc/kyc.module.js';
 import { WorkersModule } from './workers/index.js';
+import { ReviewsModule } from './reviews/reviews.module.js';
 
 import { InternalServiceGuard } from './common/guards/internal-service.guard.js';
 import { CatalogClient } from './clients/catalog.client.js';
@@ -30,6 +31,7 @@ import { AuthClient } from './clients/auth.client.js';
     CloudinaryModule,
     KycModule,
     WorkersModule,
+    ReviewsModule,
   ],
   controllers: [UserTrustServiceController],
   providers: [UserTrustServiceService, InternalServiceGuard, CatalogClient, OrderClient, AuthClient],

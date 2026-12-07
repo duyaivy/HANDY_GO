@@ -1,0 +1,131 @@
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiParam,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
+import {
+  CurrentUser,
+  JwtAuthGuard,
+  PermissionsGuard,
+  RequirePermissions,
+  StandardPermissions,
+  type AuthenticatedUser,
+} from '@app/auth';
+import { ReviewsAdminService } from './reviews-admin.service.js';
+import { AnalyzeReviewDto } from './dto/analyze-review.dto.js';
+import { ListAdminReviewsDto } from './dto/list-admin-reviews.dto.js';
+import { ModerateReviewDto } from './dto/moderate-review.dto.js';
+
+@ApiTags('Admin Review Management')
+@Controller('admin/reviews')
+@UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequirePermissions(StandardPermissions.USER_MANAGE)
+export class ReviewsAdminController {
+  constructor(private readonly reviewsAdminService: ReviewsAdminService) {}
+
+  @Get()
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Admin lấy danh sách đánh giá để kiểm duyệt',
+    description:
+      'Hỗ trợ lọc theo cảm xúc (tiêu cực/tích cực/trung tính), trạng thái kiểm duyệt (published/hidden/flagged/removed), số sao, có media, đã chỉnh sửa và tìm kiếm.',
+  })
+  @ApiResponse({ status: 200, description: 'Lấy danh sách đánh giá thành công' })
+  @ApiResponse({ status: 401, description: 'Chưa xác thực' })
+  @ApiResponse({
+    status: 403,
+    description: 'Không đủ quyền Admin (yêu cầu user:manage)',
+  })
+  async listReviews(@Query() query: ListAdminReviewsDto) {
+    return this.reviewsAdminService.listReviews(query);
+  }
+
+  @Get('stats')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Admin xem thống kê tổng quan đánh giá',
+    description:
+      'Trả về số lượng đánh giá theo trạng thái kiểm duyệt, nhóm cảm xúc (tiêu cực/trung tính/tích cực) và phân bố số sao.',
+  })
+  @ApiResponse({ status: 200, description: 'Lấy thống kê đánh giá thành công' })
+  @ApiResponse({ status: 401, description: 'Chưa xác thực' })
+  @ApiResponse({
+    status: 403,
+    description: 'Không đủ quyền Admin (yêu cầu user:manage)',
+  })
+  async getReviewStats() {
+    return this.reviewsAdminService.getReviewStats();
+  }
+
+  @Post('analyze')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Phân tích cảm xúc câu chữ đánh giá bằng bộ từ điển rule-based',
+    description:
+      'Kiểm tra câu từ tích cực/tiêu cực, xử lý phủ định tiếng Việt, teencode và phát hiện mâu thuẫn số sao - nội dung hoặc dấu hiệu seeding/spam.',
+  })
+  @ApiResponse({ status: 200, description: 'Phân tích đánh giá thành công' })
+  @ApiResponse({ status: 400, description: 'Dữ liệu đầu vào không hợp lệ' })
+  async analyzeReviewText(@Body() dto: AnalyzeReviewDto) {
+    return this.reviewsAdminService.analyzeReviewText(dto);
+  }
+
+  @Get(':id')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Admin xem chi tiết một đánh giá',
+    description:
+      'Xem đầy đủ thông tin đánh giá (kể cả đã ẩn/cắm cờ/gỡ bỏ), media đính kèm, hồ sơ thợ và lịch sử kiểm duyệt.',
+  })
+  @ApiParam({ name: 'id', description: 'ID đánh giá (UUID v4)' })
+  @ApiResponse({ status: 200, description: 'Lấy chi tiết đánh giá thành công' })
+  @ApiResponse({ status: 404, description: 'Không tìm thấy đánh giá' })
+  async getReviewDetail(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+  ) {
+    return this.reviewsAdminService.getReviewDetail(id);
+  }
+
+  @Patch(':id/moderate')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Admin kiểm duyệt đánh giá (ẩn, cắm cờ, gỡ bỏ hoặc khôi phục)',
+    description:
+      'Dùng để xử lý đánh giá tiêu cực sai sự thật, đánh giá tích cực sai sự thật (seeding/buff sao) hoặc khôi phục đánh giá hợp lệ. Tự động tính lại điểm trung bình của thợ.',
+  })
+  @ApiParam({ name: 'id', description: 'ID đánh giá (UUID v4)' })
+  @ApiResponse({ status: 200, description: 'Kiểm duyệt đánh giá thành công' })
+  @ApiResponse({
+    status: 400,
+    description: 'Thiếu ghi chú kiểm duyệt hoặc dữ liệu không hợp lệ',
+  })
+  @ApiResponse({ status: 404, description: 'Không tìm thấy đánh giá' })
+  async moderateReview(
+    @CurrentUser() adminUser: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() dto: ModerateReviewDto,
+  ) {
+    return this.reviewsAdminService.moderateReview(adminUser.userId, id, dto);
+  }
+}
+
