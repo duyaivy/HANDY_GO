@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { DisputeCategory, DisputeOrderDto } from './dispute-order.dto.js';
 import { ResolveDisputeDto } from './resolve-dispute.dto.js';
@@ -84,10 +85,11 @@ describe('ResolveDisputeDto', () => {
 
 describe('QueryOrderDto', () => {
   it('accepts paymentState = partially_refunded', async () => {
-    const dto = Object.assign(new QueryOrderDto(), {
+    const dto = plainToInstance(QueryOrderDto, {
       paymentState: 'partially_refunded',
     });
 
     expect(await validate(dto)).toEqual([]);
+    expect(dto.paymentState).toEqual(['partially_refunded']);
   });
 });
