@@ -2779,8 +2779,12 @@ export class OrdersService {
     }
 
     const where: Prisma.OrderWhereInput = { status: 'disputed' };
-    if (query.previousStatus) {
-      where.disputePreviousStatus = query.previousStatus;
+    const previousStatusFilter = toPrismaMultiFilter(
+      normalizeMultiSelectValues(query.previousStatus),
+    );
+    if (previousStatusFilter) {
+      where.disputePreviousStatus =
+        previousStatusFilter as Prisma.OrderWhereInput['disputePreviousStatus'];
     }
     if (from || to) {
       where.disputedAt = {

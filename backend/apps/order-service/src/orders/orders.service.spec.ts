@@ -2173,7 +2173,7 @@ describe('OrdersService', () => {
         page: 2,
         limit: 3,
         search: '  rò rỉ  ',
-        previousStatus: DisputePreviousStatus.COMPLETED,
+        previousStatus: [DisputePreviousStatus.COMPLETED],
         disputedFrom: '2026-11-01T00:00:00.000Z',
         disputedTo: '2026-11-21T23:59:59.000Z',
         sortBy: DisputeSortBy.AGREED_PRICE,
@@ -2208,6 +2208,26 @@ describe('OrdersService', () => {
         limit: 3,
         total: 8,
         totalPages: 3,
+      });
+    });
+
+    it('filters adminFindDisputes by multiple previousStatus values with Prisma in', async () => {
+      prismaMock.order.count.mockResolvedValue(0);
+      prismaMock.order.findMany.mockResolvedValue([]);
+      const query = Object.assign(new AdminQueryDisputesDto(), {
+        previousStatus: [
+          DisputePreviousStatus.IN_PROGRESS,
+          DisputePreviousStatus.COMPLETED,
+        ],
+      });
+
+      await service.adminFindDisputes(query, ['Admin']);
+
+      expect(prismaMock.order.count).toHaveBeenCalledWith({
+        where: {
+          status: 'disputed',
+          disputePreviousStatus: { in: ['in_progress', 'completed'] },
+        },
       });
     });
 

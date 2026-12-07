@@ -71,7 +71,7 @@ export class AdminOrdersController {
   @ApiOperation({
     summary: 'Admin query active disputes (HG-82)',
     description:
-      'Search, filter, sort and paginate orders currently in dispute, including dispute evidence and both party IDs.',
+      'Search, filter (including multi-select previousStatus: in_progress, awaiting_customer_confirmation, completed), sort and paginate orders currently in dispute, including dispute evidence and both party IDs.',
   })
   @ApiResponse({
     status: HttpStatus.OK,
