@@ -7,7 +7,12 @@ import {
 import { Prisma } from '@prisma/catalog-client';
 import { searchCatalogPage } from '../common/catalog-search.js';
 import { toPrismaSuggestionGroups } from '../common/dto/suggestion-group.dto.js';
-import { EVENT_PATTERNS, OutboxPublisherService } from '@app/common';
+import {
+  EVENT_PATTERNS,
+  normalizeMultiSelectValues,
+  OutboxPublisherService,
+  toPrismaMultiFilter,
+} from '@app/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CreateCategoryDto } from './dto/create-category.dto.js';
 import { UpdateCategoryDto } from './dto/update-category.dto.js';
@@ -105,10 +110,11 @@ export class CategoriesService {
   }
 
   async findAll(query: QueryCategoryDto) {
+    const parentIds = normalizeMultiSelectValues(query.parentId);
     const cacheKey = `catalog:categories:list:v3:${JSON.stringify([
       query.isActive ?? null,
       query.search ?? '',
-      query.parentId ?? null,
+      parentIds.length > 0 ? [...parentIds].sort() : null,
       query.page ?? 1,
       query.limit ?? 20,
     ])}`;
@@ -122,8 +128,9 @@ export class CategoriesService {
       where.isActive = query.isActive;
     }
 
-    if (query.parentId !== undefined) {
-      where.parentId = query.parentId;
+    const parentFilter = toPrismaMultiFilter(parentIds);
+    if (parentFilter !== undefined) {
+      where.parentId = parentFilter;
     }
 
     const page = query.page ?? 1;
@@ -134,6 +141,7 @@ export class CategoriesService {
       const matched = query.search
         ? await searchCatalogPage(db, 'categories', {
             ...query,
+            parentId: parentIds,
             search: query.search,
             page,
             limit,

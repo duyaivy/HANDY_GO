@@ -36,7 +36,7 @@ for (const kind of ['categories', 'services'] as const) {
       async (search) => {
         const filter =
           kind === 'categories'
-            ? { parentId: 'parent' }
+            ? { parentId: ['parent'] }
             : { categoryId: 'category' };
         const result = (await service.findAll({
           ...filter,
@@ -45,7 +45,10 @@ for (const kind of ['categories', 'services'] as const) {
           page: 2,
           limit: 5,
         })) as any;
-        const where = { ...filter, isActive: false };
+        const where =
+          kind === 'categories'
+            ? { parentId: 'parent', isActive: false }
+            : { categoryId: 'category', isActive: false };
         expect(prisma.$queryRaw).not.toHaveBeenCalled();
         expect(delegate.count).toHaveBeenCalledWith({ where });
         expect(delegate.findMany).toHaveBeenCalledWith(

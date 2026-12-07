@@ -148,6 +148,60 @@ describe('CategoriesService', () => {
         300,
       );
     });
+
+    it('supports single and multiple parentId filters with order-independent cache keys', async () => {
+      const parentA = '11111111-1111-4111-8111-111111111111';
+      const parentB = '22222222-2222-4222-8222-222222222222';
+      prisma.category.count.mockResolvedValue(0);
+      prisma.category.findMany.mockResolvedValue([]);
+
+      await service.findAll({ parentId: [parentA], page: 1, limit: 20 });
+      expect(prisma.category.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: { parentId: parentA },
+        }),
+      );
+
+      await service.findAll({
+        parentId: [parentB, parentA],
+        page: 1,
+        limit: 20,
+      });
+      expect(prisma.category.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: { parentId: { in: [parentB, parentA] } },
+        }),
+      );
+      const firstMultiKey = redis.set.mock.calls.at(-1)?.[0];
+
+      await service.findAll({
+        parentId: [parentA, parentB],
+        page: 1,
+        limit: 20,
+      });
+      const secondMultiKey = redis.set.mock.calls.at(-1)?.[0];
+      expect(firstMultiKey).toBe(secondMultiKey);
+    });
+
+    it('delegates search with multiple parentId values to PostgreSQL raw query', async () => {
+      const parentA = '11111111-1111-4111-8111-111111111111';
+      const parentB = '22222222-2222-4222-8222-222222222222';
+      prisma.$queryRaw = vi.fn().mockResolvedValue([{ id: null, total: 0n }]);
+      prisma.category.findMany.mockResolvedValue([]);
+
+      await service.findAll({
+        search: 'don dep',
+        parentId: [parentA, parentB],
+        page: 1,
+        limit: 20,
+      });
+
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      const queryArg = prisma.$queryRaw.mock.calls[0][0];
+      expect(queryArg.values).toEqual(
+        expect.arrayContaining([parentA, parentB]),
+      );
+    });
   });
 
   describe('findOne', () => {
