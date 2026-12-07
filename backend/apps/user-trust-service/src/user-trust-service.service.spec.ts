@@ -2030,13 +2030,35 @@ describe('UserTrustServiceService', () => {
       const res = await service.listAdminServiceRegistrations({
         page: 1,
         limit: 10,
-        status: 'pending',
+        status: ['pending'],
       });
 
       expect(res.statusCode).toBe(200);
       expect(res.data).toHaveLength(1);
       expect(res.data[0].version).toBe(1);
       expect(res.pagination.total).toBe(1);
+      expect(dbMock.workerServiceRegistration.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { status: 'pending' },
+        }),
+      );
+    });
+
+    it('listAdminServiceRegistrations filters by multiple statuses with Prisma in', async () => {
+      dbMock.workerServiceRegistration.findMany.mockResolvedValue([]);
+      dbMock.workerServiceRegistration.count.mockResolvedValue(0);
+
+      await service.listAdminServiceRegistrations({
+        page: 1,
+        limit: 10,
+        status: ['pending', 'rejected'],
+      });
+
+      expect(dbMock.workerServiceRegistration.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { status: { in: ['pending', 'rejected'] } },
+        }),
+      );
     });
 
     it('getAdminServiceRegistrationDetail returns detail of registration', async () => {

@@ -1373,7 +1373,8 @@ export class UserTrustServiceController {
   @ApiBearerAuth()
   @ApiOperation({
     summary: 'Admin lấy danh sách đơn đăng ký dịch vụ của các thợ',
-    description: 'Hỗ trợ phân trang, lọc theo trạng thái (pending, approved, rejected), tìm kiếm theo tên hoặc địa chỉ.',
+    description:
+      'Hỗ trợ phân trang, lọc nhiều trạng thái đăng ký (pending, approved, rejected — mảng hoặc phân cách bằng dấu phẩy), tìm kiếm theo tên hoặc địa chỉ.',
   })
   @ApiResponse({ status: 200, description: 'Lấy danh sách đơn đăng ký thành công' })
   @ApiResponse({ status: 401, description: 'Chưa đăng nhập' })
