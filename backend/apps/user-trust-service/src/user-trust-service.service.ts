@@ -1967,13 +1967,16 @@ export class UserTrustServiceService {
     return { processed: true };
   }
 
-  async listKycCases(status?: string, page = 1, limit = 20) {
+  async listKycCases(status?: string | string[], page = 1, limit = 20) {
     const take = Math.max(1, Math.min(100, Number(limit) || 20));
     const skip = (Math.max(1, Number(page) || 1) - 1) * take;
 
     const where: any = {};
-    if (status) {
-      where.status = status;
+    const statusFilter = toPrismaMultiFilter(
+      normalizeMultiSelectValues(status),
+    );
+    if (statusFilter) {
+      where.status = statusFilter;
     }
 
     const [cases, total] = await Promise.all([

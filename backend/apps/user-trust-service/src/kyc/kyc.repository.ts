@@ -1,7 +1,11 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import crypto from 'node:crypto';
 import { UserTrustPrismaService } from '@app/database';
-import { EVENT_PATTERNS } from '@app/common';
+import {
+  EVENT_PATTERNS,
+  normalizeMultiSelectValues,
+  toPrismaMultiFilter,
+} from '@app/common';
 import { KYC_CONSTANTS, maskIdNumber } from './kyc.constants.js';
 import type { SubmitKycDto } from './dto/submit-kyc.dto.js';
 
@@ -549,8 +553,9 @@ export class KycRepository {
   async listKycCases(
     statusOrOptions?:
       | string
+      | string[]
       | {
-          status?: string;
+          status?: string | string[];
           page?: number;
           limit?: number;
           search?: string;
@@ -561,13 +566,17 @@ export class KycRepository {
     searchArg?: string,
     sortByArg: 'newest' | 'oldest' = 'newest',
   ) {
-    let status: string | undefined;
+    let status: string | string[] | undefined;
     let page = pageArg;
     let limit = limitArg;
     let search = searchArg;
     let sortBy = sortByArg;
 
-    if (statusOrOptions && typeof statusOrOptions === 'object') {
+    if (
+      statusOrOptions &&
+      typeof statusOrOptions === 'object' &&
+      !Array.isArray(statusOrOptions)
+    ) {
       status = statusOrOptions.status;
       page = statusOrOptions.page ?? 1;
       limit = statusOrOptions.limit ?? 20;
@@ -581,8 +590,11 @@ export class KycRepository {
     const skip = (Math.max(1, Number(page) || 1) - 1) * take;
 
     const where: any = {};
-    if (status) {
-      where.status = status;
+    const statusFilter = toPrismaMultiFilter(
+      normalizeMultiSelectValues(status),
+    );
+    if (statusFilter) {
+      where.status = statusFilter;
     }
 
     if (search && search.trim()) {
