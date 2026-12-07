@@ -341,4 +341,41 @@ describe("ProfileDialog, AvatarUpload, ProfileEditForm & ProfileAccountMenu (P2-
     );
     expect(screen.queryByText("Hồ sơ cá nhân")).not.toBeInTheDocument();
   });
+
+  it("keeps ProfileDialog mounted and preserves unsaved name draft when pathname changes", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    mockUsePathname.mockReturnValue("/manager/orders");
+
+    const { rerender } = renderWithQueryClient(
+      <ProfileAccountMenu isLoggingOut={false} onLogout={vi.fn()} />,
+      queryClient,
+    );
+
+    // Open menu -> open ProfileDialog -> enter edit mode and type unsaved name
+    fireEvent.click(screen.getByRole("button", { name: "Menu tài khoản" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hồ sơ cá nhân" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Chỉnh sửa/i })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Chỉnh sửa/i }));
+    const nameInput = screen.getByLabelText(/Họ và tên/i);
+    fireEvent.change(nameInput, { target: { value: "Tên đang nhập dở" } });
+
+    // Navigate to another route inside /manager layout
+    mockUsePathname.mockReturnValue("/manager/payments");
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <ProfileAccountMenu isLoggingOut={false} onLogout={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    // Dialog stays mounted and preserves draft; dropdown stays closed
+    expect(screen.getByLabelText(/Họ và tên/i)).toHaveValue("Tên đang nhập dở");
+    expect(
+      screen.getByRole("button", { name: "Menu tài khoản", hidden: true }),
+    ).toHaveAttribute("aria-expanded", "false");
+  });
 });

@@ -210,7 +210,6 @@ export default function ProfileAccountMenu({
 
             {/* PROFILE MODAL */}
             <ProfileDialog
-                key={`dialog-${pathname}`}
                 open={isProfileDialogOpen}
                 onOpenChange={setIsProfileDialogOpen}
             />
