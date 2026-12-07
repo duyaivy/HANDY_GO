@@ -2269,6 +2269,53 @@ describe('OrdersService', () => {
       expect(prismaMock.order.findMany).toHaveBeenCalled();
     });
 
+    it('filters findAll and adminFindAll by single or multiple paymentState values', async () => {
+      prismaMock.order.findMany.mockResolvedValue([]);
+      prismaMock.order.count.mockResolvedValue(0);
+
+      await service.findAll(mockCustomerId, {
+        page: 1,
+        limit: 10,
+        paymentState: ['paid'],
+      });
+      expect(prismaMock.order.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            paymentState: 'paid',
+          }),
+        }),
+      );
+
+      await service.findAll(mockCustomerId, {
+        page: 1,
+        limit: 10,
+        paymentState: ['unpaid', 'failed'],
+      });
+      expect(prismaMock.order.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            paymentState: { in: ['unpaid', 'failed'] },
+          }),
+        }),
+      );
+
+      await service.adminFindAll(
+        {
+          page: 1,
+          limit: 10,
+          paymentState: ['paid', 'partially_refunded', 'refunded'],
+        },
+        ['Admin'],
+      );
+      expect(prismaMock.order.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            paymentState: { in: ['paid', 'partially_refunded', 'refunded'] },
+          }),
+        }),
+      );
+    });
+
     it('should throw ForbiddenException if caller has Customer role only', async () => {
       await expect(
         service.adminFindAll({ page: 1, limit: 10 }, ['Customer']),

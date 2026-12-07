@@ -53,7 +53,7 @@ export class AdminOrdersController {
   @ApiOperation({
     summary: 'Admin query all orders in system (ORD-08)',
     description:
-      'Allows Administrators to view and filter all orders across customers and workers.',
+      'Allows Administrators to view and filter all orders across customers and workers, including multi-select status and paymentState filters.',
   })
   @ApiResponse({
     status: HttpStatus.OK,

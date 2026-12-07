@@ -46,7 +46,7 @@ export class OrdersController {
   @ApiOperation({
     summary: 'List my orders',
     description:
-      'Retrieves a paginated list of orders where the current user is customer or worker.',
+      'Retrieves a paginated list of orders where the current user is customer or worker, supporting multi-select status and paymentState filters.',
   })
   @ApiResponse({
     status: HttpStatus.OK,
