@@ -12,7 +12,12 @@ import {
 import crypto from 'node:crypto';
 import { UserTrustPrismaService } from '@app/database';
 import { RegisterRole, Role, StandardPermissions } from '@app/auth';
-import { EVENT_PATTERNS, type DomainEvent } from '@app/common';
+import {
+  EVENT_PATTERNS,
+  normalizeMultiSelectValues,
+  toPrismaMultiFilter,
+  type DomainEvent,
+} from '@app/common';
 import { UpdateProfileDto } from './dto/update-profile.dto.js';
 import { ListUsersDto } from './dto/list-users.dto.js';
 import { CreateBankAccountDto } from './dto/create-bank-account.dto.js';
@@ -1141,8 +1146,11 @@ export class UserTrustServiceService {
 
     const where: any = {};
 
-    if (query.status) {
-      where.status = query.status;
+    const statusFilter = toPrismaMultiFilter(
+      normalizeMultiSelectValues(query.status),
+    );
+    if (statusFilter) {
+      where.status = statusFilter;
     }
 
     if (query.role === 'customer') {
@@ -3211,8 +3219,11 @@ export class UserTrustServiceService {
     const skip = (page - 1) * limit;
 
     const where: any = {};
-    if (query.status) {
-      where.status = query.status;
+    const statusFilter = toPrismaMultiFilter(
+      normalizeMultiSelectValues(query.status),
+    );
+    if (statusFilter) {
+      where.status = statusFilter;
     }
 
     if (query.search && query.search.trim()) {

@@ -635,7 +635,7 @@ export class UserTrustServiceController {
   @ApiOperation({
     summary: 'Lấy danh sách người dùng (Dành cho Quản trị viên)',
     description:
-      'Hỗ trợ phân trang, tìm kiếm theo họ tên/ID và lọc theo vai trò (customer, worker, all).',
+      'Hỗ trợ phân trang, tìm kiếm theo họ tên/ID, lọc theo vai trò (customer, worker, all) và lọc nhiều trạng thái tài khoản (active, suspended, deleted).',
   })
   @ApiResponse({ status: 200, description: 'Lấy danh sách người dùng thành công' })
   @ApiResponse({ status: 401, description: 'Chưa xác thực' })
@@ -652,7 +652,7 @@ export class UserTrustServiceController {
   @ApiOperation({
     summary: 'Lấy danh sách người dùng (Dành cho Quản trị viên - URL alias)',
     description:
-      'Hỗ trợ phân trang, tìm kiếm theo họ tên/ID và lọc theo vai trò (customer, worker, all).',
+      'Hỗ trợ phân trang, tìm kiếm theo họ tên/ID, lọc theo vai trò (customer, worker, all) và lọc nhiều trạng thái tài khoản (active, suspended, deleted).',
   })
   @ApiResponse({ status: 200, description: 'Lấy danh sách người dùng thành công' })
   @ApiResponse({ status: 401, description: 'Chưa xác thực' })

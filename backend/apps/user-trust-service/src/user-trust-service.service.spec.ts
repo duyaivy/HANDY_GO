@@ -947,6 +947,37 @@ describe('UserTrustServiceService', () => {
         }),
       );
     });
+
+    it('should filter customers and workers by single or multiple account statuses', async () => {
+      dbMock.user.count.mockResolvedValue(0);
+      dbMock.user.findMany.mockResolvedValue([]);
+
+      await service.listUsers({
+        role: 'customer',
+        status: ['active'],
+      });
+      expect(dbMock.user.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            customerProfile: { isNot: null },
+            status: 'active',
+          }),
+        }),
+      );
+
+      await service.listUsers({
+        role: 'worker',
+        status: ['active', 'suspended'],
+      });
+      expect(dbMock.user.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            workerProfile: { isNot: null },
+            status: { in: ['active', 'suspended'] },
+          }),
+        }),
+      );
+    });
   });
 
   describe('updateProfile', () => {
