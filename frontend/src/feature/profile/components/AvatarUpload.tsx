@@ -81,18 +81,14 @@ export default function AvatarUpload({
         uploadAvatar.isPending || removeAvatar.isPending;
 
     useEffect(() => {
-        if (!selectedFile) {
+        if (!previewUrl) {
             return;
         }
 
-        const url = URL.createObjectURL(selectedFile);
-
-        setPreviewUrl(url);
-
         return () => {
-            URL.revokeObjectURL(url);
+            URL.revokeObjectURL(previewUrl);
         };
-    }, [selectedFile]);
+    }, [previewUrl]);
 
     const resetSelection = () => {
         setSelectedFile(null);
@@ -124,6 +120,7 @@ export default function AvatarUpload({
         }
 
         setSelectedFile(result.data);
+        setPreviewUrl(URL.createObjectURL(result.data));
         setIsOpen(true);
     };
 
