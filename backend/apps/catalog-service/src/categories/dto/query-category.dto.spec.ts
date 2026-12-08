@@ -55,6 +55,43 @@ describe('QueryCategoryDto', () => {
     expect(errors.map((e) => e.property)).toContain('parentId');
   });
 
+  it('accepts 50 distinct UUIDs (and 51 with duplicate -> 50 unique) and rejects 51 distinct UUIDs', async () => {
+    const makeUuid = (index: number) =>
+      `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+    const fifty = Array.from({ length: 50 }, (_, i) => makeUuid(i + 1));
+    const fiftyOne = Array.from({ length: 51 }, (_, i) => makeUuid(i + 1));
+
+    const fiftyArr = plainToInstance(QueryCategoryDto, { parentId: fifty });
+    expect(await validate(fiftyArr)).toEqual([]);
+    expect(fiftyArr.parentId).toHaveLength(50);
+
+    const fiftyCsv = plainToInstance(QueryCategoryDto, {
+      parentId: fifty.join(','),
+    });
+    expect(await validate(fiftyCsv)).toEqual([]);
+    expect(fiftyCsv.parentId).toHaveLength(50);
+
+    const fiftyOneWithDup = plainToInstance(QueryCategoryDto, {
+      parentId: [...fifty, fifty[0]],
+    });
+    expect(await validate(fiftyOneWithDup)).toEqual([]);
+    expect(fiftyOneWithDup.parentId).toHaveLength(50);
+
+    const fiftyOneArr = plainToInstance(QueryCategoryDto, {
+      parentId: fiftyOne,
+    });
+    const arrErrors = await validate(fiftyOneArr);
+    expect(arrErrors.map((e) => e.property)).toContain('parentId');
+    expect(arrErrors[0]?.constraints).toHaveProperty('arrayMaxSize');
+
+    const fiftyOneCsv = plainToInstance(QueryCategoryDto, {
+      parentId: fiftyOne.join(','),
+    });
+    const csvErrors = await validate(fiftyOneCsv);
+    expect(csvErrors.map((e) => e.property)).toContain('parentId');
+    expect(csvErrors[0]?.constraints).toHaveProperty('arrayMaxSize');
+  });
+
   it('exposes array UUID metadata for Swagger', () => {
     const meta = Reflect.getMetadata(
       'swagger/apiModelProperties',
@@ -64,6 +101,7 @@ describe('QueryCategoryDto', () => {
     expect(meta).toMatchObject({
       isArray: true,
       format: 'uuid',
+      maxItems: 50,
     });
   });
 });
