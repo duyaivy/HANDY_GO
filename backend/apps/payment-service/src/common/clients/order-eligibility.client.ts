@@ -318,7 +318,7 @@ export class OrderEligibilityClient {
     const parsedCompletedAt = parseOptionalIsoDate(fields.completedAt);
     const parsedSettlementEligibleAt = parseOptionalIsoDate(fields.settlementEligibleAt);
 
-    let paymentFlow: OrderPaymentFlow = 'upfront_escrow';
+    let paymentFlow: OrderPaymentFlow = 'legacy_postpaid';
     if (fields.paymentFlow !== undefined && fields.paymentFlow !== null) {
       if (
         typeof fields.paymentFlow !== 'string' ||
