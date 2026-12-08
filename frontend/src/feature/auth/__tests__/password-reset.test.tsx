@@ -1,11 +1,14 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import http from "@/shared/api/http";
 import ForgotPasswordForm from "../component/ForgotPasswordForm";
 import { passwordResetSchema } from "../schemas/password-reset.schema";
 
-const { replace, success } = vi.hoisted(() => ({ replace: vi.fn(), success: vi.fn() }));
+const { replace, success, errorToast } = vi.hoisted(() => ({
+  replace: vi.fn(), success: vi.fn(), errorToast: vi.fn(),
+}));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace }) }));
-vi.mock("sonner", () => ({ toast: { success } }));
+vi.mock("sonner", () => ({ toast: { success, error: errorToast } }));
 
 const fetchMock = vi.fn();
 const url = "https://gateway.example/api/v1/auth";
@@ -15,15 +18,23 @@ beforeEach(() => {
   fetchMock.mockReset();
   replace.mockClear();
   success.mockClear();
+  errorToast.mockClear();
   vi.stubGlobal("fetch", fetchMock);
   vi.stubEnv("NEXT_PUBLIC_API_ENDPOINT", "https://gateway.example/api/v1");
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
+
+function awaitAbort(_input: unknown, { signal }: { signal?: AbortSignal }) {
+  return new Promise<Response>((_, reject) => {
+    signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+}
 
 function sendEmail(email = "  ADMIN@EXAMPLE.COM  ") {
   fireEvent.change(screen.getByLabelText("Email đã đăng ký"), { target: { value: email } });
@@ -38,8 +49,12 @@ async function enterOtp() {
 }
 
 async function enterPassword() {
-  const input = await screen.findByLabelText("Mật khẩu mới", { exact: true });
-  fireEvent.change(input, { target: { value: "StrongPass1!" } });
+  await screen.findByLabelText("Mật khẩu mới", { exact: true });
+  submitPassword();
+}
+
+function submitPassword() {
+  fireEvent.change(screen.getByLabelText("Mật khẩu mới", { exact: true }), { target: { value: "StrongPass1!" } });
   fireEvent.change(screen.getByLabelText("Xác nhận mật khẩu mới"), { target: { value: "StrongPass1!" } });
   fireEvent.click(screen.getByRole("button", { name: "Đặt lại mật khẩu" }));
 }
@@ -172,18 +187,107 @@ it("keeps reset success separate from a session cleanup failure", async () => {
   expect(fetchMock.mock.calls[4][0]).toBe("/api/auth/logout?localOnly=true");
 });
 
-it("allows starting again when the backend rejects a used token", async () => {
+it("times out stalled session cleanup after 15 seconds and retries only cleanup", async () => {
   fetchMock.mockResolvedValueOnce(json({ data: null }))
     .mockResolvedValueOnce(json({ data: { resetToken: "grant", expiresIn: 900 } }))
-    .mockResolvedValueOnce(json({ message: "Mã xác thực đặt lại mật khẩu đã được sử dụng." }, 400));
+    .mockResolvedValueOnce(json({ data: null }))
+    .mockImplementationOnce(awaitAbort)
+    .mockResolvedValueOnce(json({ success: false }));
+  render(<ForgotPasswordForm />);
+  sendEmail();
+  await enterOtp();
+  await screen.findByLabelText("Mật khẩu mới", { exact: true });
+
+  vi.useFakeTimers();
+  await act(async () => { submitPassword(); });
+  expect(screen.getByRole("button", { name: "Đang chuyển về đăng nhập…" })).toBeDisabled();
+  const cleanupSignal = fetchMock.mock.calls[3][1].signal;
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(14_999); });
+  expect(screen.getByRole("button", { name: "Đang chuyển về đăng nhập…" })).toBeDisabled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(cleanupSignal?.aborted).toBe(true);
+  expect(screen.getByRole("alert")).toHaveTextContent("Không thể xóa phiên");
+  expect(replace).not.toHaveBeenCalled();
+
+  vi.useRealTimers();
+  fireEvent.click(screen.getByRole("button", { name: "Thử lại và về đăng nhập" }));
+  await waitFor(() => expect(replace).toHaveBeenCalledWith("/login"));
+  expect(fetchMock.mock.calls.slice(2).map(([path]) => path)).toEqual([
+    `${url}/reset-password`,
+    "/api/auth/logout?localOnly=true",
+    "/api/auth/logout?localOnly=true",
+  ]);
+});
+
+it("aborts session cleanup on unmount without redirecting", async () => {
+  fetchMock.mockResolvedValueOnce(json({ data: null }))
+    .mockResolvedValueOnce(json({ data: { resetToken: "grant", expiresIn: 900 } }))
+    .mockResolvedValueOnce(json({ data: null }))
+    .mockImplementationOnce(awaitAbort);
+  const { unmount } = render(<ForgotPasswordForm />);
+  sendEmail();
+  await enterOtp();
+  await enterPassword();
+  await screen.findByText("Đổi mật khẩu thành công");
+  const cleanupSignal = fetchMock.mock.calls[3][1].signal;
+  await act(async () => { unmount(); });
+  expect(cleanupSignal?.aborted).toBe(true);
+  expect(replace).not.toHaveBeenCalled();
+  expect(success).not.toHaveBeenCalled();
+});
+
+it.each([
+  "Mã xác thực đặt lại mật khẩu không hợp lệ hoặc không tồn tại.",
+  "Mã xác thực đặt lại mật khẩu đã hết hạn.",
+  "Mã xác thực đặt lại mật khẩu đã được sử dụng.",
+  "Mã xác thực đặt lại mật khẩu đã được sử dụng hoặc đã hết hạn.",
+])("returns to OTP when the backend rejects the grant: %s", async (message) => {
+  fetchMock.mockResolvedValueOnce(json({ data: null }))
+    .mockResolvedValueOnce(json({ data: { resetToken: "grant", expiresIn: 900 } }))
+    .mockResolvedValueOnce(json({ code: "VALIDATION_ERROR", message, data: null }, 400));
   render(<ForgotPasswordForm />);
   sendEmail();
   await enterOtp();
   await enterPassword();
-  expect(await screen.findByRole("alert")).toHaveTextContent("đã được sử dụng");
-  fireEvent.click(screen.getByRole("button", { name: "Nhận mã mới" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Vui lòng yêu cầu mã mới");
   expect(screen.getByLabelText("Mã OTP")).toBeVisible();
+  expect(screen.queryByLabelText("Mật khẩu mới", { exact: true })).not.toBeInTheDocument();
   expect(fetchMock).toHaveBeenCalledTimes(3);
+});
+
+it("keeps the grant after a backend password validation error", async () => {
+  fetchMock.mockResolvedValueOnce(json({ data: null }))
+    .mockResolvedValueOnce(json({ data: { resetToken: "grant", expiresIn: 900 } }))
+    .mockResolvedValueOnce(json({
+      code: "VALIDATION_ERROR",
+      message: "Dữ liệu không hợp lệ",
+      data: { fieldErrors: { newPassword: ["Mật khẩu không hợp lệ"] } },
+    }, 400))
+    .mockResolvedValueOnce(json({ data: null }))
+    .mockResolvedValueOnce(json({ success: false }));
+  render(<ForgotPasswordForm />);
+  sendEmail();
+  await enterOtp();
+  await enterPassword();
+  expect(await screen.findByRole("alert")).toHaveTextContent("Dữ liệu không hợp lệ");
+  expect(screen.getByLabelText("Mật khẩu mới", { exact: true })).toBeVisible();
+  await enterPassword();
+  await waitFor(() => expect(replace).toHaveBeenCalledWith("/login"));
+  expect(JSON.parse(fetchMock.mock.calls[3][1].body).resetToken).toBe("grant");
+});
+
+it("handles a reset-flow 403 inline while keeping the admin permission toast", async () => {
+  fetchMock.mockResolvedValueOnce(json({ message: "Forbidden reset" }, 403))
+    .mockResolvedValueOnce(json({ message: "Forbidden admin" }, 403));
+  render(<ForgotPasswordForm />);
+  sendEmail();
+  expect(await screen.findByRole("alert")).toHaveTextContent("Không thể hoàn tất yêu cầu");
+
+  await expect(http.get("/api/users", { baseUrl: "" })).rejects.toMatchObject({ status: 403 });
+  await waitFor(() => expect(errorToast).toHaveBeenCalledWith("Forbidden admin"));
+  expect(errorToast).toHaveBeenCalledTimes(1);
+  expect(fetchMock.mock.calls[0][1]).not.toHaveProperty("skipForbiddenToast");
 });
 
 it("blocks duplicate submits and aborts the request on unmount", () => {

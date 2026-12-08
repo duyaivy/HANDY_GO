@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { clearAuthSessionCookies, HttpError } from "@/shared/api/http";
 import { ROUTES } from "@/shared/constants/route";
-import { passwordResetApi } from "../api/password-reset.api";
+import { isRejectedResetGrant, passwordResetApi } from "../api/password-reset.api";
 import { passwordResetSchema, resetEmailSchema, resetOtpSchema } from "../schemas/password-reset.schema";
 
 const RESEND_COOLDOWN_MS = 60_000;
@@ -154,7 +154,7 @@ export function usePasswordReset() {
 
   async function finish(signal: AbortSignal) {
     try {
-      await clearAuthSessionCookies({ throwOnError: true });
+      await clearAuthSessionCookies({ throwOnError: true, signal });
     } catch {
       if (!signal.aborted) setError("Không thể xóa phiên trên trình duyệt. Vui lòng thử lại.");
       return;
@@ -180,7 +180,15 @@ export function usePasswordReset() {
     }
 
     await run("reset", async (signal) => {
-      await passwordResetApi.resetPassword(verified.token, result.data.password, signal);
+      try {
+        await passwordResetApi.resetPassword(verified.token, result.data.password, signal);
+      } catch (error) {
+        if (!isRejectedResetGrant(error)) throw error;
+        if (!signal.aborted) {
+          openOtp(resendAt, "Mã đặt lại mật khẩu không còn hiệu lực. Vui lòng yêu cầu mã mới.");
+        }
+        return;
+      }
       if (signal.aborted) return;
 
       grant.current = null;
