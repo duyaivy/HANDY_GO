@@ -19,10 +19,17 @@ try {
     'auth-service': [process.env.DATABASE_URL_AUTH?.trim(), 'SELECT count(*) FROM auth_service.roles'],
     'user-trust-service': [process.env.DATABASE_URL_USER_TRUST?.trim(), 'SELECT 1 FROM user_trust_service.users LIMIT 1'],
     'catalog-service': [process.env.DATABASE_URL_CATALOG?.trim(), 'SELECT 1 FROM catalog_service.outbox_events LIMIT 1'],
-    'order-service': [process.env.DATABASE_URL_ORDER?.trim(), 'SELECT 1 FROM order_service.service_requests LIMIT 1'],
+    'order-service': [process.env.DATABASE_URL_ORDER?.trim(), [
+      'SELECT 1 FROM order_service.service_requests LIMIT 1',
+      'SELECT 1 FROM order_service.order_extra_costs LIMIT 1',
+      'SELECT 1 FROM order_service.order_settlement_claim_tombstones LIMIT 1',
+    ]],
     'bidding-service': [process.env.DATABASE_URL_BIDDING?.trim(), 'SELECT 1 FROM bidding_service.bidding_rounds LIMIT 1'],
     'matching-service': [process.env.DATABASE_URL_MATCHING?.trim(), 'SELECT 1 FROM matching_service.match_runs LIMIT 1'],
-    'payment-service': [process.env.DATABASE_URL_PAYMENT?.trim(), 'SELECT 1 FROM payment_service.payments LIMIT 1'],
+    'payment-service': [process.env.DATABASE_URL_PAYMENT?.trim(), [
+      'SELECT 1 FROM payment_service.payments LIMIT 1',
+      'SELECT 1 FROM payment_service.payment_extra_charges LIMIT 1',
+    ]],
     'wallet-service': [process.env.DATABASE_URL_WALLET?.trim(), 'SELECT 1 FROM wallet_service.wallets LIMIT 1'],
     'tracking-service': [process.env.DATABASE_URL_TRACKING?.trim(), 'SELECT 1 FROM tracking_service.tracking_flows LIMIT 1'],
     'notification-service': [process.env.DATABASE_URL_NOTIFICATION?.trim(), 'SELECT 1 FROM notification_service.notifications LIMIT 1'],
@@ -40,7 +47,10 @@ try {
       const schema = service === 'message-service' ? 'message' : service.replaceAll('-', '_');
       await warnDatabaseRole(client, schema, service);
       probe = 'PostgreSQL application table read';
-      await client.query(database[1]);
+      const queries = Array.isArray(database[1]) ? database[1] : [database[1]];
+      for (const sql of queries) {
+        await client.query(sql);
+      }
     } finally { await client.end(); }
   }
   if (service === 'user-trust-service') {
