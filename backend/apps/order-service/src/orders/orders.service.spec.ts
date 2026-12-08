@@ -1826,20 +1826,46 @@ describe('OrdersService', () => {
       expect(result.total).toBe(1);
     });
 
-    it('should filter by multiple comma-separated statuses (MOB-01)', async () => {
+    it('should filter by multiple comma-separated or array statuses (MOB-01)', async () => {
       prismaMock.order.findMany.mockResolvedValue([validBaseOrder]);
       prismaMock.order.count.mockResolvedValue(1);
 
       const result = await service.findAll(
         mockCustomerId,
-        { page: 1, limit: 10, status: 'created,confirmed,in_progress' },
+        { page: 1, limit: 10, status: 'created,confirmed,in_progress' as any },
         ['Customer'],
       );
       expect(result.items).toHaveLength(1);
-      expect(prismaMock.order.findMany).toHaveBeenCalledWith(
+      expect(prismaMock.order.findMany).toHaveBeenLastCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({
             status: { in: ['created', 'confirmed', 'in_progress'] },
+          }),
+        }),
+      );
+
+      await service.findAll(
+        mockCustomerId,
+        { page: 1, limit: 10, status: ['created'] },
+        ['Customer'],
+      );
+      expect(prismaMock.order.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            status: 'created',
+          }),
+        }),
+      );
+
+      await service.findAll(
+        mockCustomerId,
+        { page: 1, limit: 10, status: ['confirmed', 'in_progress'] },
+        ['Customer'],
+      );
+      expect(prismaMock.order.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            status: { in: ['confirmed', 'in_progress'] },
           }),
         }),
       );
@@ -2331,6 +2357,35 @@ describe('OrdersService', () => {
         expect.objectContaining({
           where: expect.objectContaining({
             paymentState: { in: ['paid', 'partially_refunded', 'refunded'] },
+          }),
+        }),
+      );
+    });
+
+    it('filters adminFindAll by single or multiple status values', async () => {
+      prismaMock.order.findMany.mockResolvedValue([]);
+      prismaMock.order.count.mockResolvedValue(0);
+
+      await service.adminFindAll(
+        { page: 1, limit: 10, status: ['disputed'] },
+        ['Admin'],
+      );
+      expect(prismaMock.order.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            status: 'disputed',
+          }),
+        }),
+      );
+
+      await service.adminFindAll(
+        { page: 1, limit: 10, status: ['created', 'in_progress', 'disputed'] },
+        ['Admin'],
+      );
+      expect(prismaMock.order.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            status: { in: ['created', 'in_progress', 'disputed'] },
           }),
         }),
       );

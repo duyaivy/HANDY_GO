@@ -57,7 +57,11 @@ describe('AdminOrdersController', () => {
       serviceMock.adminFindAll.mockResolvedValue(paginated);
 
       const user = { userId: mockAdminId, roles: ['Admin'], permissions: [] };
-      const query: AdminQueryOrderDto = { page: 1, limit: 10, status: 'disputed' };
+      const query: AdminQueryOrderDto = {
+        page: 1,
+        limit: 10,
+        status: ['disputed'],
+      };
 
       const response = await controller.findAll(user, query);
 

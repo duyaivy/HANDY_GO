@@ -2524,16 +2524,11 @@ export class OrdersService {
       where.workerUserId = userId;
     }
 
-    if (typeof query.status === 'string' && query.status.trim().length > 0) {
-      const statuses = query.status
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      if (statuses.length > 1) {
-        where.status = { in: statuses as Prisma.EnumOrderStatusFilter['in'] };
-      } else if (statuses.length === 1) {
-        where.status = statuses[0] as Prisma.EnumOrderStatusFilter['equals'];
-      }
+    const findStatusFilter = toPrismaMultiFilter(
+      normalizeMultiSelectValues(query.status),
+    );
+    if (findStatusFilter) {
+      where.status = findStatusFilter as Prisma.OrderWhereInput['status'];
     }
 
     const findPaymentStateFilter = toPrismaMultiFilter(
@@ -2707,16 +2702,11 @@ export class OrdersService {
       where.workerUserId = query.workerUserId;
     }
 
-    if (typeof query.status === 'string' && query.status.trim().length > 0) {
-      const statuses = query.status
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      if (statuses.length > 1) {
-        where.status = { in: statuses as Prisma.EnumOrderStatusFilter['in'] };
-      } else if (statuses.length === 1) {
-        where.status = statuses[0] as Prisma.EnumOrderStatusFilter['equals'];
-      }
+    const adminStatusFilter = toPrismaMultiFilter(
+      normalizeMultiSelectValues(query.status),
+    );
+    if (adminStatusFilter) {
+      where.status = adminStatusFilter as Prisma.OrderWhereInput['status'];
     }
 
     const adminPaymentStateFilter = toPrismaMultiFilter(

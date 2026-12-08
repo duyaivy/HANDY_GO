@@ -13,7 +13,6 @@ import {
 } from 'class-validator';
 import { OrderStatus } from '@prisma/order-client';
 import { parseMultiSelectQuery } from '@app/common';
-import { IsCommaSeparatedEnum } from '../../common/validators/is-comma-separated-enum.validator.js';
 
 export const PAYMENT_STATE_VALUES = [
   'unpaid',
@@ -55,14 +54,21 @@ export class QueryOrderDto {
   limit?: number = 10;
 
   @ApiPropertyOptional({
-    description: 'Filter by Order Status (single or comma-separated)',
-    example: 'created,confirmed,in_progress',
+    description:
+      'Filter by Order Status (supports single value, comma-separated values, or repeated query parameters)',
     enum: OrderStatus,
+    isArray: true,
+    example: ['created', 'confirmed', 'in_progress'],
   })
   @IsOptional()
-  @IsString({ message: 'status must be a string' })
-  @IsCommaSeparatedEnum(OrderStatus)
-  status?: string;
+  @Transform(({ value }) => parseMultiSelectQuery(value))
+  @IsArray({ message: 'status must be a valid list of order statuses' })
+  @ArrayNotEmpty({ message: 'status must not be empty when provided' })
+  @IsEnum(OrderStatus, {
+    each: true,
+    message: `status must contain only valid values (${Object.values(OrderStatus).join(', ')})`,
+  })
+  status?: OrderStatus[];
 
   @ApiPropertyOptional({
     description:
