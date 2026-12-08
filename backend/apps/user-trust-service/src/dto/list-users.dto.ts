@@ -1,6 +1,24 @@
-import { IsIn, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
-import { Type } from 'class-transformer';
+import {
+  ArrayNotEmpty,
+  IsArray,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Max,
+  Min,
+} from 'class-validator';
+import { Transform, Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
+import { parseMultiSelectQuery } from '@app/common';
+
+export const USER_ACCOUNT_STATUSES = [
+  'active',
+  'suspended',
+  'deleted',
+] as const;
+
+export type UserAccountStatus = (typeof USER_ACCOUNT_STATUSES)[number];
 
 export class ListUsersDto {
   @ApiPropertyOptional({
@@ -23,15 +41,21 @@ export class ListUsersDto {
   role?: 'customer' | 'worker' | 'all';
 
   @ApiPropertyOptional({
-    description: 'Lọc theo trạng thái tài khoản',
-    enum: ['active', 'suspended', 'deleted'],
-    example: 'active',
+    description:
+      'Lọc theo trạng thái tài khoản (hỗ trợ chọn nhiều: mảng hoặc phân cách bằng dấu phẩy)',
+    enum: USER_ACCOUNT_STATUSES,
+    isArray: true,
+    example: ['active', 'suspended'],
   })
   @IsOptional()
-  @IsIn(['active', 'suspended', 'deleted'], {
+  @Transform(({ value }) => parseMultiSelectQuery(value))
+  @IsArray({ message: 'Trạng thái người dùng không hợp lệ' })
+  @ArrayNotEmpty({ message: 'status must not be empty when provided' })
+  @IsIn(USER_ACCOUNT_STATUSES, {
+    each: true,
     message: 'Trạng thái người dùng không hợp lệ',
   })
-  status?: 'active' | 'suspended' | 'deleted';
+  status?: UserAccountStatus[];
 
   @ApiPropertyOptional({
     description: 'Số thứ tự trang phân trang (bắt đầu từ 1)',

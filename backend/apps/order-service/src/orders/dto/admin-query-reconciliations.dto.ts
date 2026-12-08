@@ -1,24 +1,41 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsUUID, Max, Min } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import {
+  ArrayNotEmpty,
+  IsArray,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsUUID,
+  Max,
+  Min,
+} from 'class-validator';
+import { parseMultiSelectQuery } from '@app/common';
+
+export const RECONCILIATION_STATUS_VALUES = [
+  'pending_reconciliation',
+  'quarantined',
+  'replayed',
+  'reconciled_late',
+] as const;
+
+export type ReconciliationStatus =
+  (typeof RECONCILIATION_STATUS_VALUES)[number];
 
 export class AdminQueryReconciliationsDto {
   @ApiPropertyOptional({
-    enum: [
-      'pending_reconciliation',
-      'quarantined',
-      'replayed',
-      'reconciled_late',
-    ],
+    description:
+      'Filter by reconciliation status (supports single value, comma-separated values, or repeated query parameters)',
+    enum: RECONCILIATION_STATUS_VALUES,
+    isArray: true,
+    example: ['pending_reconciliation', 'quarantined'],
   })
   @IsOptional()
-  @IsIn([
-    'pending_reconciliation',
-    'quarantined',
-    'replayed',
-    'reconciled_late',
-  ])
-  status?: string;
+  @Transform(({ value }) => parseMultiSelectQuery(value))
+  @IsArray()
+  @ArrayNotEmpty({ message: 'status must not be empty when provided' })
+  @IsIn(RECONCILIATION_STATUS_VALUES, { each: true })
+  status?: ReconciliationStatus[];
 
   @ApiPropertyOptional({ format: 'uuid' })
   @IsOptional()

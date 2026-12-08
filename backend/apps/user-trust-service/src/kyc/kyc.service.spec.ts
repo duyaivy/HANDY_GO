@@ -265,7 +265,7 @@ describe('KycService', () => {
       });
 
       const query = {
-        status: 'reviewing',
+        status: ['reviewing' as const],
         search: 'Nguyễn Văn A',
         sortBy: 'newest' as const,
         page: 1,
@@ -283,11 +283,35 @@ describe('KycService', () => {
         totalPages: 1,
       });
       expect(repoMock.listKycCases).toHaveBeenCalledWith(
-        'reviewing',
+        ['reviewing'],
         1,
         10,
         'Nguyễn Văn A',
         'newest',
+      );
+    });
+
+    it('delegates multiple KYC statuses to repository', async () => {
+      repoMock.listKycCases.mockResolvedValue({
+        cases: [],
+        total: 0,
+        page: 1,
+        limit: 20,
+        totalPages: 0,
+      });
+
+      await service.listAdminKycCases({
+        status: ['submitted', 'reviewing', 'rejected'],
+        page: 1,
+        limit: 20,
+      });
+
+      expect(repoMock.listKycCases).toHaveBeenCalledWith(
+        ['submitted', 'reviewing', 'rejected'],
+        1,
+        20,
+        undefined,
+        undefined,
       );
     });
   });

@@ -196,6 +196,10 @@ describe('Catalog search (real PostgreSQL)', () => {
         });
       try {
         const filter =
+          kind === 'categories'
+            ? { parentId: [categoryId] }
+            : { categoryId: [categoryId] };
+        const expectedRowField =
           kind === 'categories' ? { parentId: categoryId } : { categoryId };
         const query = { search: 'don dep', isActive: false, ...filter };
         const result = (await service.findAll(query)) as any;
@@ -205,7 +209,7 @@ describe('Catalog search (real PostgreSQL)', () => {
           id: original.id,
           name: 'Dọn dẹp',
           isActive: false,
-          ...filter,
+          ...expectedRowField,
         });
         expect(await service.findAll(query)).toEqual(result);
       } finally {
@@ -279,7 +283,9 @@ describe('Catalog search (real PostgreSQL)', () => {
     });
     it(`${kind}: AND filters, false status and page/count/order survive warm cache`, async () => {
       const filter =
-        kind === 'categories' ? { parentId: categoryId } : { categoryId };
+        kind === 'categories'
+          ? { parentId: [categoryId] }
+          : { categoryId: [categoryId] };
       const query = {
         search: 'cat tia',
         isActive: false,
@@ -306,8 +312,8 @@ describe('Catalog search (real PostgreSQL)', () => {
           (await service.findAll({
             ...query,
             ...(kind === 'categories'
-              ? { parentId: other }
-              : { categoryId: other }),
+              ? { parentId: [other] }
+              : { categoryId: [other] }),
           })) as any
         ).meta.total,
       ).toBe(0);
@@ -400,4 +406,241 @@ describe('Catalog search (real PostgreSQL)', () => {
         .expect(400);
     });
   }
+
+  describe('multi-select parentId and categoryId filters (real PostgreSQL)', () => {
+    const parentA = randomUUID();
+    const parentB = randomUUID();
+    const parentC = randomUUID();
+    const createdRootCategoryIds: string[] = [];
+    const createdChildCategoryIds: string[] = [];
+    const createdServiceIds: string[] = [];
+
+    beforeAll(async () => {
+      for (const [id, name] of [
+        [parentA, 'MultiRoot A Điện lạnh'],
+        [parentB, 'MultiRoot B Vệ sinh'],
+        [parentC, 'MultiRoot C Khác'],
+      ] as const) {
+        await prisma.category.create({ data: { id, name, isActive: true } });
+        createdRootCategoryIds.push(id);
+      }
+
+      const fixtures = [
+        {
+          parent: parentA,
+          name: 'Multi Bảo dưỡng máy lạnh',
+          description: 'Vệ sinh dàn nóng lạnh',
+          isActive: true,
+        },
+        {
+          parent: parentA,
+          name: 'Multi Bảo dưỡng tủ lạnh',
+          description: 'Kiểm tra gas tủ lạnh',
+          isActive: false,
+        },
+        {
+          parent: parentB,
+          name: 'Multi Bảo dưỡng sofa',
+          description: 'Giặt sạch ghế sofa',
+          isActive: true,
+        },
+        {
+          parent: parentB,
+          name: 'Multi Tổng vệ sinh nhà',
+          description: 'Dọn dẹp toàn bộ căn hộ',
+          isActive: true,
+        },
+        {
+          parent: parentC,
+          name: 'Multi Bảo dưỡng ống nước',
+          description: 'Thuộc nhóm C phải bị loại khi lọc A và B',
+          isActive: true,
+        },
+      ] as const;
+
+      for (const fixture of fixtures) {
+        const cat = await prisma.category.create({
+          data: {
+            name: fixture.name,
+            description: fixture.description,
+            isActive: fixture.isActive,
+            parentId: fixture.parent,
+          },
+        });
+        createdChildCategoryIds.push(cat.id);
+
+        const svc = await prisma.service.create({
+          data: {
+            name: fixture.name,
+            description: fixture.description,
+            isActive: fixture.isActive,
+            categoryId: fixture.parent,
+          },
+        });
+        createdServiceIds.push(svc.id);
+      }
+    });
+
+    afterAll(async () => {
+      if (createdServiceIds.length > 0) {
+        await prisma.service.deleteMany({
+          where: { id: { in: createdServiceIds } },
+        });
+      }
+      if (createdChildCategoryIds.length > 0) {
+        await prisma.category.deleteMany({
+          where: { id: { in: createdChildCategoryIds } },
+        });
+      }
+      if (createdRootCategoryIds.length > 0) {
+        await prisma.category.deleteMany({
+          where: { id: { in: createdRootCategoryIds } },
+        });
+      }
+    });
+
+    for (const kind of ['categories', 'services'] as const) {
+      const param = kind === 'categories' ? 'parentId' : 'categoryId';
+
+      it(`${kind}: filters multiple UUIDs via CSV and repeated query params identically`, async () => {
+        const csvRes = await request(app.getHttpServer())
+          .get(`/api/v1/${kind}?${param}=${parentA},${parentB}&limit=20`)
+          .expect(200);
+
+        const repeatedRes = await request(app.getHttpServer())
+          .get(`/api/v1/${kind}?${param}=${parentA}&${param}=${parentB}&limit=20`)
+          .expect(200);
+
+        const expectedNames = [
+          'Multi Bảo dưỡng máy lạnh',
+          'Multi Bảo dưỡng sofa',
+          'Multi Bảo dưỡng tủ lạnh',
+          'Multi Tổng vệ sinh nhà',
+        ];
+
+        expect(csvRes.body.data.meta).toEqual({
+          total: 4,
+          page: 1,
+          limit: 20,
+          totalPages: 1,
+        });
+        expect(
+          csvRes.body.data.data.map((item: any) => item.name).sort(),
+        ).toEqual(expectedNames);
+        expect(
+          repeatedRes.body.data.data.map((item: any) => item.name).sort(),
+        ).toEqual(expectedNames);
+        expect(repeatedRes.body.data.meta.total).toBe(4);
+      });
+
+      it(`${kind}: combines multi-UUID, accent-insensitive search, isActive, pagination, and total count`, async () => {
+        const page1 = await request(app.getHttpServer())
+          .get(
+            `/api/v1/${kind}?${param}=${parentA}&${param}=${parentB}&search=bao+duong&isActive=true&page=1&limit=1`,
+          )
+          .expect(200);
+
+        const page2 = await request(app.getHttpServer())
+          .get(
+            `/api/v1/${kind}?${param}=${parentA},${parentB}&search=bao+duong&isActive=true&page=2&limit=1`,
+          )
+          .expect(200);
+
+        expect(page1.body.data.meta).toEqual({
+          total: 2,
+          page: 1,
+          limit: 1,
+          totalPages: 2,
+        });
+        expect(page2.body.data.meta).toEqual({
+          total: 2,
+          page: 2,
+          limit: 1,
+          totalPages: 2,
+        });
+        expect(
+          [
+            page1.body.data.data[0].name,
+            page2.body.data.data[0].name,
+          ].sort(),
+        ).toEqual(['Multi Bảo dưỡng máy lạnh', 'Multi Bảo dưỡng sofa']);
+
+        const inactiveRes = await request(app.getHttpServer())
+          .get(
+            `/api/v1/${kind}?${param}=${parentA},${parentB}&search=bao+duong&isActive=false`,
+          )
+          .expect(200);
+
+        expect(inactiveRes.body.data.meta.total).toBe(1);
+        expect(inactiveRes.body.data.data.map((item: any) => item.name)).toEqual(
+          ['Multi Bảo dưỡng tủ lạnh'],
+        );
+      });
+
+      it(`${kind}: shares order-independent cache key across reversed CSV and repeated UUID queries`, async () => {
+        const searchSpy = vi.spyOn(catalogSearch, 'searchCatalogPage');
+        try {
+          const first = await request(app.getHttpServer())
+            .get(
+              `/api/v1/${kind}?${param}=${parentB},${parentA}&search=bao+duong&isActive=true`,
+            )
+            .expect(200);
+
+          expect(searchSpy).toHaveBeenCalledTimes(1);
+          expect(redis.set).toHaveBeenCalledTimes(1);
+
+          const second = await request(app.getHttpServer())
+            .get(
+              `/api/v1/${kind}?${param}=${parentA},${parentB}&search=bao+duong&isActive=true`,
+            )
+            .expect(200);
+
+          const third = await request(app.getHttpServer())
+            .get(
+              `/api/v1/${kind}?${param}=${parentA}&${param}=${parentB}&search=bao+duong&isActive=true`,
+            )
+            .expect(200);
+
+          expect(searchSpy).toHaveBeenCalledTimes(1);
+          expect(redis.set).toHaveBeenCalledTimes(1);
+          expect(redis.get).toHaveBeenCalledTimes(3);
+          const keys = redis.get.mock.calls.map(([key]) => key);
+          expect(keys[1]).toBe(keys[0]);
+          expect(keys[2]).toBe(keys[0]);
+          expect(second.body.data).toEqual(first.body.data);
+          expect(third.body.data).toEqual(first.body.data);
+        } finally {
+          searchSpy.mockRestore();
+        }
+      });
+
+      it(`${kind}: enforces HTTP validation boundaries (empty, malformed, 50 ok, 51 rejected)`, async () => {
+        await request(app.getHttpServer())
+          .get(`/api/v1/${kind}?${param}=`)
+          .expect(400);
+
+        await request(app.getHttpServer())
+          .get(`/api/v1/${kind}?${param}=${parentA},`)
+          .expect(400);
+
+        await request(app.getHttpServer())
+          .get(`/api/v1/${kind}?${param}=${parentA},not-a-uuid`)
+          .expect(400);
+
+        const fiftyIds = [
+          parentA,
+          ...Array.from({ length: 49 }, () => randomUUID()),
+        ];
+        const okRes = await request(app.getHttpServer())
+          .get(`/api/v1/${kind}?${param}=${fiftyIds.join(',')}`)
+          .expect(200);
+        expect(okRes.body.data.meta.total).toBe(2);
+
+        const fiftyOneIds = [...fiftyIds, randomUUID()];
+        await request(app.getHttpServer())
+          .get(`/api/v1/${kind}?${param}=${fiftyOneIds.join(',')}`)
+          .expect(400);
+      });
+    }
+  });
 });

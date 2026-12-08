@@ -53,7 +53,7 @@ export class AdminOrdersController {
   @ApiOperation({
     summary: 'Admin query all orders in system (ORD-08)',
     description:
-      'Allows Administrators to view and filter all orders across customers and workers.',
+      'Allows Administrators to view and filter all orders across customers and workers, including multi-select status and paymentState filters.',
   })
   @ApiResponse({
     status: HttpStatus.OK,
@@ -71,7 +71,7 @@ export class AdminOrdersController {
   @ApiOperation({
     summary: 'Admin query active disputes (HG-82)',
     description:
-      'Search, filter, sort and paginate orders currently in dispute, including dispute evidence and both party IDs.',
+      'Search, filter (including multi-select previousStatus: in_progress, awaiting_customer_confirmation, completed), sort and paginate orders currently in dispute, including dispute evidence and both party IDs.',
   })
   @ApiResponse({
     status: HttpStatus.OK,
@@ -129,6 +129,8 @@ export class AdminOrdersController {
   @ApiOperation({
     summary:
       'List durable dispute refund payment event reconciliation items (HG-82)',
+    description:
+      'Filter durable reconciliation items by one or more statuses (pending_reconciliation, quarantined, replayed, reconciled_late), orderId, and pagination.',
   })
   async listDisputeReconciliations(
     @CurrentUser() user: RequestUserIdentity,

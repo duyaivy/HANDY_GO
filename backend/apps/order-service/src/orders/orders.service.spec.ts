@@ -1826,20 +1826,46 @@ describe('OrdersService', () => {
       expect(result.total).toBe(1);
     });
 
-    it('should filter by multiple comma-separated statuses (MOB-01)', async () => {
+    it('should filter by multiple comma-separated or array statuses (MOB-01)', async () => {
       prismaMock.order.findMany.mockResolvedValue([validBaseOrder]);
       prismaMock.order.count.mockResolvedValue(1);
 
       const result = await service.findAll(
         mockCustomerId,
-        { page: 1, limit: 10, status: 'created,confirmed,in_progress' },
+        { page: 1, limit: 10, status: 'created,confirmed,in_progress' as any },
         ['Customer'],
       );
       expect(result.items).toHaveLength(1);
-      expect(prismaMock.order.findMany).toHaveBeenCalledWith(
+      expect(prismaMock.order.findMany).toHaveBeenLastCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({
             status: { in: ['created', 'confirmed', 'in_progress'] },
+          }),
+        }),
+      );
+
+      await service.findAll(
+        mockCustomerId,
+        { page: 1, limit: 10, status: ['created'] },
+        ['Customer'],
+      );
+      expect(prismaMock.order.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            status: 'created',
+          }),
+        }),
+      );
+
+      await service.findAll(
+        mockCustomerId,
+        { page: 1, limit: 10, status: ['confirmed', 'in_progress'] },
+        ['Customer'],
+      );
+      expect(prismaMock.order.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            status: { in: ['confirmed', 'in_progress'] },
           }),
         }),
       );
@@ -2173,7 +2199,7 @@ describe('OrdersService', () => {
         page: 2,
         limit: 3,
         search: '  rò rỉ  ',
-        previousStatus: DisputePreviousStatus.COMPLETED,
+        previousStatus: [DisputePreviousStatus.COMPLETED],
         disputedFrom: '2026-11-01T00:00:00.000Z',
         disputedTo: '2026-11-21T23:59:59.000Z',
         sortBy: DisputeSortBy.AGREED_PRICE,
@@ -2208,6 +2234,26 @@ describe('OrdersService', () => {
         limit: 3,
         total: 8,
         totalPages: 3,
+      });
+    });
+
+    it('filters adminFindDisputes by multiple previousStatus values with Prisma in', async () => {
+      prismaMock.order.count.mockResolvedValue(0);
+      prismaMock.order.findMany.mockResolvedValue([]);
+      const query = Object.assign(new AdminQueryDisputesDto(), {
+        previousStatus: [
+          DisputePreviousStatus.IN_PROGRESS,
+          DisputePreviousStatus.COMPLETED,
+        ],
+      });
+
+      await service.adminFindDisputes(query, ['Admin']);
+
+      expect(prismaMock.order.count).toHaveBeenCalledWith({
+        where: {
+          status: 'disputed',
+          disputePreviousStatus: { in: ['in_progress', 'completed'] },
+        },
       });
     });
 
@@ -2267,6 +2313,82 @@ describe('OrdersService', () => {
       expect(result.items).toHaveLength(1);
       expect(result.total).toBe(1);
       expect(prismaMock.order.findMany).toHaveBeenCalled();
+    });
+
+    it('filters findAll and adminFindAll by single or multiple paymentState values', async () => {
+      prismaMock.order.findMany.mockResolvedValue([]);
+      prismaMock.order.count.mockResolvedValue(0);
+
+      await service.findAll(mockCustomerId, {
+        page: 1,
+        limit: 10,
+        paymentState: ['paid'],
+      });
+      expect(prismaMock.order.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            paymentState: 'paid',
+          }),
+        }),
+      );
+
+      await service.findAll(mockCustomerId, {
+        page: 1,
+        limit: 10,
+        paymentState: ['unpaid', 'failed'],
+      });
+      expect(prismaMock.order.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            paymentState: { in: ['unpaid', 'failed'] },
+          }),
+        }),
+      );
+
+      await service.adminFindAll(
+        {
+          page: 1,
+          limit: 10,
+          paymentState: ['paid', 'partially_refunded', 'refunded'],
+        },
+        ['Admin'],
+      );
+      expect(prismaMock.order.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            paymentState: { in: ['paid', 'partially_refunded', 'refunded'] },
+          }),
+        }),
+      );
+    });
+
+    it('filters adminFindAll by single or multiple status values', async () => {
+      prismaMock.order.findMany.mockResolvedValue([]);
+      prismaMock.order.count.mockResolvedValue(0);
+
+      await service.adminFindAll(
+        { page: 1, limit: 10, status: ['disputed'] },
+        ['Admin'],
+      );
+      expect(prismaMock.order.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            status: 'disputed',
+          }),
+        }),
+      );
+
+      await service.adminFindAll(
+        { page: 1, limit: 10, status: ['created', 'in_progress', 'disputed'] },
+        ['Admin'],
+      );
+      expect(prismaMock.order.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            status: { in: ['created', 'in_progress', 'disputed'] },
+          }),
+        }),
+      );
     });
 
     it('should throw ForbiddenException if caller has Customer role only', async () => {
