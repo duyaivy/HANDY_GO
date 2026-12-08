@@ -2,6 +2,7 @@
 type CustomOptions = Omit<RequestInit, "method" | "body"> & {
   baseUrl?: string;
   body?: unknown;
+  skipAuthRefresh?: boolean;
 };
 
 const ENTITY_ERROR_STATUS = 422;
@@ -358,7 +359,7 @@ function isAuthPath(url: string, endpoint: "login" | "logout") {
   return new RegExp(`^/api/auth/${endpoint}(?:\\?|$)`).test(url);
 }
 
-export async function clearAuthSessionCookies() {
+export async function clearAuthSessionCookies({ throwOnError = false } = {}) {
   cachedRefreshResponse = null;
   cachedRefreshExpiresAt = 0;
   try {
@@ -369,6 +370,7 @@ export async function clearAuthSessionCookies() {
       throw new Error(`Xóa cookie phiên thất bại (${response.status})`);
     }
   } catch (error) {
+    if (throwOnError) throw error;
     console.error("Không thể xóa cookie phiên đăng nhập", error);
   }
 }
@@ -433,6 +435,7 @@ const request = async <Result>(
     baseUrl = process.env.NEXT_PUBLIC_API_ENDPOINT,
     body,
     headers,
+    skipAuthRefresh = false,
     ...restOptions
   } = options;
 
@@ -539,6 +542,7 @@ const request = async <Result>(
     if (
       error.status !== 401 ||
       typeof window === "undefined" ||
+      skipAuthRefresh ||
       isAuthEndpoint(url)
     ) {
       throw error;
