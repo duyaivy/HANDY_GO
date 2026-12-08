@@ -14,6 +14,7 @@ const validUpfront = {
   completedAt: null,
   settlementEligibleAt: null,
   paymentState: 'unpaid',
+  paymentFlow: 'upfront_escrow' as const,
   agreedPrice: '350000.00',
   currency: 'VND',
   isEligibleForPayment: true,
@@ -29,6 +30,7 @@ const validSettlement = {
   completedAt: '2026-11-01T00:00:00.000Z',
   settlementEligibleAt: '2026-11-02T12:00:00.000Z',
   paymentState: 'paid',
+  paymentFlow: 'upfront_escrow' as const,
   agreedPrice: '350000.00',
   extraCostsTotal: '50000.00',
   finalTotalAmount: '400000.00',
@@ -112,6 +114,10 @@ describe('OrderEligibilityClient', () => {
     { ...validUpfront, isEligibleForSettlement: 'false' },
     { ...validUpfront, hasOpenDispute: 'false' },
     { ...validUpfront, status: 'in_progress', isEligibleForPayment: true },
+    { ...validUpfront, paymentFlow: 'unknown_flow' },
+    { ...validUpfront, paymentFlow: '' },
+    { ...validUpfront, paymentFlow: 123 },
+    { ...validUpfront, paymentFlow: undefined, status: 'cancelled', isEligibleForPayment: true },
     { ...validUpfront, paymentState: 'paid', isEligibleForPayment: true },
     { ...validSettlement, status: 'created', isEligibleForSettlement: true },
     { ...validSettlement, paymentState: 'unpaid', isEligibleForSettlement: true },
@@ -290,6 +296,78 @@ describe('OrderEligibilityClient', () => {
         ),
       );
       await expect(client().getEligibility(orderId)).rejects.toMatchObject({ status: 503 });
+    });
+
+    it.each([
+      { omittedAs: 'undefined', paymentFlow: undefined, status: 'in_progress' },
+      { omittedAs: 'undefined', paymentFlow: undefined, status: 'awaiting_customer_confirmation' },
+      { omittedAs: 'undefined', paymentFlow: undefined, status: 'completed' },
+      { omittedAs: 'null', paymentFlow: null, status: 'in_progress' },
+      { omittedAs: 'null', paymentFlow: null, status: 'awaiting_customer_confirmation' },
+      { omittedAs: 'null', paymentFlow: null, status: 'completed' },
+    ])(
+      'falls back to legacy_postpaid when pre-HG-99 order-service omits paymentFlow ($omittedAs) for $status legacy orders',
+      async ({ paymentFlow, status }) => {
+        const { paymentFlow: _unused, ...withoutFlow } = validUpfront;
+        const payload =
+          paymentFlow === undefined
+            ? { ...withoutFlow, status, isEligibleForPayment: true }
+            : { ...withoutFlow, paymentFlow: null, status, isEligibleForPayment: true };
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: payload }), { status: 200 })));
+
+        await expect(client().getEligibility(orderId)).resolves.toMatchObject({
+          orderId,
+          status,
+          paymentFlow: 'legacy_postpaid',
+          isEligibleForPayment: true,
+        });
+      },
+    );
+
+    it('restricts explicit upfront_escrow payable orders strictly to created and confirmed statuses', async () => {
+      for (const status of ['created', 'confirmed'] as const) {
+        vi.stubGlobal(
+          'fetch',
+          vi.fn().mockResolvedValue(
+            new Response(
+              JSON.stringify({
+                data: {
+                  ...validUpfront,
+                  paymentFlow: 'upfront_escrow',
+                  status,
+                  isEligibleForPayment: true,
+                },
+              }),
+              { status: 200 },
+            ),
+          ),
+        );
+        await expect(client().getEligibility(orderId)).resolves.toMatchObject({
+          paymentFlow: 'upfront_escrow',
+          status,
+          isEligibleForPayment: true,
+        });
+      }
+
+      for (const status of ['in_progress', 'awaiting_customer_confirmation', 'completed'] as const) {
+        vi.stubGlobal(
+          'fetch',
+          vi.fn().mockResolvedValue(
+            new Response(
+              JSON.stringify({
+                data: {
+                  ...validUpfront,
+                  paymentFlow: 'upfront_escrow',
+                  status,
+                  isEligibleForPayment: true,
+                },
+              }),
+              { status: 200 },
+            ),
+          ),
+        );
+        await expect(client().getEligibility(orderId)).rejects.toMatchObject({ status: 503 });
+      }
     });
 
     it('maps reserveExtraCostPayment reserved, rejected (409), and unknown (5xx) outcomes cleanly', async () => {
