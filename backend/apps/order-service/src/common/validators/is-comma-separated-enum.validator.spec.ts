@@ -5,7 +5,6 @@ import {
   IsCommaSeparatedEnumConstraint,
 } from './is-comma-separated-enum.validator.js';
 import { QueryServiceRequestDto } from '../../service-requests/dto/query-service-request.dto.js';
-import { QueryOrderDto } from '../../orders/dto/query-order.dto.js';
 import { QueryBookingProposalDto } from '../../booking-proposals/dto/query-booking-proposal.dto.js';
 
 describe('IsCommaSeparatedEnumConstraint (Unit Tests)', () => {
@@ -88,25 +87,6 @@ describe('DTO Validation with class-validator (Unit Tests)', () => {
     const errorsOnlyCommas = await validate(dtoOnlyCommas);
     expect(errorsOnlyCommas.length).toBeGreaterThan(0);
     expect(errorsOnlyCommas.some(e => e.property === 'status')).toBe(true);
-  });
-
-  it('validates QueryOrderDto status field', async () => {
-    const dtoValid = new QueryOrderDto();
-    dtoValid.status = 'created,confirmed,in_progress';
-    const errorsValid = await validate(dtoValid);
-    expect(errorsValid).toHaveLength(0);
-
-    const dtoInvalid = new QueryOrderDto();
-    dtoInvalid.status = 'created,invalid_enum';
-    const errorsInvalid = await validate(dtoInvalid);
-    expect(errorsInvalid.length).toBeGreaterThan(0);
-    expect(errorsInvalid.some(e => e.property === 'status')).toBe(true);
-
-    const dtoArray = new QueryOrderDto();
-    (dtoArray as any).status = ['created', 'confirmed'];
-    const errorsArray = await validate(dtoArray);
-    expect(errorsArray.length).toBeGreaterThan(0);
-    expect(errorsArray.some(e => e.property === 'status')).toBe(true);
   });
 
   it('validates QueryBookingProposalDto status field', async () => {

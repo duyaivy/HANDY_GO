@@ -7,7 +7,14 @@ import {
 import { Prisma } from '@prisma/catalog-client';
 import { searchCatalogPage } from '../common/catalog-search.js';
 import { toPrismaSuggestionGroups } from '../common/dto/suggestion-group.dto.js';
-import { AppException, EVENT_PATTERNS, isWholeVndAmount, OutboxPublisherService } from '@app/common';
+import {
+  AppException,
+  EVENT_PATTERNS,
+  isWholeVndAmount,
+  normalizeMultiSelectValues,
+  OutboxPublisherService,
+  toPrismaMultiFilter,
+} from '@app/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { RedisService } from '@app/redis';
 import { CreateServiceDto } from './dto/create-service.dto.js';
@@ -153,10 +160,11 @@ export class ServicesService {
   }
 
   async findAll(query: QueryServiceDto) {
+    const categoryIds = normalizeMultiSelectValues(query.categoryId);
     const cacheKey = `catalog:services:list:v3:${JSON.stringify([
       query.isActive ?? null,
       query.search ?? '',
-      query.categoryId ?? null,
+      categoryIds.length > 0 ? [...categoryIds].sort() : null,
       query.page ?? 1,
       query.limit ?? 20,
     ])}`;
@@ -166,8 +174,9 @@ export class ServicesService {
 
     const where: Prisma.ServiceWhereInput = {};
 
-    if (query.categoryId) {
-      where.categoryId = query.categoryId;
+    const categoryFilter = toPrismaMultiFilter(categoryIds);
+    if (categoryFilter !== undefined) {
+      where.categoryId = categoryFilter;
     }
 
     if (query.isActive !== undefined) {
@@ -182,6 +191,7 @@ export class ServicesService {
       const matched = query.search
         ? await searchCatalogPage(db, 'services', {
             ...query,
+            categoryId: categoryIds,
             search: query.search,
             page,
             limit,

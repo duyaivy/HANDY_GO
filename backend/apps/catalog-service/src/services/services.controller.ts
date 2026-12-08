@@ -73,7 +73,7 @@ export class ServicesController {
   @ApiOperation({
     summary: 'Get list of services',
     description:
-      'Public endpoint to fetch services filtered by category, search keywords, and active status',
+      'Public endpoint to fetch services filtered by one or more category UUIDs (categoryId, comma-separated or repeated query params), search keywords, and active status',
   })
   @ApiResponse({
     status: HttpStatus.OK,

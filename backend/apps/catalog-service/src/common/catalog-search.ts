@@ -1,11 +1,12 @@
 import { Prisma } from '@prisma/catalog-client';
+import { normalizeMultiSelectValues } from '@app/common';
 import type { PrismaService } from '../prisma/prisma.service.js';
 
 type SearchQuery = {
   search: string;
   isActive?: boolean;
-  parentId?: string;
-  categoryId?: string;
+  parentId?: string | string[];
+  categoryId?: string | string[];
   page: number;
   limit: number;
 };
@@ -45,11 +46,25 @@ export async function searchCatalogPage(
   ];
   if (query.isActive !== undefined)
     predicates.push(Prisma.sql`is_active = ${query.isActive}`);
-  if (kind === 'categories' && query.parentId !== undefined) {
-    predicates.push(Prisma.sql`parent_id = ${query.parentId}::uuid`);
+  const parentIds = normalizeMultiSelectValues(query.parentId);
+  if (kind === 'categories' && parentIds.length > 0) {
+    predicates.push(
+      parentIds.length === 1
+        ? Prisma.sql`parent_id = ${parentIds[0]}::uuid`
+        : Prisma.sql`parent_id IN (${Prisma.join(
+            parentIds.map((id) => Prisma.sql`${id}::uuid`),
+          )})`,
+    );
   }
-  if (kind === 'services' && query.categoryId) {
-    predicates.push(Prisma.sql`category_id = ${query.categoryId}::uuid`);
+  const categoryIds = normalizeMultiSelectValues(query.categoryId);
+  if (kind === 'services' && categoryIds.length > 0) {
+    predicates.push(
+      categoryIds.length === 1
+        ? Prisma.sql`category_id = ${categoryIds[0]}::uuid`
+        : Prisma.sql`category_id IN (${Prisma.join(
+            categoryIds.map((id) => Prisma.sql`${id}::uuid`),
+          )})`,
+    );
   }
 
   // One statement means count and page share both predicates and MVCC snapshot.

@@ -8,6 +8,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { isUUID } from 'class-validator';
+import { parseMultiSelectQuery, toPrismaMultiFilter } from '@app/common';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { ConsumedEventRepository } from './consumed-event.repository.js';
 import { OrderOutboxRepository } from '../outbox/order-outbox.repository.js';
@@ -34,7 +35,7 @@ export type DisputeRefundProcessResult =
     };
 
 export interface ReconciliationListQuery {
-  status?: string;
+  status?: string | string[];
   orderId?: string;
   page?: number;
   limit?: number;
@@ -519,15 +520,25 @@ export class DisputeRefundReconciliationService {
     const page = Math.max(1, Number(query.page ?? 1));
     const limit = Math.min(100, Math.max(1, Number(query.limit ?? 20)));
     const where: Prisma.InboundEventReconciliationWhereInput = {};
-    if (query.status) {
+    if (query.status !== undefined) {
+      const parsed = parseMultiSelectQuery(query.status);
       if (
-        !VALID_RECONCILIATION_STATUSES.includes(
-          query.status as (typeof VALID_RECONCILIATION_STATUSES)[number],
+        !Array.isArray(parsed) ||
+        parsed.length === 0 ||
+        parsed.some(
+          (item) =>
+            typeof item !== 'string' ||
+            !VALID_RECONCILIATION_STATUSES.includes(
+              item as (typeof VALID_RECONCILIATION_STATUSES)[number],
+            ),
         )
       ) {
         throw new BadRequestException('Invalid reconciliation status filter');
       }
-      where.status = query.status;
+      const statusFilter = toPrismaMultiFilter(parsed as string[]);
+      if (statusFilter) {
+        where.status = statusFilter;
+      }
     }
     if (query.orderId) {
       if (!isUUID(query.orderId)) {

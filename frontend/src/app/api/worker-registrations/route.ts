@@ -26,7 +26,11 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const queryParams = new URLSearchParams();
 
-    for (const key of ["status", "page", "limit", "search", "sortBy"]) {
+    for (const status of searchParams.getAll("status")) {
+      if (status) queryParams.append("status", status);
+    }
+
+    for (const key of ["page", "limit", "search", "sortBy"] as const) {
       const value = searchParams.get(key);
       if (value) queryParams.set(key, value);
     }
