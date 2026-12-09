@@ -56,8 +56,8 @@ export const useUpdateServiceStatusMutation = () => {
       isActive: boolean;
     }) => serviceApiRequest.updateStatus(id, isActive),
 
-    onSuccess: () => {
-      queryClient.invalidateQueries({
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({
         queryKey: ["services"],
       });
     },
@@ -71,14 +71,18 @@ export const useDeleteServiceMutation = () => {
     mutationFn: (id: string) =>
       serviceApiRequest.deletePermanently(id),
 
-    onSuccess: () => {
-      queryClient.invalidateQueries({
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({
         queryKey: ["services"],
       });
     },
   });
 };
-export const useServiceDetailQuery = (id: string, enabled = true) =>
+export const useServiceDetailQuery = (
+  id: string,
+  enabled = true,
+  options?: { refetchOnMount?: boolean | "always" },
+) =>
   useQuery({
     queryKey: ["services", "detail", id],
     queryFn: async () => {
@@ -86,4 +90,7 @@ export const useServiceDetailQuery = (id: string, enabled = true) =>
       return response.payload.data;
     },
     enabled: enabled && !!id,
+    ...(options?.refetchOnMount !== undefined
+      ? { refetchOnMount: options.refetchOnMount }
+      : {}),
   });

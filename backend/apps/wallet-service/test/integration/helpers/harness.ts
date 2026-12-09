@@ -48,12 +48,19 @@ export async function seedWallet(
 }
 
 export async function seedPlatform(h: Harness) {
+  await seedWallet(h, { systemKey: 'ORDER_ESCROW' });
   return seedWallet(h, { systemKey: 'PLATFORM_FEES' });
 }
 
 export async function seedPayment(
   h: Harness,
-  input: { customerBalance: bigint; gross: bigint; worker: bigint; fee: bigint },
+  input: {
+    customerBalance: bigint;
+    gross: bigint;
+    worker: bigint;
+    fee: bigint;
+    settled?: boolean;
+  },
 ) {
   const customerUserId = randomUUID();
   const workerUserId = randomUUID();
@@ -68,6 +75,15 @@ export async function seedPayment(
     workerEarning: input.worker.toString(),
     platformFee: input.fee.toString(),
   });
+  if (input.settled !== false && input.gross > 0n) {
+    await h.payments.disburseSettlement({
+      paymentId,
+      workerUserId,
+      grossAmount: input.gross.toString(),
+      workerEarning: input.worker.toString(),
+      platformFee: input.fee.toString(),
+    });
+  }
   return { customerUserId, workerUserId, paymentId };
 }
 

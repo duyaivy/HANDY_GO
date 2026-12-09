@@ -1,3 +1,4 @@
+import { EVENT_PATTERNS } from '@app/common';
 import type { Prisma } from '@prisma/payment-client';
 
 export const PAYMENT_SOURCE = 'payment-service';
@@ -21,6 +22,7 @@ interface PaymentEventSubject {
   workerEarning: bigint;
   method: string | null;
   paidAt: Date | null;
+  status?: string;
 }
 
 // Contract shared with Order (orderId/payload.orderId) and Notification (paymentId/payerId).
@@ -86,13 +88,92 @@ export function paymentRefundedEvent(
   return {
     aggregateType: 'refund',
     aggregateId: refund.id,
-    eventType: 'payment.refunded',
+    eventType: EVENT_PATTERNS.PAYMENT_REFUNDED,
     payload: {
       ...paymentBase(payment),
       refundId: refund.id,
       recipientId: payment.customerUserId,
       refundAmount: refund.amountVnd.toString(),
+      ...(payment.status ? { paymentStatus: payment.status } : {}),
       ...(refund.disputeResolutionId ? { resolutionId: refund.disputeResolutionId } : {}),
+    },
+  };
+}
+
+export function paymentSettledEvent(
+  payment: PaymentEventSubject,
+  settlement: {
+    id: string;
+    grossAmount: bigint;
+    platformFee: bigint;
+    workerEarning: bigint;
+    walletTransferId?: string | null;
+    settledAt: Date;
+  },
+): OutboxEventInput {
+  return {
+    aggregateType: 'payment',
+    aggregateId: payment.id,
+    eventType: EVENT_PATTERNS.PAYMENT_SETTLED,
+    payload: {
+      ...paymentBase(payment),
+      settlementId: settlement.id,
+      grossAmount: settlement.grossAmount.toString(),
+      platformFee: settlement.platformFee.toString(),
+      workerEarning: settlement.workerEarning.toString(),
+      walletTransferId: settlement.walletTransferId ?? null,
+      settledAt: settlement.settledAt.toISOString(),
+    },
+  };
+}
+
+export function paymentExtraCostSucceededEvent(
+  payment: PaymentEventSubject,
+  extraCharge: {
+    id: string;
+    extraCostId: string;
+    amount: bigint;
+    paidAt?: Date | null;
+  },
+): OutboxEventInput {
+  return {
+    aggregateType: 'payment',
+    aggregateId: payment.id,
+    eventType: EVENT_PATTERNS.PAYMENT_EXTRA_COST_SUCCEEDED,
+    payload: {
+      ...paymentBase(payment),
+      extraChargeId: extraCharge.id,
+      extraCostId: extraCharge.extraCostId,
+      extraAmount: extraCharge.amount.toString(),
+      totalAmount: payment.amount.toString(),
+      platformFee: payment.platformFee.toString(),
+      workerEarning: payment.workerEarning.toString(),
+      paidAt: extraCharge.paidAt?.toISOString() ?? null,
+    },
+  };
+}
+
+export function paymentExtraCostFailedEvent(
+  payment: PaymentEventSubject,
+  extraCharge: {
+    id: string;
+    extraCostId: string;
+    amount: bigint;
+    attemptId?: string;
+  },
+  failureReason: string,
+): OutboxEventInput {
+  return {
+    aggregateType: 'payment',
+    aggregateId: payment.id,
+    eventType: EVENT_PATTERNS.PAYMENT_EXTRA_COST_FAILED,
+    payload: {
+      ...paymentBase(payment),
+      extraChargeId: extraCharge.id,
+      extraCostId: extraCharge.extraCostId,
+      extraAmount: extraCharge.amount.toString(),
+      ...(extraCharge.attemptId ? { attemptId: extraCharge.attemptId } : {}),
+      failureReason,
     },
   };
 }

@@ -7,11 +7,19 @@ import {
   PaymentQueryDto,
 } from './dto/payment-query.dto.js';
 
+export type EscrowStatus =
+  | 'not_held'
+  | 'held'
+  | 'frozen_dispute'
+  | 'released'
+  | 'refunded';
+
 const paymentSelect = {
   id: true,
   orderId: true,
   customerUserId: true,
   workerUserId: true,
+  baseAmount: true,
   amount: true,
   currency: true,
   method: true,
@@ -22,10 +30,56 @@ const paymentSelect = {
   paidAt: true,
   createdAt: true,
   updatedAt: true,
-  refunds: { where: { status: 'completed' }, select: { amountVnd: true } },
+  settlement: {
+    select: {
+      status: true,
+      grossAmount: true,
+      platformFee: true,
+      workerEarning: true,
+      releaseAt: true,
+      settledAt: true,
+      disputeFrozenAt: true,
+    },
+  },
+  extraCharges: {
+    orderBy: { createdAt: 'asc' },
+    select: {
+      id: true,
+      extraCostId: true,
+      amount: true,
+      status: true,
+      paidAt: true,
+      failureReason: true,
+      createdAt: true,
+    },
+  },
+  refunds: {
+    where: { status: 'completed', isExtraCostCompensation: false },
+    select: { amountVnd: true },
+  },
 } satisfies Prisma.PaymentSelect;
 
 type PaymentRecord = Prisma.PaymentGetPayload<{ select: typeof paymentSelect }>;
+
+function deriveEscrowStatus(payment: PaymentRecord): EscrowStatus {
+  const settlement = payment.settlement ?? null;
+  if (payment.method === 'cash' || settlement?.status === 'receivable') {
+    return 'not_held';
+  }
+  if (payment.status === 'refunded' || settlement?.status === 'cancelled') {
+    return 'refunded';
+  }
+  if (settlement?.status === 'settled') {
+    return 'released';
+  }
+  if (
+    settlement &&
+    ['pending', 'processing', 'failed'].includes(settlement.status)
+  ) {
+    return settlement.disputeFrozenAt ? 'frozen_dispute' : 'held';
+  }
+  return 'not_held';
+}
 
 @Injectable()
 export class PaymentQueryService {
@@ -36,13 +90,48 @@ export class PaymentQueryService {
   }
 
   private serialize(payment: PaymentRecord) {
-    const { refunds, ...fields } = payment;
+    const { refunds, settlement, extraCharges, ...fields } = payment;
+    const chargeList = extraCharges ?? [];
+    const extraCostsTotal =
+      extraCharges !== undefined
+        ? chargeList
+            .filter((charge) => charge.status === 'succeeded')
+            .reduce((sum, charge) => sum + charge.amount, 0n)
+        : payment.baseAmount !== null &&
+            payment.baseAmount !== undefined &&
+            payment.amount > payment.baseAmount
+          ? payment.amount - payment.baseAmount
+          : 0n;
+
     return {
       ...fields,
+      baseAmount: (payment.baseAmount ?? payment.amount).toString(),
+      extraCostsTotal: extraCostsTotal.toString(),
       amount: payment.amount.toString(),
       platformFee: payment.platformFee.toString(),
       workerEarning: payment.workerEarning.toString(),
       refundedAmount: refunds.reduce((sum, refund) => sum + refund.amountVnd, 0n).toString(),
+      settlement: settlement
+        ? {
+            status: settlement.status,
+            grossAmount: settlement.grossAmount.toString(),
+            platformFee: settlement.platformFee.toString(),
+            workerEarning: settlement.workerEarning.toString(),
+            releaseAt: settlement.releaseAt ?? null,
+            settledAt: settlement.settledAt ?? null,
+            disputeFrozenAt: settlement.disputeFrozenAt ?? null,
+          }
+        : null,
+      escrowStatus: deriveEscrowStatus(payment),
+      extraCharges: chargeList.map((charge) => ({
+        id: charge.id,
+        extraCostId: charge.extraCostId,
+        amount: charge.amount.toString(),
+        status: charge.status,
+        paidAt: charge.paidAt ?? null,
+        failureReason: charge.failureReason ?? null,
+        createdAt: charge.createdAt,
+      })),
     };
   }
 
@@ -82,7 +171,11 @@ export class PaymentQueryService {
     });
     if (!payment) return { paymentId: null, status: 'missing', refundableAmountVnd: '0' };
     const reserved = await this.database.client.refund.aggregate({
-      where: { paymentId: payment.id, status: { in: ['pending', 'processing', 'needs_review', 'completed'] } },
+      where: {
+        paymentId: payment.id,
+        status: { in: ['pending', 'processing', 'needs_review', 'completed'] },
+        isExtraCostCompensation: false,
+      },
       _sum: { amountVnd: true },
     });
     const remaining = payment.amount - (reserved._sum.amountVnd ?? 0n);

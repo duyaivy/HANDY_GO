@@ -13,7 +13,10 @@ describe('dashboard overview', () => {
     const prisma = {
       order: {
         aggregate: vi.fn().mockResolvedValue({
-          _sum: { agreedPrice: { toNumber: () => 750000.5 } },
+          _sum: {
+            agreedPrice: { toNumber: () => 700000.5 },
+            extraCostsTotal: { toNumber: () => 50000 },
+          },
         }),
         count: vi.fn().mockResolvedValue(4),
         groupBy: vi
@@ -59,7 +62,7 @@ describe('dashboard overview', () => {
         status: 'completed',
         completedAt: { gte: period.start, lt: period.endExclusive },
       },
-      _sum: { agreedPrice: true },
+      _sum: { agreedPrice: true, extraCostsTotal: true },
     });
     expect(prisma.order.count).toHaveBeenCalledWith({
       where: { createdAt: { gte: period.start, lt: period.endExclusive } },

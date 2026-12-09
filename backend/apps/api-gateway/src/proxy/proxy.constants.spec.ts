@@ -24,6 +24,7 @@ describe('AI identity proxy route', () => {
     );
     expect(userTrustRoute?.prefixes).toContain('/api/v1/admin/kyc-cases');
     expect(userTrustRoute?.prefixes).toContain('/api/v1/admin/worker-registrations');
+    expect(userTrustRoute?.prefixes).toContain('/api/v1/admin/reviews');
     expect(userTrustRoute?.prefixes).toContain('/api/v1/workers');
     expect(userTrustRoute?.prefixes).toContain('/api/v1/reviews');
     expect(

@@ -1,18 +1,44 @@
-import { IsIn, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
-import { Type } from 'class-transformer';
+import {
+  ArrayNotEmpty,
+  IsArray,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Max,
+  Min,
+} from 'class-validator';
+import { Transform, Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
+import { parseMultiSelectQuery } from '@app/common';
+
+export const KYC_CASE_STATUSES = [
+  'draft',
+  'submitted',
+  'reviewing',
+  'approved',
+  'rejected',
+] as const;
+
+export type KycCaseStatus = (typeof KYC_CASE_STATUSES)[number];
 
 export class ListKycCasesDto {
   @ApiPropertyOptional({
-    description: 'Lọc hồ sơ KYC theo trạng thái xác minh',
-    enum: ['draft', 'submitted', 'reviewing', 'approved', 'rejected'],
-    example: 'reviewing',
+    description:
+      'Lọc hồ sơ KYC theo trạng thái xác minh (hỗ trợ chọn nhiều: mảng hoặc phân cách bằng dấu phẩy)',
+    enum: KYC_CASE_STATUSES,
+    isArray: true,
+    example: ['submitted', 'reviewing'],
   })
   @IsOptional()
-  @IsIn(['draft', 'submitted', 'reviewing', 'approved', 'rejected'], {
+  @Transform(({ value }) => parseMultiSelectQuery(value))
+  @IsArray({ message: 'Trạng thái KYC không hợp lệ' })
+  @ArrayNotEmpty({ message: 'status must not be empty when provided' })
+  @IsIn(KYC_CASE_STATUSES, {
+    each: true,
     message: 'Trạng thái KYC không hợp lệ',
   })
-  status?: string;
+  status?: KycCaseStatus[];
 
   @ApiPropertyOptional({
     description: 'Từ khóa tìm kiếm theo tên thợ hoặc mã hồ sơ KYC',

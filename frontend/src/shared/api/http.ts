@@ -2,6 +2,8 @@
 type CustomOptions = Omit<RequestInit, "method" | "body"> & {
   baseUrl?: string;
   body?: unknown;
+  skipAuthRefresh?: boolean;
+  skipForbiddenToast?: boolean;
 };
 
 const ENTITY_ERROR_STATUS = 422;
@@ -358,18 +360,35 @@ function isAuthPath(url: string, endpoint: "login" | "logout") {
   return new RegExp(`^/api/auth/${endpoint}(?:\\?|$)`).test(url);
 }
 
-export async function clearAuthSessionCookies() {
+export async function clearAuthSessionCookies({
+  throwOnError = false,
+  signal,
+}: { throwOnError?: boolean; signal?: AbortSignal } = {}) {
   cachedRefreshResponse = null;
   cachedRefreshExpiresAt = 0;
+
+  const controller = new AbortController();
+  const abort = () => controller.abort(signal?.reason);
+  const timeout = setTimeout(() => {
+    controller.abort(new DOMException("Xóa cookie phiên quá thời gian chờ", "TimeoutError"));
+  }, 15_000);
+  signal?.addEventListener("abort", abort, { once: true });
+  if (signal?.aborted) abort();
+
   try {
     const response = await fetch("/api/auth/logout?localOnly=true", {
       method: "POST",
+      signal: controller.signal,
     });
     if (!response.ok) {
       throw new Error(`Xóa cookie phiên thất bại (${response.status})`);
     }
   } catch (error) {
+    if (throwOnError) throw error;
     console.error("Không thể xóa cookie phiên đăng nhập", error);
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener("abort", abort);
   }
 }
 
@@ -433,6 +452,8 @@ const request = async <Result>(
     baseUrl = process.env.NEXT_PUBLIC_API_ENDPOINT,
     body,
     headers,
+    skipAuthRefresh = false,
+    skipForbiddenToast = false,
     ...restOptions
   } = options;
 
@@ -532,13 +553,14 @@ const request = async <Result>(
   } catch (error) {
     if (!(error instanceof HttpError)) throw error;
     if (error.status === 403) {
-      notifyForbidden(error);
+      if (!skipForbiddenToast) notifyForbidden(error);
       throw error;
     }
 
     if (
       error.status !== 401 ||
       typeof window === "undefined" ||
+      skipAuthRefresh ||
       isAuthEndpoint(url)
     ) {
       throw error;
@@ -566,7 +588,7 @@ const request = async <Result>(
         status: refreshed.status,
         payload: { message: "Không thể làm mới phiên đăng nhập" },
       });
-      if (refreshed.status === 403) notifyForbidden(refreshError);
+      if (refreshed.status === 403 && !skipForbiddenToast) notifyForbidden(refreshError);
       throw refreshError;
     }
 
@@ -575,7 +597,7 @@ const request = async <Result>(
     } catch (retryError) {
       if (retryError instanceof HttpError && retryError.status === 401) {
         await clearSession();
-      } else if (retryError instanceof HttpError && retryError.status === 403) {
+      } else if (retryError instanceof HttpError && retryError.status === 403 && !skipForbiddenToast) {
         notifyForbidden(retryError);
       }
       throw retryError;

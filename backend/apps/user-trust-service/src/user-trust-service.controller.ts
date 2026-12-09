@@ -635,7 +635,7 @@ export class UserTrustServiceController {
   @ApiOperation({
     summary: 'Lấy danh sách người dùng (Dành cho Quản trị viên)',
     description:
-      'Hỗ trợ phân trang, tìm kiếm theo họ tên/ID và lọc theo vai trò (customer, worker, all).',
+      'Hỗ trợ phân trang, tìm kiếm theo họ tên/ID, lọc theo vai trò (customer, worker, all) và lọc nhiều trạng thái tài khoản (active, suspended, deleted).',
   })
   @ApiResponse({ status: 200, description: 'Lấy danh sách người dùng thành công' })
   @ApiResponse({ status: 401, description: 'Chưa xác thực' })
@@ -652,7 +652,7 @@ export class UserTrustServiceController {
   @ApiOperation({
     summary: 'Lấy danh sách người dùng (Dành cho Quản trị viên - URL alias)',
     description:
-      'Hỗ trợ phân trang, tìm kiếm theo họ tên/ID và lọc theo vai trò (customer, worker, all).',
+      'Hỗ trợ phân trang, tìm kiếm theo họ tên/ID, lọc theo vai trò (customer, worker, all) và lọc nhiều trạng thái tài khoản (active, suspended, deleted).',
   })
   @ApiResponse({ status: 200, description: 'Lấy danh sách người dùng thành công' })
   @ApiResponse({ status: 401, description: 'Chưa xác thực' })
@@ -1373,7 +1373,8 @@ export class UserTrustServiceController {
   @ApiBearerAuth()
   @ApiOperation({
     summary: 'Admin lấy danh sách đơn đăng ký dịch vụ của các thợ',
-    description: 'Hỗ trợ phân trang, lọc theo trạng thái (pending, approved, rejected), tìm kiếm theo tên hoặc địa chỉ.',
+    description:
+      'Hỗ trợ phân trang, lọc nhiều trạng thái đăng ký (pending, approved, rejected — mảng hoặc phân cách bằng dấu phẩy), tìm kiếm theo tên hoặc địa chỉ.',
   })
   @ApiResponse({ status: 200, description: 'Lấy danh sách đơn đăng ký thành công' })
   @ApiResponse({ status: 401, description: 'Chưa đăng nhập' })

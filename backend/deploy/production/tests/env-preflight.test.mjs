@@ -318,3 +318,91 @@ for (const [scenario, warning, failure] of [
     else assert.match(result.stdout, /Application table was read\nVerified message-service/);
   });
 }
+
+const hg99PgFixtureUrl = `data:text/javascript,${encodeURIComponent(`
+  export default { Client: class {
+    on() {}
+    async connect() {}
+    async query(sql, params) {
+      if (sql.includes('pg_catalog.pg_roles') && params?.[0]) {
+        return { rows: [{ restricted: true }] };
+      }
+      if (process.env.DB_FAIL_SQL && sql === process.env.DB_FAIL_SQL) {
+        throw new Error('permission denied: private-value postgresql://secret@db/app');
+      }
+      console.log('PROBED:' + sql);
+    }
+    async end() {}
+  } };
+`)}`;
+const hg99VerifySetupUrl = `data:text/javascript,${encodeURIComponent(`
+  import { registerHooks } from 'node:module';
+  registerHooks({ resolve(specifier, context, next) {
+    return specifier === 'pg' ? { url: ${JSON.stringify(hg99PgFixtureUrl)}, shortCircuit: true } : next(specifier, context);
+  } });
+  globalThis.fetch = async () => new Response(null, { status: 200 });
+`)}`;
+
+for (const { service, port, dbEnvKey, dbUrl, expectedQueries, failQueries } of [
+  {
+    service: 'order-service',
+    port: '3004',
+    dbEnvKey: 'DATABASE_URL_ORDER',
+    dbUrl: env.DATABASE_URL_ORDER,
+    expectedQueries: [
+      'SELECT 1 FROM order_service.service_requests LIMIT 1',
+      'SELECT 1 FROM order_service.order_extra_costs LIMIT 1',
+      'SELECT 1 FROM order_service.order_settlement_claim_tombstones LIMIT 1',
+    ],
+    failQueries: [
+      'SELECT 1 FROM order_service.order_extra_costs LIMIT 1',
+      'SELECT 1 FROM order_service.order_settlement_claim_tombstones LIMIT 1',
+    ],
+  },
+  {
+    service: 'payment-service',
+    port: '3007',
+    dbEnvKey: 'DATABASE_URL_PAYMENT',
+    dbUrl: env.DATABASE_URL_PAYMENT,
+    expectedQueries: [
+      'SELECT 1 FROM payment_service.payments LIMIT 1',
+      'SELECT 1 FROM payment_service.payment_extra_charges LIMIT 1',
+    ],
+    failQueries: [
+      'SELECT 1 FROM payment_service.payment_extra_charges LIMIT 1',
+    ],
+  },
+]) {
+  test(`${service} post-deploy verifier probes all required HG-99 tables read-only`, () => {
+    const result = spawnSync(process.execPath, [
+      '--import', hg99VerifySetupUrl, fileURLToPath(new URL('../verify.mjs', import.meta.url)), service,
+    ], {
+      env: { PORT: port, [dbEnvKey]: dbUrl },
+      encoding: 'utf8', timeout: 5000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    const probed = result.stdout
+      .split('\n')
+      .filter(line => line.startsWith('PROBED:'))
+      .map(line => line.slice('PROBED:'.length));
+    assert.deepEqual(probed, expectedQueries);
+    assert.match(result.stdout, new RegExp(`Verified ${service}`));
+    assert.doesNotMatch(result.stdout + result.stderr, /private-value|postgresql:\/\//);
+  });
+
+  for (const failSql of failQueries) {
+    test(`${service} post-deploy verifier fails closed without leaking credentials when "${failSql}" fails`, () => {
+      const result = spawnSync(process.execPath, [
+        '--import', hg99VerifySetupUrl, fileURLToPath(new URL('../verify.mjs', import.meta.url)), service,
+      ], {
+        env: { PORT: port, [dbEnvKey]: dbUrl, DB_FAIL_SQL: failSql },
+        encoding: 'utf8', timeout: 5000,
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, 1);
+      assert.ok(result.stderr.includes(`Verification failed for ${service}: PostgreSQL application table read`));
+      assert.doesNotMatch(result.stdout + result.stderr, /private-value|postgresql:\/\//);
+    });
+  }
+}

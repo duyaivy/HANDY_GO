@@ -57,7 +57,11 @@ describe('AdminOrdersController', () => {
       serviceMock.adminFindAll.mockResolvedValue(paginated);
 
       const user = { userId: mockAdminId, roles: ['Admin'], permissions: [] };
-      const query: AdminQueryOrderDto = { page: 1, limit: 10, status: 'disputed' };
+      const query: AdminQueryOrderDto = {
+        page: 1,
+        limit: 10,
+        status: ['disputed'],
+      };
 
       const response = await controller.findAll(user, query);
 
@@ -178,11 +182,11 @@ describe('AdminOrdersController', () => {
       const user = { userId: mockAdminId, roles: ['Admin'], permissions: [] };
 
       const response = await controller.listDisputeReconciliations(user, {
-        status: 'pending_reconciliation',
+        status: ['pending_reconciliation'],
       });
 
       expect(reconciliationMock.listReconciliations).toHaveBeenCalledWith(
-        { status: 'pending_reconciliation' },
+        { status: ['pending_reconciliation'] },
         ['Admin'],
       );
       expect(response.statusCode).toBe(HttpStatus.OK);

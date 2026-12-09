@@ -1,6 +1,8 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
+  ArrayNotEmpty,
+  IsArray,
   IsDateString,
   IsEnum,
   IsInt,
@@ -9,6 +11,7 @@ import {
   Max,
   Min,
 } from 'class-validator';
+import { parseMultiSelectQuery } from '@app/common';
 
 export enum DisputePreviousStatus {
   IN_PROGRESS = 'in_progress',
@@ -58,12 +61,21 @@ export class AdminQueryDisputesDto {
   search?: string;
 
   @ApiPropertyOptional({
-    description: 'Order status immediately before the dispute',
+    description:
+      'Order status immediately before the dispute (supports single value, comma-separated values, or repeated query parameters)',
     enum: DisputePreviousStatus,
+    isArray: true,
+    example: [
+      DisputePreviousStatus.IN_PROGRESS,
+      DisputePreviousStatus.COMPLETED,
+    ],
   })
   @IsOptional()
-  @IsEnum(DisputePreviousStatus)
-  previousStatus?: DisputePreviousStatus;
+  @Transform(({ value }) => parseMultiSelectQuery(value))
+  @IsArray()
+  @ArrayNotEmpty({ message: 'previousStatus must not be empty when provided' })
+  @IsEnum(DisputePreviousStatus, { each: true })
+  previousStatus?: DisputePreviousStatus[];
 
   @ApiPropertyOptional({
     description: 'Disputed on or after this ISO date/time',

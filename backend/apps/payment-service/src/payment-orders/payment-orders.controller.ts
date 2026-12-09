@@ -124,4 +124,54 @@ export class PaymentOrdersController {
       'Point payment processed',
     );
   }
+
+  @Post(':id/extra-costs/:extraCostId/pay-with-points')
+  @HttpCode(200)
+  @ApiOperation({
+    summary: 'Khách hàng xác nhận thanh toán khoản chi phí phát sinh bằng Point',
+    description:
+      'Khách hàng xác nhận trừ Point trong ví HandyGo vào tài khoản giữ tiền ORDER_ESCROW cho khoản chi phí phát sinh đã duyệt. Yêu cầu confirm=true.',
+  })
+  @ApiParam({
+    name: 'id',
+    type: String,
+    format: 'uuid',
+    description: 'ID của giao dịch thanh toán gốc (paymentId)',
+    example: '185e13db-2aca-4305-a249-e1fe937a4a12',
+  })
+  @ApiParam({
+    name: 'extraCostId',
+    type: String,
+    format: 'uuid',
+    description: 'ID của khoản chi phí phát sinh đã duyệt (extraCostId)',
+    example: '91b03c1e-8e52-415d-a8ce-9d3499807c15',
+  })
+  @ApiBody({ type: PayWithPointsDto })
+  @ApiResponse({
+    status: 200,
+    description: 'Thanh toán khoản chi phí phát sinh bằng Point thành công',
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Số dư Point không đủ hoặc chưa xác nhận confirm=true',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Không tìm thấy giao dịch hoặc khoản chi phí phát sinh',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'Đơn hàng hoặc khoản phát sinh không ở trạng thái hợp lệ để thanh toán',
+  })
+  async payExtraCostWithPoints(
+    @CurrentUser() user: AuthenticatedUser | undefined,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('extraCostId', ParseUUIDPipe) extraCostId: string,
+    @Body() _dto: PayWithPointsDto,
+  ) {
+    return buildSuccessResponse(
+      await this.service.payExtraCostWithPoints(requireUserId(user), id, extraCostId),
+      'Extra cost point payment processed',
+    );
+  }
 }

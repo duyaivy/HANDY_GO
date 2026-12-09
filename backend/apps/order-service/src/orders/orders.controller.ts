@@ -32,6 +32,9 @@ import { OrderEvidenceResponseDto } from './dto/order-evidence-response.dto.js';
 import { RequestReworkDto } from './dto/request-rework.dto.js';
 import { CancelOrderDto } from './dto/cancel-order.dto.js';
 import { DisputeOrderDto } from './dto/dispute-order.dto.js';
+import { CreateOrderExtraCostDto } from './dto/create-order-extra-cost.dto.js';
+import { RejectOrderExtraCostDto } from './dto/reject-order-extra-cost.dto.js';
+import { OrderExtraCostResponseDto } from './dto/order-extra-cost-response.dto.js';
 
 @ApiTags('Orders')
 @ApiBearerAuth()
@@ -43,7 +46,7 @@ export class OrdersController {
   @ApiOperation({
     summary: 'List my orders',
     description:
-      'Retrieves a paginated list of orders where the current user is customer or worker.',
+      'Retrieves a paginated list of orders where the current user is customer or worker, supporting multi-select status and paymentState filters.',
   })
   @ApiResponse({
     status: HttpStatus.OK,
@@ -157,7 +160,7 @@ export class OrdersController {
   @ApiOperation({
     summary: 'Worker starts working (ORD-07)',
     description:
-      'Worker starts executing the job (confirmed -> in_progress). Does not block on payment holding.',
+      'Worker starts executing the job (confirmed -> in_progress). Requires upfront Point payment (paymentState === paid).',
   })
   @ApiParam({ name: 'id', description: 'Order UUID' })
   @ApiResponse({
@@ -341,6 +344,140 @@ export class OrdersController {
   ) {
     await this.ordersService.deleteEvidence(id, evidenceId, userId);
     return buildSuccessResponse(null, 'Evidence deleted successfully');
+  }
+
+  @Post(':id/extra-costs')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'Create upfront extra cost during execution (HG-99)',
+    description:
+      'Assigned worker proposes an extra cost item while the order is in_progress and already paid.',
+  })
+  @ApiParam({ name: 'id', description: 'Order UUID' })
+  @ApiBody({ type: CreateOrderExtraCostDto })
+  @ApiResponse({
+    status: HttpStatus.CREATED,
+    description: 'Extra cost created and awaiting customer approval',
+    type: OrderExtraCostResponseDto,
+  })
+  async createExtraCost(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUserId() userId: string,
+    @Body() dto: CreateOrderExtraCostDto,
+  ) {
+    const data = await this.ordersService.createExtraCost(id, userId, dto);
+    return buildSuccessResponse(
+      data,
+      'Extra cost created successfully',
+      HttpStatus.CREATED,
+    );
+  }
+
+  @Get(':id/extra-costs')
+  @ApiOperation({
+    summary: 'List order extra costs (HG-99)',
+    description:
+      'Retrieves all extra cost items recorded for this order (Customer, Worker, or Admin).',
+  })
+  @ApiParam({ name: 'id', description: 'Order UUID' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Extra costs retrieved successfully',
+    type: [OrderExtraCostResponseDto],
+  })
+  async listExtraCosts(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: RequestUserIdentity,
+  ) {
+    const data = await this.ordersService.listExtraCosts(
+      id,
+      user.userId,
+      user.roles,
+    );
+    return buildSuccessResponse(data, 'Extra costs retrieved successfully');
+  }
+
+  @Post(':id/extra-costs/:extraCostId/approve')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Customer approves extra cost (HG-99)',
+    description:
+      'Customer approves a pending extra cost item so it can be paid upfront with Points into escrow.',
+  })
+  @ApiParam({ name: 'id', description: 'Order UUID' })
+  @ApiParam({ name: 'extraCostId', description: 'Extra Cost UUID' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Extra cost approved successfully',
+    type: OrderExtraCostResponseDto,
+  })
+  async approveExtraCost(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('extraCostId', ParseUUIDPipe) extraCostId: string,
+    @CurrentUserId() userId: string,
+  ) {
+    const data = await this.ordersService.approveExtraCost(
+      id,
+      extraCostId,
+      userId,
+    );
+    return buildSuccessResponse(data, 'Extra cost approved successfully');
+  }
+
+  @Post(':id/extra-costs/:extraCostId/reject')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Customer rejects extra cost (HG-99)',
+    description: 'Customer rejects a pending extra cost item.',
+  })
+  @ApiParam({ name: 'id', description: 'Order UUID' })
+  @ApiParam({ name: 'extraCostId', description: 'Extra Cost UUID' })
+  @ApiBody({ type: RejectOrderExtraCostDto })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Extra cost rejected successfully',
+    type: OrderExtraCostResponseDto,
+  })
+  async rejectExtraCost(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('extraCostId', ParseUUIDPipe) extraCostId: string,
+    @CurrentUserId() userId: string,
+    @Body() dto: RejectOrderExtraCostDto,
+  ) {
+    const data = await this.ordersService.rejectExtraCost(
+      id,
+      extraCostId,
+      userId,
+      dto,
+    );
+    return buildSuccessResponse(data, 'Extra cost rejected successfully');
+  }
+
+  @Post(':id/extra-costs/:extraCostId/cancel')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Cancel unpaid extra cost (HG-99)',
+    description:
+      'Customer or Worker cancels a pending_approval or unpaid/failed approved extra cost to prevent execution deadlock.',
+  })
+  @ApiParam({ name: 'id', description: 'Order UUID' })
+  @ApiParam({ name: 'extraCostId', description: 'Extra Cost UUID' })
+  @ApiResponse({
+    status: HttpStatus.OK,
+    description: 'Extra cost cancelled successfully',
+    type: OrderExtraCostResponseDto,
+  })
+  async cancelExtraCost(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('extraCostId', ParseUUIDPipe) extraCostId: string,
+    @CurrentUserId() userId: string,
+  ) {
+    const data = await this.ordersService.cancelExtraCost(
+      id,
+      extraCostId,
+      userId,
+    );
+    return buildSuccessResponse(data, 'Extra cost cancelled successfully');
   }
 
   @Post(':id/dispute')

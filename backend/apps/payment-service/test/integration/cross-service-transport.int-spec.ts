@@ -382,6 +382,11 @@ beforeAll(async () => {
     create: { systemKey: 'PLATFORM_FEES', balance: 1000n },
     update: { balance: 1000n },
   });
+  await walletDb.wallet.upsert({
+    where: { systemKey: 'ORDER_ESCROW' },
+    create: { systemKey: 'ORDER_ESCROW' },
+    update: {},
+  });
   ruleId = (
     await paymentDb.client.commissionRule.create({
       data: {
@@ -409,6 +414,9 @@ afterAll(async () => {
       where: { paymentId: { in: ids } },
     });
     await paymentDb.client.paymentAttempt.deleteMany({
+      where: { paymentId: { in: ids } },
+    });
+    await paymentDb.client.paymentExtraCharge.deleteMany({
       where: { paymentId: { in: ids } },
     });
     await paymentDb.client.paymentSettlement.deleteMany({
@@ -466,7 +474,7 @@ async function orderPayment(method: 'point' | 'cash') {
       addressText: 'Sandbox',
       latitude: 10,
       longitude: 106,
-      status: 'completed',
+      status: method === 'point' ? 'created' : 'completed',
     },
   });
   return paymentDb.client.payment.create({
@@ -474,13 +482,14 @@ async function orderPayment(method: 'point' | 'cash') {
       orderId: order.id,
       customerUserId: customer,
       workerUserId: worker,
+      baseAmount: 100n,
       amount: 100n,
       platformFee: 10n,
       workerEarning: 90n,
       commissionRatePercent: '10',
       commissionRuleId: ruleId,
       method,
-      orderCompletedAt: new Date(),
+      orderCompletedAt: method === 'point' ? null : new Date(),
     },
   });
 }
@@ -539,7 +548,7 @@ describe('Gateway + real HTTP + RabbitMQ + isolated service schemas', () => {
     try {
       const orderPublisher = new OrderOutboxPublisherService(orderOutbox, rabbit);
       for (let i = 0; i < 10; i++) {
-        if ((await orderPublisher.triggerPublish()) === 0) break;
+        if ((await orderPublisher.publishPendingEvents()) === 0) break;
       }
       await eventually(async () => (await paymentDb.client.refund.count({ where: { disputeResolutionId: decision.resolutionId } })) === 1);
       await eventually(async () => (await paymentDb.client.outboxEvent.count({ where: {
@@ -691,10 +700,22 @@ describe('Gateway + real HTTP + RabbitMQ + isolated service schemas', () => {
   });
 
   it.each(['point', 'cash'] as const)(
-    '%s settlement updates Order over RabbitMQ, then replay succeeds after paid',
+    '%s payment updates Order over RabbitMQ, enforces upfront escrow vs legacy cash commission, and supports multi-part refunds',
     async (method) => {
       const payment = await orderPayment(method);
-      await call('/payments', { orderId: payment.orderId, method });
+      if (method === 'point') {
+        await call('/payments', { orderId: payment.orderId, method: 'point' });
+      } else {
+        const cashOpen = await fetch(`${gateway}/api/v1/payments`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${token()}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ orderId: payment.orderId, method: 'cash' }),
+        });
+        expect(cashOpen.status).toBe(409);
+      }
       const beforeWorker = (
         await walletDb.wallet.findUniqueOrThrow({ where: { userId: worker } })
       ).balance;
@@ -712,13 +733,15 @@ describe('Gateway + real HTTP + RabbitMQ + isolated service schemas', () => {
             })
           ).paymentState === 'paid',
       );
-      expect(
-        (await call('/payments', { orderId: payment.orderId, method })).id,
-      ).toBe(payment.id);
+      if (method === 'point') {
+        expect(
+          (await call('/payments', { orderId: payment.orderId, method: 'point' })).id,
+        ).toBe(payment.id);
+      }
       expect(
         (await walletDb.wallet.findUniqueOrThrow({ where: { userId: worker } }))
           .balance,
-      ).toBe(method === 'point' ? beforeWorker + 90n : beforeWorker - 10n);
+      ).toBe(method === 'point' ? beforeWorker : beforeWorker - 10n);
       const beforeRefund = (
         await walletDb.wallet.findUniqueOrThrow({ where: { userId: customer } })
       ).balance;

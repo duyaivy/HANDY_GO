@@ -73,7 +73,7 @@ export class CategoriesController {
   @ApiOperation({
     summary: 'Get list of service categories',
     description:
-      'Public endpoint to fetch categories with pagination, search, and status filtering',
+      'Public endpoint to fetch categories with pagination, search, active status, and multi-select parentId filtering (comma-separated or repeated query params)',
   })
   @ApiResponse({
     status: HttpStatus.OK,

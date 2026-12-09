@@ -5,7 +5,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import ordersApiRequest from "../api/orders.api";
-import type { DisputeAction, OrderQuery } from "../types";
+import type { OrderQuery } from "../types";
 
 const ORDER_QUERY_KEY = ["orders"] as const;
 
@@ -53,24 +53,6 @@ export const useCancelOrderMutation = () => {
   return useMutation({
     mutationFn: ({ id, reason }: { id: string; reason: string }) =>
       ordersApiRequest.cancel(id, reason),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ORDER_QUERY_KEY });
-    },
-  });
-};
-
-export const useResolveOrderDisputeMutation = () => {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({
-      id,
-      action,
-      resolutionNote,
-    }: {
-      id: string;
-      action: DisputeAction;
-      resolutionNote: string;
-    }) => ordersApiRequest.resolveDispute(id, action, resolutionNote),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ORDER_QUERY_KEY });
     },

@@ -1,6 +1,7 @@
 import {
   Injectable,
   Logger,
+  Optional,
   type OnModuleDestroy,
   type OnModuleInit,
 } from '@nestjs/common';
@@ -10,6 +11,7 @@ import {
   startLoop,
 } from '../common/runtime/background-job.js';
 import { PaymentOrdersService } from '../payment-orders/payment-orders.service.js';
+import { SettlementDisbursementService } from '../payment-orders/settlement-disbursement.service.js';
 import { PayoutsService } from '../payouts/payouts.service.js';
 import { TopupsService } from '../topups/topups.service.js';
 import { PaymentOperationsService } from './payment-operations.service.js';
@@ -36,6 +38,7 @@ export class PaymentReconcilerService implements OnModuleInit, OnModuleDestroy {
     private readonly payouts: PayoutsService,
     private readonly operations: PaymentOperationsService,
     private readonly refunds: RefundsService,
+    @Optional() private readonly settlements?: SettlementDisbursementService,
   ) {}
 
   onModuleInit(): void {
@@ -60,6 +63,9 @@ export class PaymentReconcilerService implements OnModuleInit, OnModuleDestroy {
         () => this.orders.resumeStaleAttempts(STALE_ATTEMPT_MS),
       ],
       ['commissions', () => this.orders.collectDueCommissions()],
+      ...(this.settlements
+        ? [['settlements', () => this.settlements!.processDueSettlements()] as [string, () => Promise<unknown>]]
+        : []),
       ['refunds', () => this.refunds.resumeApproved()],
       ['topups', async () => JSON.stringify(await this.topups.reconcile())],
       ['payouts', () => this.payouts.processBatch()],
