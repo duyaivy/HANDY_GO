@@ -7,6 +7,7 @@ import Image from "next/image";
 import { useRouter } from "next/navigation";
 
 import { HttpError } from "@/shared/api/http";
+import { ROUTES } from "@/shared/constants/route";
 import { useLoginMutation } from "../hook/use-auth";
 
 export interface LoginFormProps {
@@ -284,7 +285,7 @@ export const LoginForm: React.FC<LoginFormProps> = ({
                   </label>
 
                   <a
-                    href="/forgot-password"
+                    href={ROUTES.AUTH.FORGOT_PASSWORD}
                     className="text-xs sm:text-[13px] font-semibold text-[#F79A38] hover:text-[#d97c1d] hover:underline transition-colors"
                   >
                     Quên mật khẩu?
