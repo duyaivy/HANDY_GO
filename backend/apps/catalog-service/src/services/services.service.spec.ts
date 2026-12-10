@@ -14,6 +14,7 @@ for (const kind of ['categories', 'services'] as const) {
       category: delegate,
       service: delegate,
       $queryRaw: vi.fn(),
+      $transaction: vi.fn(),
     };
     const redis = { get: vi.fn(), set: vi.fn(), delByPattern: vi.fn() };
     const Constructor =
@@ -26,6 +27,7 @@ for (const kind of ['categories', 'services'] as const) {
 
     beforeEach(() => {
       vi.resetAllMocks();
+      prisma.$transaction.mockImplementation(async (cb: any) => cb(prisma));
       redis.get.mockResolvedValue(null);
       delegate.count.mockResolvedValue(9);
       delegate.findMany.mockResolvedValue([{ id: 'one', name: 'One' }]);
@@ -36,8 +38,8 @@ for (const kind of ['categories', 'services'] as const) {
       async (search) => {
         const filter =
           kind === 'categories'
-            ? { parentId: 'parent' }
-            : { categoryId: 'category' };
+            ? { parentId: ['parent'] }
+            : { categoryId: ['category'] };
         const result = (await service.findAll({
           ...filter,
           isActive: false,
@@ -45,7 +47,10 @@ for (const kind of ['categories', 'services'] as const) {
           page: 2,
           limit: 5,
         })) as any;
-        const where = { ...filter, isActive: false };
+        const where =
+          kind === 'categories'
+            ? { parentId: 'parent', isActive: false }
+            : { categoryId: 'category', isActive: false };
         expect(prisma.$queryRaw).not.toHaveBeenCalled();
         expect(delegate.count).toHaveBeenCalledWith({ where });
         expect(delegate.findMany).toHaveBeenCalledWith(
@@ -96,6 +101,43 @@ for (const kind of ['categories', 'services'] as const) {
       expect(prisma.$queryRaw).not.toHaveBeenCalled();
       expect(delegate.count).not.toHaveBeenCalled();
       expect(delegate.findMany).not.toHaveBeenCalled();
+    });
+
+    it('supports multiple filter IDs with { in } and order-independent cache key', async () => {
+      const idA = '11111111-1111-4111-8111-111111111111';
+      const idB = '22222222-2222-4222-8222-222222222222';
+      const filterField = kind === 'categories' ? 'parentId' : 'categoryId';
+
+      await service.findAll({ [filterField]: [idB, idA], page: 1, limit: 10 });
+      expect(delegate.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: { [filterField]: { in: [idB, idA] } },
+        }),
+      );
+      const key1 = redis.set.mock.calls.at(-1)?.[0];
+
+      await service.findAll({ [filterField]: [idA, idB], page: 1, limit: 10 });
+      const key2 = redis.set.mock.calls.at(-1)?.[0];
+      expect(key1).toBe(key2);
+    });
+
+    it('delegates search with multiple filter IDs to PostgreSQL raw query', async () => {
+      const idA = '11111111-1111-4111-8111-111111111111';
+      const idB = '22222222-2222-4222-8222-222222222222';
+      const filterField = kind === 'categories' ? 'parentId' : 'categoryId';
+      prisma.$queryRaw.mockResolvedValue([{ id: null, total: 0n }]);
+
+      await service.findAll({
+        search: 'don dep',
+        [filterField]: [idA, idB],
+        page: 1,
+        limit: 10,
+      });
+
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.$queryRaw.mock.calls[0][0].values).toEqual(
+        expect.arrayContaining([idA, idB]),
+      );
     });
   });
 }

@@ -10,7 +10,12 @@ import {
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { Prisma, type OrderStatus } from '@prisma/order-client';
-import type { OrderCreatedPayload, OrderStatusChangedPayload } from '@app/common';
+import {
+  normalizeMultiSelectValues,
+  toPrismaMultiFilter,
+  type OrderCreatedPayload,
+  type OrderStatusChangedPayload,
+} from '@app/common';
 import { assertProposalAmount, assertProposalMinimum } from '../common/utils/assert-proposal-minimum.js';
 import { ProposalSourceVerifierService } from '../booking-proposals/services/proposal-source-verifier.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -2519,21 +2524,19 @@ export class OrdersService {
       where.workerUserId = userId;
     }
 
-    if (typeof query.status === 'string' && query.status.trim().length > 0) {
-      const statuses = query.status
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      if (statuses.length > 1) {
-        where.status = { in: statuses as Prisma.EnumOrderStatusFilter['in'] };
-      } else if (statuses.length === 1) {
-        where.status = statuses[0] as Prisma.EnumOrderStatusFilter['equals'];
-      }
+    const findStatusFilter = toPrismaMultiFilter(
+      normalizeMultiSelectValues(query.status),
+    );
+    if (findStatusFilter) {
+      where.status = findStatusFilter as Prisma.OrderWhereInput['status'];
     }
 
-    if (query.paymentState) {
+    const findPaymentStateFilter = toPrismaMultiFilter(
+      normalizeMultiSelectValues(query.paymentState),
+    );
+    if (findPaymentStateFilter) {
       where.paymentState =
-        query.paymentState as Prisma.EnumPaymentStateFilter['equals'];
+        findPaymentStateFilter as Prisma.OrderWhereInput['paymentState'];
     }
 
     if (typeof query.search === 'string' && query.search.trim().length > 0) {
@@ -2699,21 +2702,19 @@ export class OrdersService {
       where.workerUserId = query.workerUserId;
     }
 
-    if (typeof query.status === 'string' && query.status.trim().length > 0) {
-      const statuses = query.status
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      if (statuses.length > 1) {
-        where.status = { in: statuses as Prisma.EnumOrderStatusFilter['in'] };
-      } else if (statuses.length === 1) {
-        where.status = statuses[0] as Prisma.EnumOrderStatusFilter['equals'];
-      }
+    const adminStatusFilter = toPrismaMultiFilter(
+      normalizeMultiSelectValues(query.status),
+    );
+    if (adminStatusFilter) {
+      where.status = adminStatusFilter as Prisma.OrderWhereInput['status'];
     }
 
-    if (query.paymentState) {
+    const adminPaymentStateFilter = toPrismaMultiFilter(
+      normalizeMultiSelectValues(query.paymentState),
+    );
+    if (adminPaymentStateFilter) {
       where.paymentState =
-        query.paymentState as Prisma.EnumPaymentStateFilter['equals'];
+        adminPaymentStateFilter as Prisma.OrderWhereInput['paymentState'];
     }
 
     const [items, total] = await Promise.all([
@@ -2768,8 +2769,12 @@ export class OrdersService {
     }
 
     const where: Prisma.OrderWhereInput = { status: 'disputed' };
-    if (query.previousStatus) {
-      where.disputePreviousStatus = query.previousStatus;
+    const previousStatusFilter = toPrismaMultiFilter(
+      normalizeMultiSelectValues(query.previousStatus),
+    );
+    if (previousStatusFilter) {
+      where.disputePreviousStatus =
+        previousStatusFilter as Prisma.OrderWhereInput['disputePreviousStatus'];
     }
     if (from || to) {
       where.disputedAt = {

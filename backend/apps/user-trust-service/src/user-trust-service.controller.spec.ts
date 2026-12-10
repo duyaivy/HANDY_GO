@@ -758,7 +758,7 @@ describe('UserTrustServiceController', () => {
     });
 
     it('listAdminServiceRegistrations delegates to service', async () => {
-      const query = { page: 1, limit: 10, status: 'pending' as const };
+      const query = { page: 1, limit: 10, status: ['pending' as const] };
       const res = await controller.listAdminServiceRegistrations(query);
       expect(res).toEqual({ statusCode: 200, data: [], pagination: {} });
       expect(serviceMock.listAdminServiceRegistrations).toHaveBeenCalledWith(query);

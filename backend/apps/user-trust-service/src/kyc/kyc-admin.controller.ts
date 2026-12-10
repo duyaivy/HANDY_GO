@@ -40,7 +40,8 @@ export class KycAdminController {
   @ApiBearerAuth()
   @ApiOperation({
     summary: 'Lấy danh sách các hồ sơ KYC (Dành cho Quản trị viên)',
-    description: 'Hỗ trợ lọc theo trạng thái và phân trang.',
+    description:
+      'Hỗ trợ lọc theo nhiều trạng thái xác minh (draft, submitted, reviewing, approved, rejected — mảng hoặc phân cách bằng dấu phẩy), tìm kiếm và phân trang.',
   })
   @ApiResponse({ status: 200, description: 'Lấy danh sách hồ sơ KYC thành công' })
   @ApiResponse({ status: 401, description: 'Chưa xác thực' })

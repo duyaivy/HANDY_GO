@@ -26,7 +26,7 @@ describe('KycAdminController', () => {
   });
 
   it('listKycCases delegates to service', async () => {
-    const query = { status: 'reviewing', page: 1, limit: 20 };
+    const query = { status: ['reviewing' as const], page: 1, limit: 20 };
     const res = await controller.listKycCases(query);
     expect(res).toEqual(expect.objectContaining({ statusCode: 200 }));
     expect(serviceMock.listAdminKycCases).toHaveBeenCalledWith(query);

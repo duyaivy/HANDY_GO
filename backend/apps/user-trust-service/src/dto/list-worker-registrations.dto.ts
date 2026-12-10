@@ -1,6 +1,25 @@
-import { IsIn, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
-import { Type } from 'class-transformer';
+import {
+  ArrayNotEmpty,
+  IsArray,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Max,
+  Min,
+} from 'class-validator';
+import { Transform, Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
+import { parseMultiSelectQuery } from '@app/common';
+
+export const WORKER_REGISTRATION_STATUSES = [
+  'pending',
+  'approved',
+  'rejected',
+] as const;
+
+export type WorkerRegistrationStatus =
+  (typeof WORKER_REGISTRATION_STATUSES)[number];
 
 export class ListWorkerRegistrationsDto {
   @ApiPropertyOptional({
@@ -27,15 +46,21 @@ export class ListWorkerRegistrationsDto {
   limit?: number = 10;
 
   @ApiPropertyOptional({
-    description: 'Lọc theo trạng thái duyệt',
-    enum: ['pending', 'approved', 'rejected'],
-    example: 'pending',
+    description:
+      'Lọc theo trạng thái đăng ký (hỗ trợ chọn nhiều: mảng hoặc phân cách bằng dấu phẩy)',
+    enum: WORKER_REGISTRATION_STATUSES,
+    isArray: true,
+    example: ['pending', 'approved'],
   })
   @IsOptional()
-  @IsIn(['pending', 'approved', 'rejected'], {
+  @Transform(({ value }) => parseMultiSelectQuery(value))
+  @IsArray({ message: 'status phải là một trong: pending, approved, rejected' })
+  @ArrayNotEmpty({ message: 'status must not be empty when provided' })
+  @IsIn(WORKER_REGISTRATION_STATUSES, {
+    each: true,
     message: 'status phải là một trong: pending, approved, rejected',
   })
-  status?: 'pending' | 'approved' | 'rejected';
+  status?: WorkerRegistrationStatus[];
 
   @ApiPropertyOptional({
     description: 'Từ khóa tìm kiếm theo tên thợ, địa chỉ làm việc hoặc dịch vụ',

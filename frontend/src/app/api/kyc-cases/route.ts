@@ -27,17 +27,14 @@ export async function GET(request: Request) {
 
     const queryParams = new URLSearchParams();
 
-    const status = searchParams.get("status");
-    const page = searchParams.get("page");
-    const limit = searchParams.get("limit");
-    const search = searchParams.get("search");
-    const sortBy = searchParams.get("sortBy");
+    for (const status of searchParams.getAll("status")) {
+      if (status) queryParams.append("status", status);
+    }
 
-    if (status) queryParams.set("status", status);
-    if (page) queryParams.set("page", page);
-    if (limit) queryParams.set("limit", limit);
-    if (search) queryParams.set("search", search);
-    if (sortBy) queryParams.set("sortBy", sortBy);
+    for (const key of ["page", "limit", "search", "sortBy"] as const) {
+      const value = searchParams.get(key);
+      if (value) queryParams.set(key, value);
+    }
 
     const queryString = queryParams.toString();
 
