@@ -38,7 +38,7 @@ export const manageMenuItems: MenuItem[] = [
     href: "/manager/complaints",
   },
   {
-    title: "Đánh giá",
+    title: "Quản lý đánh giá",
     href: "/manager/reviews",
   },
   {

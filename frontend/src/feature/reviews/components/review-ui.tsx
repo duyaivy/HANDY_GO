@@ -1,0 +1,63 @@
+
+import { ChevronDown, Star } from "lucide-react";
+import type { ComponentProps } from "react";
+import { STATUS_LABELS } from "../review-utils";
+import type { ReviewStatus } from "../types";
+
+const statusColors = {
+  published: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  flagged: "border-amber-200 bg-amber-50 text-amber-700",
+  hidden: "border-slate-200 bg-slate-100 text-slate-600",
+  removed: "border-red-200 bg-red-50 text-red-700",
+} satisfies Record<ReviewStatus, string>;
+
+export const fieldClass =
+  "w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 text-[13px] text-[#0F172A] outline-none transition-colors placeholder:text-slate-400 focus:border-[#FF5E14] focus:ring-1 focus:ring-[#FF5E14] disabled:cursor-not-allowed disabled:opacity-60";
+
+export const primaryButtonClass =
+  "inline-flex h-10 cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#FF5E14] px-4 text-[13px] font-medium text-white transition-colors hover:bg-[#E65310] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FF5E14] disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500";
+
+export function ReviewSelect({ label, children, ...props }: ComponentProps<"select"> & { label: string }) {
+  return (
+    <label className="block min-w-0">
+      <span className="mb-1 block text-[12px] font-medium text-slate-600">{label}</span>
+      <span className="relative block">
+        <select className={`${fieldClass} h-10 cursor-pointer appearance-none truncate pr-8`} {...props}>
+          {children}
+        </select>
+        <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-2.5 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
+      </span>
+    </label>
+  );
+}
+
+export function ReviewStatusBadge({ status }: { status: ReviewStatus }) {
+  return (
+    <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[12px] font-medium ${statusColors[status]}`}>
+      <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
+      {STATUS_LABELS[status]}
+    </span>
+  );
+}
+
+export function ReviewRating({ rating }: { rating: number }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900">
+      <Star aria-hidden="true" className="size-4 fill-amber-400 text-amber-500" />
+      <span>{rating}/5 <span className="sr-only">sao</span></span>
+    </span>
+  );
+}
+
+export function ReviewError({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  return (
+    <div className="px-5 py-6 text-center">
+      <p role="alert" className="text-[13px] text-red-600">{message}</p>
+      {onRetry && (
+        <button type="button" className="mt-2 text-[13px] font-semibold text-[#FF5E14] hover:underline" onClick={onRetry}>
+          Thử lại
+        </button>
+      )}
+    </div>
+  );
+}
