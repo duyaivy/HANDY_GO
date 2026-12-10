@@ -58,7 +58,7 @@ export default function ReviewFilterPanel({ filters, search, onSearch, onChange,
             </option>
           ))}
         </ReviewSelect>
-        <ReviewSelect label="Cảm xúc" value={filters.sentiment ?? ""} onChange={(event) => onChange({ sentiment: (event.target.value || undefined) as ReviewSentiment | undefined })}>
+        <ReviewSelect label="Cảm xúc theo số sao" value={filters.sentiment ?? ""} onChange={(event) => onChange({ sentiment: (event.target.value || undefined) as ReviewSentiment | undefined })}>
           <option value="">Tất cả</option>
           {(Object.keys(SENTIMENT_LABELS) as ReviewSentiment[]).map((sentiment) => (
             <option key={sentiment} value={sentiment} disabled={Boolean(filters.rating && !ratingGroups[sentiment].includes(filters.rating))}>

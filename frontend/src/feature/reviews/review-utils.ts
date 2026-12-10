@@ -1,6 +1,6 @@
 
 import { HttpError } from "@/shared/api/http";
-import type { ModerationReason, ReviewStatus } from "./types";
+import type { ModerateReviewInput, ModerationReason, ReviewCriterionRating, ReviewItem, ReviewStatus } from "./types";
 
 export const STATUS_LABELS = {
   published: "Công khai",
@@ -14,6 +14,18 @@ export const SENTIMENT_LABELS = {
   neutral: "Trung tính",
   negative: "Tiêu cực",
 };
+
+const criterionLabels = {
+  good: { label: "Tốt", color: "text-emerald-700" },
+  neutral: { label: "Bình thường", color: "text-slate-600" },
+  bad: { label: "Không tốt", color: "text-red-700" },
+} satisfies Record<ReviewCriterionRating, { label: string; color: string }>;
+
+export function describeReviewCriterion(value: string | null) {
+  return value && Object.hasOwn(criterionLabels, value)
+    ? criterionLabels[value as ReviewCriterionRating]
+    : { label: "Chưa có đánh giá", color: "text-slate-500" };
+}
 
 export const MODERATION_REASONS = {
   false_positive: "Đánh giá tích cực sai sự thật",
@@ -57,4 +69,30 @@ export function splitModerationNote(note: string | null) {
     return { reason: MODERATION_REASONS[reason as ModerationReason], note: note?.slice(match[0].length).trimStart() };
   }
   return { reason: null, note };
+}
+
+export function reviewRevision(review: ReviewItem) {
+  return JSON.stringify([
+    review.updatedAt, review.status, review.rating, review.comment, review.isEdited, review.editedAt,
+    review.attitudeRating, review.qualityRating, review.speedRating,
+    review.moderatedByUserId, review.moderationNote,
+    review.media.map(({ id, mediaType, mediaUrl, thumbnailUrl }) => [id, mediaType, mediaUrl, thumbnailUrl]),
+  ]);
+}
+
+export function moderationFields(review: ReviewItem) {
+  return {
+    status: review.status,
+    moderatorId: review.moderatedByUserId,
+    note: review.moderationNote,
+    updatedAt: review.updatedAt,
+  };
+}
+
+export function expectedModerationNote({ reasonType, moderationNote }: ModerateReviewInput) {
+  const note = moderationNote?.trim();
+  if (!reasonType) return note || null;
+  const prefix = `[${reasonType}]`;
+  if (!note) return prefix;
+  return note.startsWith(prefix) ? note : `${prefix} ${note}`;
 }

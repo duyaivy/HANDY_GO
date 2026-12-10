@@ -7,12 +7,14 @@ const queryKeys = [
 ];
 
 const noStore = { "Cache-Control": "no-store" };
+const upstreamTimeoutMs = { GET: 10_000, POST: 15_000, PATCH: 15_000 };
 
 export async function proxyReview(
   request: Request,
   method: "GET" | "POST" | "PATCH",
   path = "",
 ) {
+  if (request.signal.aborted) return new Response(null, { status: 499, headers: noStore });
   const incoming = new URL(request.url);
   if (method !== "GET") {
     const origin = request.headers.get("origin");
@@ -41,6 +43,8 @@ export async function proxyReview(
     }
   }
 
+  const timeout = AbortSignal.timeout(upstreamTimeoutMs[method]);
+  const signal = AbortSignal.any([request.signal, timeout]);
   try {
     const url = new URL(`${endpoint.replace(/\/+$/, "")}/admin/reviews${path}`);
     if (!path) {
@@ -58,11 +62,32 @@ export async function proxyReview(
       },
       body,
       cache: "no-store",
-      signal: request.signal,
+      signal,
     });
-    return Response.json(await result.json(), { status: result.status, headers: noStore });
+    if ([204, 205, 304].includes(result.status)) {
+      return new Response(null, { status: result.status, headers: noStore });
+    }
+
+    const raw = await result.text();
+    try {
+      const payload: unknown = JSON.parse(raw);
+      if (payload !== null && typeof payload === "object") {
+        return Response.json(payload, { status: result.status, headers: noStore });
+      }
+    } catch {
+      // Empty or non-JSON responses use a safe message below.
+    }
+    return Response.json(
+      { message: result.ok ? "Backend trả về dữ liệu đánh giá không hợp lệ" : "Backend không trả về nội dung lỗi đánh giá" },
+      { status: result.ok ? 502 : result.status, headers: noStore },
+    );
   } catch (error) {
-    if (request.signal.aborted) return new Response(null, { status: 499, headers: noStore });
+    if (signal.aborted) {
+      if (timeout.aborted && signal.reason === timeout.reason) {
+        return Response.json({ message: "Backend đánh giá phản hồi quá thời gian cho phép" }, { status: 504, headers: noStore });
+      }
+      return new Response(null, { status: 499, headers: noStore });
+    }
     console.error("[reviews proxy]", error);
     return Response.json({ message: "Không thể tải dữ liệu từ Backend đánh giá" }, { status: 502, headers: noStore });
   }

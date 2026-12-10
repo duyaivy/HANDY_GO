@@ -1,6 +1,7 @@
 
 export type ReviewStatus = "published" | "flagged" | "hidden" | "removed";
 export type ReviewSentiment = "positive" | "neutral" | "negative";
+export type ReviewCriterionRating = "good" | "neutral" | "bad";
 export type ReviewSort = "newest" | "oldest" | "highest_rating" | "lowest_rating";
 export type ModerationReason =
   | "false_positive" | "false_negative" | "spam_seeding" | "abusive_content"
@@ -62,9 +63,9 @@ export interface ReviewItem {
   rating: number;
   sentiment: ReviewSentiment;
   analysis: ReviewAnalysis;
-  attitudeRating: string;
-  qualityRating: string;
-  speedRating: string;
+  attitudeRating: string | null;
+  qualityRating: string | null;
+  speedRating: string | null;
   comment: string | null;
   status: ReviewStatus;
   isEdited: boolean;
@@ -99,6 +100,12 @@ export interface ModerateReviewInput {
   status: ReviewStatus;
   reasonType?: ModerationReason;
   moderationNote?: string;
+}
+
+export interface ReviewModerationDraft {
+  status: ReviewStatus | "";
+  reasonType: ModerationReason | "";
+  note: string;
 }
 
 export interface ReviewResponse<T> {

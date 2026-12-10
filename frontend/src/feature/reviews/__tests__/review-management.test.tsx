@@ -5,6 +5,10 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Page from "@/app/manager/reviews/page";
 
+vi.mock("@/feature/auth/component/auth-session", () => ({
+  useAuthUser: () => ({ id: "admin-1" }),
+}));
+
 const id = "00000000-0000-4000-8000-000000000001";
 const detailPath = `/api/reviews/${id}`;
 const imageUrl = "https://res.cloudinary.com/handy/image/upload/review.jpg";
@@ -13,6 +17,7 @@ const review = {
   customer: { id: "customer-1", fullName: "Khách Hàng", avatarUrl: null },
   worker: { id: "worker-1", fullName: "Thợ Sửa", avatarUrl: null },
   rating: 5, comment: "Thợ đến trễ", sentiment: "positive", status: "published",
+  attitudeRating: "good", qualityRating: "neutral", speedRating: "bad",
   isEdited: true, editedAt: "2026-08-16T07:00:00Z",
   createdAt: "2026-08-15T07:00:00Z", updatedAt: "2026-08-16T07:00:00Z",
   moderatedByUserId: null, moderator: null, moderationNote: null,
@@ -36,6 +41,9 @@ let analysisError: number;
 let listError: number;
 let empty: boolean;
 let patchReply: Promise<Response> | undefined;
+let detailReply: Promise<Response> | undefined;
+let filteredReply: Promise<Response> | undefined;
+let patchFailure: (() => never) | undefined;
 
 const ok = (data: unknown) => Response.json({ statusCode: 200, data });
 const error = (status: number) => Response.json({ message: "Lỗi từ Backend" }, { status });
@@ -45,14 +53,17 @@ beforeEach(() => {
   detailError = analysisError = listError = 0;
   empty = false;
   patchReply = undefined;
+  detailReply = filteredReply = undefined;
+  patchFailure = undefined;
   requests.mockReset().mockImplementation(async (input, init) => {
     const url = new URL(String(input), "http://localhost");
     if (url.pathname === "/api/reviews/stats") {
       return ok({ total: 27, byStatus: { published: current.status === "hidden" ? 11 : 12, hidden: current.status === "hidden" ? 6 : 5, flagged: 7, removed: 3 } });
     }
     if (url.pathname === "/api/reviews/analyze") return analysisError ? error(analysisError) : ok(analysis);
-    if (url.pathname === detailPath) return detailError ? error(detailError) : ok({ ...current, workerProfile: null });
+    if (url.pathname === detailPath) return detailReply ?? (detailError ? error(detailError) : ok({ ...current, workerProfile: null }));
     if (url.pathname === `${detailPath}/moderate`) {
+      if (patchFailure) patchFailure();
       if (patchReply) return patchReply;
       const body = JSON.parse(String(init?.body));
       current = { ...current, status: body.status, moderatedByUserId: "admin-1", moderationNote: body.moderationNote ?? null };
@@ -60,6 +71,7 @@ beforeEach(() => {
     }
     if (url.pathname === "/api/auth/refresh-token") return error(503);
     if (listError) return error(listError);
+    if (url.searchParams.has("status") && filteredReply) return filteredReply;
     const page = Number(url.searchParams.get("page"));
     return Response.json({
       statusCode: 200,
@@ -100,6 +112,23 @@ function select(label: string, value: string) {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
 
+async function enterDraft(dialog: ReturnType<typeof within>, status = "flagged", note = "  Ghi chú đang nhập  ") {
+  const select = await dialog.findByLabelText("Trạng thái mới");
+  await waitFor(() => expect(select).toBeEnabled());
+  fireEvent.change(select, { target: { value: status } });
+  fireEvent.change(dialog.getByLabelText("Phân loại lý do (tùy chọn)"), { target: { value: "spam_seeding" } });
+  fireEvent.change(dialog.getByLabelText("Ghi chú kiểm duyệt"), { target: { value: note } });
+  return dialog.getByRole("button", { name: "Xác nhận" });
+}
+
+const countPatch = () => requests.mock.calls.filter(([, options]) => options?.method === "PATCH").length;
+
+function deferredReply() {
+  let finish!: (response: Response) => void;
+  const promise = new Promise<Response>((resolve) => { finish = resolve; });
+  return { promise, finish };
+}
+
 describe("Quản lý đánh giá", () => {
   it("hiển thị đúng bốn cột và thống kê toàn hệ thống", async () => {
     mount();
@@ -119,7 +148,7 @@ describe("Quản lý đánh giá", () => {
     await waitFor(() => expect(latestListQuery().page).toBe("2"));
     select("Trạng thái", "flagged");
     select("Số sao", "5");
-    select("Cảm xúc", "positive");
+    select("Cảm xúc theo số sao", "positive");
     select("Sắp xếp", "highest_rating");
     fireEvent.click(screen.getByText("Bộ lọc mở rộng"));
     select("Đính kèm", "false");
@@ -139,6 +168,99 @@ describe("Quản lý đánh giá", () => {
     expect(await screen.findByText("Không tìm thấy đánh giá nào")).toBeVisible();
     expect(await screen.findByText("27")).toBeVisible();
     expect(screen.getByRole("button", { name: "Trang sau" })).toBeDisabled();
+  });
+
+  it("khóa dòng cũ trong lúc đổi bộ lọc, rồi phục hồi tương tác khi danh sách mới đến", async () => {
+    mount();
+    const row = await screen.findByRole("row", { name: /Khách Hàng/ });
+    const deferred = deferredReply();
+    filteredReply = deferred.promise;
+    select("Trạng thái", "published");
+    const button = within(row).getByRole("button");
+    expect(button).toBeDisabled();
+    fireEvent.click(row);
+    await userEvent.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    deferred.finish(Response.json({ data: [current], meta: { total: 1, page: 1, limit: 10, totalPages: 1 } }));
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(row);
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Đóng chi tiết" }));
+
+    const failing = deferredReply();
+    filteredReply = failing.promise;
+    select("Trạng thái", "flagged");
+    failing.finish(error(503));
+    expect(await screen.findByText("Lỗi từ Backend")).toBeVisible();
+    expect(screen.queryByRole("row", { name: /Khách Hàng/ })).toBeNull();
+  });
+
+  it("khóa chi tiết cache khi mở lại, kể cả fetch lỗi hoặc bị tạm dừng khi offline", async () => {
+    const { client } = mount();
+    const first = await openReview();
+    const firstStatus = await first.findByLabelText("Trạng thái mới");
+    await waitFor(() => expect(firstStatus).toBeEnabled());
+    fireEvent.click(first.getByRole("button", { name: "Đóng chi tiết" }));
+
+    const deferred = deferredReply();
+    detailReply = deferred.promise;
+    const second = await openReview();
+    expect(second.getByLabelText("Trạng thái mới")).toBeDisabled();
+    deferred.finish(error(503));
+    expect(await second.findByRole("button", { name: "Thử lại" })).toBeEnabled();
+    expect(second.getByLabelText("Trạng thái mới")).toBeDisabled();
+    fireEvent.click(second.getByRole("button", { name: "Đóng chi tiết" }));
+
+    await act(async () => {
+      client.setQueryData(["admin-reviews", "detail", id], { ...current, workerProfile: null });
+      onlineManager.setOnline(false);
+    });
+    detailReply = undefined;
+    const offline = await openReview();
+    expect(offline.getByLabelText("Trạng thái mới")).toBeDisabled();
+    await act(async () => onlineManager.setOnline(true));
+    await waitFor(() => expect(offline.getByLabelText("Trạng thái mới")).toBeEnabled());
+  });
+
+  it("giữ bản nháp qua refetch và yêu cầu xem lại nếu Backend trả nội dung mới", async () => {
+    const { client } = mount();
+    const dialog = await openReview();
+    const confirm = await enterDraft(dialog);
+    await act(async () => { await client.invalidateQueries(); });
+    expect(confirm).toBeEnabled();
+    current = { ...current, comment: "Khách vừa sửa nhận xét", updatedAt: "2026-08-17T07:00:00Z" };
+    await act(async () => { await client.invalidateQueries(); });
+    expect(await dialog.findByText("Khách vừa sửa nhận xét")).toBeVisible();
+    expect(confirm).toBeDisabled();
+    expect(dialog.getByLabelText("Trạng thái mới")).toHaveValue("flagged");
+    expect(dialog.getByLabelText("Phân loại lý do (tùy chọn)")).toHaveValue("spam_seeding");
+    expect(dialog.getByLabelText("Ghi chú kiểm duyệt")).toHaveValue("  Ghi chú đang nhập  ");
+    fireEvent.click(dialog.getByRole("button", { name: "Tôi đã kiểm tra đánh giá mới" }));
+    expect(confirm).toBeEnabled();
+  });
+
+  it("đọc lại trước khi ghi và chặn PATCH nếu nội dung vừa thay đổi", async () => {
+    mount();
+    const dialog = await openReview();
+    const confirm = await enterDraft(dialog);
+    current = { ...current, comment: "Vừa đổi trước khi gửi" };
+    fireEvent.click(confirm);
+    expect(await dialog.findByRole("button", { name: "Tôi đã kiểm tra đánh giá mới" })).toBeEnabled();
+    expect(countPatch()).toBe(0);
+    expect(confirm).toBeDisabled();
+  });
+
+  it("hiển thị ba tiêu chí và giá trị dự phòng cho dữ liệu cũ", async () => {
+    current = { ...current, speedRating: "legacy" };
+    mount();
+    const dialog = await openReview();
+    expect(await dialog.findByText("Thái độ phục vụ")).toBeVisible();
+    expect(dialog.getByText("Tốt")).toBeVisible();
+    expect(dialog.getByText("Chất lượng dịch vụ")).toBeVisible();
+    expect(dialog.getByText("Bình thường")).toBeVisible();
+    expect(dialog.getByText("Tốc độ thực hiện")).toBeVisible();
+    expect(dialog.getByText("Chưa có đánh giá")).toBeVisible();
   });
 
   it("gửi từ khóa đã trim sau 300 ms và trở về trang đầu", async () => {
@@ -280,12 +402,95 @@ describe("Quản lý đánh giá", () => {
     const dialog = await openReview();
     fireEvent.change(await dialog.findByLabelText("Trạng thái mới"), { target: { value: "flagged" } });
     fireEvent.change(dialog.getByLabelText("Ghi chú kiểm duyệt"), { target: { value: "Ghi chú đang nhập" } });
-    onlineManager.setOnline(false);
-    requests.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    patchFailure = () => {
+      onlineManager.setOnline(false);
+      throw new TypeError("Failed to fetch");
+    };
     fireEvent.click(dialog.getByRole("button", { name: "Xác nhận" }));
-    expect(await dialog.findByText("Không thể kiểm duyệt đánh giá.")).toBeVisible();
+    expect(await dialog.findByText(/Chưa xác minh được kết quả kiểm duyệt/)).toBeVisible();
     expect(dialog.getByLabelText("Ghi chú kiểm duyệt")).toHaveValue("Ghi chú đang nhập");
     expect(dialog.getByRole("button", { name: "Đóng chi tiết" })).toBeEnabled();
+  });
+
+  it("xác minh PATCH đã ghi qua ghi chú có prefix và không gửi PATCH lần hai", async () => {
+    mount();
+    const dialog = await openReview();
+    const confirm = await enterDraft(dialog);
+    patchFailure = () => {
+      current = { ...current, status: "flagged", moderatedByUserId: "admin-1", moderationNote: "[spam_seeding] Ghi chú đang nhập", updatedAt: "2026-08-17T07:00:00Z" };
+      throw new TypeError("Failed to fetch");
+    };
+    fireEvent.click(confirm);
+    expect(await dialog.findByText("Trạng thái yêu cầu đã được ghi nhận.")).toBeVisible();
+    expect(countPatch()).toBe(1);
+    expect(dialog.getByLabelText("Trạng thái mới")).toHaveValue("");
+  });
+
+  it("giải phóng modal và yêu cầu xác minh khi PATCH không phản hồi", async () => {
+    mount();
+    const dialog = await openReview();
+    const confirm = await enterDraft(dialog);
+    patchReply = new Promise(() => {});
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fireEvent.click(confirm);
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(countPatch()).toBe(1);
+    const patchSignal = requests.mock.calls.find(([, options]) => options?.method === "PATCH")?.[1]?.signal;
+    await act(async () => vi.advanceTimersByTimeAsync(19_999));
+    expect(patchSignal?.aborted).toBe(false);
+    expect(dialog.getByRole("button", { name: "Đóng chi tiết" })).toBeDisabled();
+    // Flush the deadline and the query observer notifications it schedules.
+    await act(async () => vi.advanceTimersByTimeAsync(51));
+    expect(patchSignal?.aborted).toBe(true);
+    expect(dialog.getByText(/Chưa xác minh được kết quả kiểm duyệt/)).toBeVisible();
+    expect(dialog.getByRole("button", { name: "Đóng chi tiết" })).toBeEnabled();
+    expect(dialog.getByRole("button", { name: "Xác nhận" })).toBeDisabled();
+    expect(countPatch()).toBe(1);
+  });
+
+  it("không xác nhận nhầm dữ liệu khớp đã có từ trước PATCH hoặc do Admin khác ghi", async () => {
+    current = { ...current, status: "flagged", moderatedByUserId: "admin-1", moderationNote: "[spam_seeding] Ghi chú đang nhập" };
+    mount();
+    const dialog = await openReview();
+    const confirm = await enterDraft(dialog);
+    patchReply = Promise.resolve(error(504));
+    fireEvent.click(confirm);
+    expect(await dialog.findByText(/vẫn có thể đang xử lý/)).toBeVisible();
+    current = { ...current, moderatedByUserId: "admin-2", updatedAt: "2026-08-17T07:00:00Z" };
+    fireEvent.click(dialog.getByRole("button", { name: "Kiểm tra lại kết quả" }));
+    expect(await dialog.findByText(/chưa khớp với yêu cầu đã gửi/)).toBeVisible();
+    expect(dialog.queryByText("Trạng thái yêu cầu đã được ghi nhận.")).toBeNull();
+    expect(countPatch()).toBe(1);
+  });
+
+  it("giữ khóa với timeout, GET lỗi, dữ liệu chưa đổi và trạng thái trùng nhưng ghi chú khác qua lần mở lại", async () => {
+    const { client, unmount } = mount();
+    const first = await openReview();
+    const confirm = await enterDraft(first);
+    patchFailure = () => {
+      detailError = 503;
+      throw new DOMException("Timeout", "TimeoutError");
+    };
+    fireEvent.click(confirm);
+    expect(await first.findByText(/Không thể kiểm tra kết quả/)).toBeVisible();
+    expect(confirm).toBeDisabled();
+    detailError = 0;
+    fireEvent.click(first.getByRole("button", { name: "Kiểm tra lại kết quả" }));
+    expect(await first.findByText(/vẫn có thể đang xử lý/)).toBeVisible();
+    fireEvent.click(first.getByRole("button", { name: "Đóng chi tiết" }));
+    unmount();
+    client.removeQueries({ queryKey: ["admin-reviews", "detail", id] });
+    detailError = 503;
+    current = { ...current, status: "flagged", moderatedByUserId: "admin-1", moderationNote: "[spam_seeding] Ghi chú khác", updatedAt: "2026-08-17T07:00:00Z" };
+    mount(client);
+    const second = await openReview();
+    expect(await second.findByText(/Chưa xác minh được kết quả kiểm duyệt/)).toBeVisible();
+    expect(second.getByLabelText("Ghi chú kiểm duyệt")).toHaveValue("  Ghi chú đang nhập  ");
+    detailError = 0;
+    fireEvent.click(second.getByRole("button", { name: "Kiểm tra lại kết quả" }));
+    expect(await second.findByText(/chưa khớp với yêu cầu đã gửi/)).toBeVisible();
+    expect(second.getByRole("button", { name: "Xác nhận" })).toBeDisabled();
+    expect(countPatch()).toBe(1);
   });
 
   it.each([[403, /không có quyền/i], [500, /Lỗi từ Backend/]])("thông báo lỗi tải danh sách %s", async (status, message) => {

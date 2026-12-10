@@ -1,5 +1,5 @@
 
-import { ImageIcon, Inbox, Video } from "lucide-react";
+import { ImageIcon, Inbox, LoaderCircle, Video } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatReviewDate } from "../review-utils";
 import type { ReviewItem } from "../types";
@@ -12,13 +12,19 @@ interface Props {
   rows: ReviewItem[];
   loading: boolean;
   updating: boolean;
+  changingResults: boolean;
   onOpen: (id: string) => void;
 }
 
-export default function ReviewTable({ rows, loading, updating, onOpen }: Props) {
+export default function ReviewTable({ rows, loading, updating, changingResults, onOpen }: Props) {
   return (
     <div className="w-full overflow-x-auto overscroll-x-contain border-t border-slate-100 [scrollbar-color:#CBD5E1_transparent] [scrollbar-width:thin]">
-      <table aria-label="Danh sách đánh giá" aria-busy={loading || updating} className="w-full min-w-[580px] table-fixed border-collapse text-left xl:min-w-0">
+      {changingResults && (
+        <p role="status" className="flex items-center gap-2 bg-slate-50/70 px-4 py-2 text-[12px] text-slate-600">
+          <LoaderCircle aria-hidden="true" className="size-3.5 motion-safe:animate-spin" /> Đang tải kết quả mới…
+        </p>
+      )}
+      <table aria-label="Danh sách đánh giá" aria-busy={loading || updating || changingResults} className="w-full min-w-[580px] table-fixed border-collapse text-left xl:min-w-0">
         <colgroup>
           <col className="w-[26%]" /><col className="w-[36%]" /><col className="w-[21%]" /><col className="w-[17%]" />
         </colgroup>
@@ -47,11 +53,12 @@ export default function ReviewTable({ rows, loading, updating, onOpen }: Props) 
             </tr>
           ) : rows.map((review) => (
             <tr key={review.id} onClick={(event) => {
+              if (changingResults) return;
               event.currentTarget.querySelector("button")?.focus();
               onOpen(review.id);
-            }} className="cursor-pointer transition-colors hover:bg-orange-50/40 focus-within:bg-orange-50/40">
+            }} className={changingResults ? "opacity-60" : "cursor-pointer transition-colors hover:bg-orange-50/40 focus-within:bg-orange-50/40"}>
               <td className={cellClass}>
-                <button type="button" aria-haspopup="dialog" className="block max-w-full cursor-pointer truncate rounded text-left font-medium text-[#0F172A] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FF5E14]">
+                <button type="button" aria-haspopup="dialog" disabled={changingResults} className="block max-w-full cursor-pointer truncate rounded text-left font-medium text-[#0F172A] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FF5E14] disabled:cursor-default">
                   <span className="sr-only">Xem đánh giá của </span>{review.customer?.fullName || "Khách hàng chưa cập nhật"}
                 </button>
                 <p className="mt-0.5 truncate text-[12px] text-[#64748B]">Thợ: {review.worker?.fullName || "Chưa cập nhật"}</p>

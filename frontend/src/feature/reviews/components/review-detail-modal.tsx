@@ -5,13 +5,19 @@ import {
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useReviewDetailQuery, useReviewModeration } from "../hooks/use-reviews";
-import { formatReviewDate, getReviewError } from "../review-utils";
+import { describeReviewCriterion, formatReviewDate, getReviewError } from "../review-utils";
 import type { ReviewPerson } from "../types";
 import ReviewAnalysis from "./review-analysis";
 import ReviewHistory from "./review-history";
 import ReviewMediaList from "./review-media";
 import ReviewModerationForm from "./review-moderation-form";
 import { ReviewError, ReviewRating, ReviewStatusBadge } from "./review-ui";
+
+const criterionFields = [
+  ["attitudeRating", "Thái độ phục vụ"],
+  ["qualityRating", "Chất lượng dịch vụ"],
+  ["speedRating", "Tốc độ thực hiện"],
+] as const;
 
 function PersonField({ label, person, id }: { label: string; person: ReviewPerson | null; id: string }) {
   return (
@@ -27,6 +33,8 @@ export default function ReviewDetailModal({ id, onClose }: { id: string; onClose
   const detail = useReviewDetailQuery(id);
   const moderation = useReviewModeration(id);
   const review = detail.data;
+  const unavailable = !detail.isFetchedAfterMount || !detail.isSuccess;
+  const awaitingVerification = moderation.verification && moderation.verification.result !== "verified";
 
   function close() {
     if (!moderation.isPending()) onClose();
@@ -56,7 +64,7 @@ export default function ReviewDetailModal({ id, onClose }: { id: string; onClose
           {detail.isPending && <div role="status" aria-label="Đang tải chi tiết" className="space-y-3">
             <Skeleton className="h-24 w-full rounded-xl" /><Skeleton className="h-24 w-full rounded-xl" />
           </div>}
-          {detail.error && (
+          {detail.error && !awaitingVerification && (
             <ReviewError message={getReviewError(detail.error, "Không thể tải chi tiết đánh giá.")} onRetry={() => void detail.refetch()} />
           )}
           {review && (
@@ -83,13 +91,26 @@ export default function ReviewDetailModal({ id, onClose }: { id: string; onClose
               <section className="space-y-2 rounded-xl border border-slate-200 p-4">
                 <h3 className="text-[13px] font-semibold text-slate-900">Nội dung đánh giá</h3>
                 <ReviewRating rating={review.rating} />
+                <dl className="grid gap-2 rounded-lg bg-slate-50 px-3 py-2 text-[12px] sm:grid-cols-3">
+                  {criterionFields.map(([field, title]) => {
+                    const { label, color } = describeReviewCriterion(review[field]);
+                    return (
+                      <div key={field}>
+                        <dt className="text-slate-600">{title}</dt>
+                        <dd className={`font-medium ${color}`}>{label}</dd>
+                      </div>
+                    );
+                  })}
+                </dl>
                 <p className="wrap-anywhere whitespace-pre-wrap text-[13px] text-slate-700">{review.comment || "Không có nhận xét"}</p>
                 <ReviewMediaList media={review.media} />
               </section>
-              <ReviewAnalysis key={JSON.stringify([review.rating, review.comment])} rating={review.rating} comment={review.comment} disabled={detail.isError || moderation.pending} />
+              <ReviewAnalysis key={JSON.stringify([review.rating, review.comment])} rating={review.rating} comment={review.comment} disabled={unavailable || moderation.pending} />
               <ReviewHistory review={review} />
-              <ReviewModerationForm currentStatus={review.status} moderation={moderation} unavailable={detail.isError} />
             </>
+          )}
+          {(review || awaitingVerification) && (
+            <ReviewModerationForm review={review} moderation={moderation} unavailable={unavailable} />
           )}
         </div>
       </DialogContent>

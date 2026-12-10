@@ -34,6 +34,7 @@ export default function ReviewManagement() {
   const meta = list.data?.meta;
   const lastPage = Math.max(1, meta?.totalPages ?? 1);
   const outOfRange = !isDebouncing && !list.isPlaceholderData && list.isSuccess && meta?.page === page && page > lastPage;
+  const changingResults = isDebouncing || list.isPlaceholderData || outOfRange;
   if (outOfRange) setPage(lastPage);
 
   function reset() {
@@ -59,8 +60,8 @@ export default function ReviewManagement() {
           setPage(1);
         }} />
         {list.error && <ReviewError message={getReviewError(list.error, "Không thể tải danh sách đánh giá.")} onRetry={() => void list.refetch()} />}
-        {(!list.error || list.data) && <ReviewTable rows={list.data?.data ?? []} loading={list.isPending || outOfRange} updating={isDebouncing || list.isFetching} onOpen={setSelectedId} />}
-        {meta && !outOfRange && <ReviewPagination meta={meta} pending={isDebouncing || list.isPlaceholderData} onPage={setPage} />}
+        {(!list.error || list.data) && <ReviewTable rows={list.data?.data ?? []} loading={list.isPending || outOfRange} updating={list.isFetching} changingResults={changingResults} onOpen={setSelectedId} />}
+        {meta && !outOfRange && <ReviewPagination meta={meta} pending={changingResults} onPage={setPage} />}
       </section>
       {selectedId && <ReviewDetailModal key={selectedId} id={selectedId} onClose={() => setSelectedId(null)} />}
     </div>

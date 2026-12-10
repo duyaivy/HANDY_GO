@@ -32,6 +32,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
@@ -91,5 +92,59 @@ describe("Proxy quản lý đánh giá", () => {
     const response = await detail(new Request(`${origin}/api/reviews/${id}`), context);
     expect(response.status).toBe(status);
     expect(await response.json()).toEqual(backendError);
+  });
+
+  it.each([401, 403, 503])("giữ HTTP %s và thay nội dung HTML hoặc rỗng bằng JSON an toàn", async (status) => {
+    for (const body of ["<html>internal details</html>", null]) {
+      fetchMock.mockResolvedValueOnce(new Response(body, { status }));
+      const response = await list(new Request(`${origin}/api/reviews`));
+      expect(response.status).toBe(status);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      const payload = await response.json();
+      expect(payload.message).toEqual(expect.any(String));
+      expect(payload.message).not.toContain("internal details");
+    }
+  });
+
+  it.each([204, 205, 304])("giữ HTTP %s với body rỗng", async (status) => {
+    fetchMock.mockResolvedValueOnce(new Response(null, { status }));
+    const response = await list(new Request(`${origin}/api/reviews`));
+    expect(response.status).toBe(status);
+    expect(await response.text()).toBe("");
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+  });
+
+  it("trả 502 cho dữ liệu thành công không phải JSON", async () => {
+    fetchMock.mockResolvedValueOnce(new Response("<html>internal details</html>"));
+    const response = await list(new Request(`${origin}/api/reviews`));
+    expect(response.status).toBe(502);
+    expect(await response.text()).not.toContain("internal details");
+  });
+
+  it("trả 504 khi upstream kiểm duyệt hết thời gian chờ", async () => {
+    const timeout = new AbortController();
+    const schedule = vi.spyOn(AbortSignal, "timeout").mockReturnValue(timeout.signal);
+    fetchMock.mockImplementationOnce(async (_, options) => {
+      timeout.abort(new DOMException("Deadline", "TimeoutError"));
+      options?.signal?.throwIfAborted();
+      throw new Error("Upstream vẫn chưa bị hủy");
+    });
+    const response = await moderate(writeRequest(`/${id}/moderate`, "PATCH", "{}"), context);
+    expect(schedule).toHaveBeenCalledWith(15_000);
+    expect(response.status).toBe(504);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+  });
+
+  it("hủy upstream khi client ngắt kết nối và trả 499", async () => {
+    const client = new AbortController();
+    fetchMock.mockImplementationOnce(async (_, options) => {
+      client.abort();
+      options?.signal?.throwIfAborted();
+      throw new Error("Upstream vẫn chưa bị hủy");
+    });
+    const response = await list(new Request(`${origin}/api/reviews`, { signal: client.signal }));
+    expect(response.status).toBe(499);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(await response.text()).toBe("");
   });
 });
