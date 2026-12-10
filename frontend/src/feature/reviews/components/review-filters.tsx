@@ -40,12 +40,27 @@ export default function ReviewFilterPanel({ filters, search, onSearch, onChange,
           <RotateCcw aria-hidden="true" className="size-3.5" /> Đặt lại bộ lọc
         </button>
       </div>
-      <label className="relative block">
-        <span className="sr-only">Tìm kiếm đánh giá</span>
-        <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-slate-400" />
-        <input type="search" value={search} onChange={(event) => onSearch(event.target.value)} placeholder="Tìm nhận xét, khách hàng, thợ hoặc ghi chú kiểm duyệt" className={`${fieldClass} h-10 pl-9`} />
-      </label>
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+      <div className="grid grid-cols-2 items-end gap-3 md:grid-cols-4 xl:grid-cols-[minmax(240px,300px)_repeat(4,minmax(0,1fr))]">
+        <label className="relative col-span-2 block w-full min-w-0 max-w-[300px] md:col-span-4 xl:col-span-1">
+          <span className="mb-1 block text-[12px] font-medium text-slate-600">
+            Tìm kiếm
+          </span>
+
+          <span className="relative block">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-slate-400"
+            />
+
+            <input
+              type="search"
+              value={search}
+              onChange={(event) => onSearch(event.target.value)}
+              placeholder="Tìm kiếm đánh giá..."
+              className={`${fieldClass} h-10 pl-9`}
+            />
+          </span>
+        </label>
         <ReviewSelect label="Trạng thái" value={filters.status ?? ""} onChange={(event) => onChange({ status: (event.target.value || undefined) as ReviewStatus | undefined })}>
           <option value="">Tất cả</option>
           {Object.entries(STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}

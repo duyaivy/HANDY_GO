@@ -8,7 +8,6 @@ import type { ReviewFilters } from "../types";
 import ReviewDetailModal from "./review-detail-modal";
 import ReviewFilterPanel from "./review-filters";
 import ReviewPagination from "./review-pagination";
-import ReviewStats from "./review-stats";
 import ReviewTable from "./review-table";
 import { ReviewError } from "./review-ui";
 
@@ -50,7 +49,7 @@ export default function ReviewManagement() {
         <h1 className="text-xl font-semibold tracking-tight text-[#0F172A] sm:text-[24px]">Quản lý đánh giá</h1>
         <p className="mt-1 text-[14px] text-[#64748B]">Theo dõi và kiểm duyệt đánh giá của khách hàng về chất lượng dịch vụ.</p>
       </header>
-      <ReviewStats />
+
       <section className="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <ReviewFilterPanel filters={filters} search={search} onReset={reset} onSearch={(value) => {
           setSearch(value);

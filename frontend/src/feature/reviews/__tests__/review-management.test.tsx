@@ -57,9 +57,6 @@ beforeEach(() => {
   patchFailure = undefined;
   requests.mockReset().mockImplementation(async (input, init) => {
     const url = new URL(String(input), "http://localhost");
-    if (url.pathname === "/api/reviews/stats") {
-      return ok({ total: 27, byStatus: { published: current.status === "hidden" ? 11 : 12, hidden: current.status === "hidden" ? 6 : 5, flagged: 7, removed: 3 } });
-    }
     if (url.pathname === "/api/reviews/analyze") return analysisError ? error(analysisError) : ok(analysis);
     if (url.pathname === detailPath) return detailReply ?? (detailError ? error(detailError) : ok({ ...current, workerProfile: null }));
     if (url.pathname === `${detailPath}/moderate`) {
@@ -130,15 +127,16 @@ function deferredReply() {
 }
 
 describe("Quản lý đánh giá", () => {
-  it("hiển thị đúng bốn cột và thống kê toàn hệ thống", async () => {
+  it("hiển thị đúng bốn cột và ô tìm kiếm trên trang danh sách", async () => {
     mount();
     const table = await screen.findByRole("table");
     expect(within(table).getAllByRole("columnheader").map((item) => item.textContent))
       .toEqual(["Khách hàng / Thợ", "Đánh giá", "Ngày đánh giá", "Trạng thái"]);
     expect(await screen.findByText("Thợ đến trễ")).toBeVisible();
     expect(screen.getByText("Thợ Sửa", { exact: false })).toBeVisible();
-    const stats = within(screen.getByRole("region", { name: "Thống kê đánh giá" }));
-    for (const count of ["27", "12", "7", "8"]) expect(stats.getByText(count)).toBeVisible();
+    expect(screen.getByRole("searchbox", { name: "Tìm kiếm" })).toBeVisible();
+    expect(screen.getByText("Hiển thị 1–10 trong 27 đánh giá")).toBeVisible();
+    expect(screen.queryByRole("region", { name: "Thống kê đánh giá" })).not.toBeInTheDocument();
   });
 
   it("gửi bộ lọc, giá trị false, sắp xếp và trang tới Backend rồi đặt lại", async () => {
@@ -162,11 +160,11 @@ describe("Quản lý đánh giá", () => {
     await waitFor(() => expect(latestListQuery()).toEqual({ page: "1", limit: "10", sortBy: "newest" }));
   });
 
-  it("giữ số liệu toàn hệ thống khi danh sách trống", async () => {
+  it("hiển thị danh sách trống và khóa phân trang khi không có kết quả", async () => {
     empty = true;
     mount();
     expect(await screen.findByText("Không tìm thấy đánh giá nào")).toBeVisible();
-    expect(await screen.findByText("27")).toBeVisible();
+    expect(screen.getByText("0 đánh giá")).toBeVisible();
     expect(screen.getByRole("button", { name: "Trang sau" })).toBeDisabled();
   });
 
@@ -333,11 +331,10 @@ describe("Quản lý đánh giá", () => {
     expect(confirm).toBeEnabled();
   });
 
-  it("chặn gửi trùng và đóng modal, sau đó cập nhật chi tiết, danh sách và thống kê", async () => {
+  it("chặn gửi trùng và đóng modal, sau đó cập nhật chi tiết và danh sách", async () => {
     let finish!: (response: Response) => void;
     patchReply = new Promise((resolve) => { finish = resolve; });
     mount();
-    const stats = within(screen.getByRole("region", { name: "Thống kê đánh giá" }));
     const table = within(screen.getByRole("table"));
     const dialog = await openReview();
     fireEvent.change(await dialog.findByLabelText("Trạng thái mới"), { target: { value: "hidden" } });
@@ -357,8 +354,7 @@ describe("Quản lý đánh giá", () => {
     await waitFor(() => expect(dialog.getAllByText("Đã ẩn").length).toBeGreaterThan(0));
     expect(await dialog.findByText("Đã đối chiếu")).toBeVisible();
     expect(dialog.getByText("Spam, seeding, buff sao")).toBeVisible();
-    expect(await stats.findByText("11")).toBeInTheDocument();
-    expect(table.getByText("Đã ẩn")).toBeInTheDocument();
+    expect(await table.findByText("Đã ẩn")).toBeInTheDocument();
     expect(screen.getByRole("dialog")).toBeVisible();
   });
 
