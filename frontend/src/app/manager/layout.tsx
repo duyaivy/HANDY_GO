@@ -275,7 +275,7 @@ export default function ManageLayout({ children }: ManageLayoutProps) {
             className={menuClass(activeItem === "reviews")}
           >
             <Star size={17} />
-            <span>Đánh giá</span>
+            <span>Quản lý đánh giá</span>
           </button>
 
           <button
