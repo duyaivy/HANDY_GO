@@ -3,6 +3,7 @@ import { Text } from 'react-native';
 import { walletQueryKeys } from '@/features/wallet/hooks/wallet-query-keys';
 import { queryClient } from '@/lib/api/query-client';
 import { cleanup, render, screen } from '@/lib/test-utils';
+import { ApiError } from '@/services/api/api-error';
 import { AuthApi } from '@/services/auth/auth-api';
 import { useAuthStore } from '@/stores/use-auth-store';
 import { RoleGuard } from '../role-guard';
@@ -30,7 +31,8 @@ afterEach(async () => {
   useAuthStore.setState({
     user: null,
     isAuthenticated: false,
-    isHydrated: true,
+    isHydrated: false,
+    hydrationError: null,
   });
 });
 
@@ -66,58 +68,39 @@ describe('secure Token Storage & Auth Store', () => {
     expect(state.user?.roles).toContain('Customer');
   });
 
-  it('clears invalid token during hydration if getMe and refresh both fail', async () => {
+  it('clears rejected session and private data when the server returns 401', async () => {
     await setToken({ access: 'expired_access', refresh: 'expired_refresh' });
-    jest.spyOn(AuthApi, 'getMe').mockRejectedValue(new Error('Unauthorized'));
-    jest.spyOn(AuthApi, 'refresh').mockRejectedValue(new Error('Refresh failed'));
+    queryClient.setQueryData(walletQueryKeys.me(), { balance: '50000' });
+    jest.spyOn(AuthApi, 'getMe').mockRejectedValue(new ApiError('AUTH_ERROR', 'Unauthorized', { statusCode: 401 }));
 
     await useAuthStore.getState().hydrate();
 
-    const state = useAuthStore.getState();
-    expect(state.isAuthenticated).toBe(false);
-    expect(state.user).toBeNull();
+    expect(useAuthStore.getState().isAuthenticated).toBe(false);
+    expect(useAuthStore.getState().hydrationError).toBeNull();
     expect(getToken()).toBeNull();
+    expect(queryClient.getQueryData(walletQueryKeys.me())).toBeUndefined();
   });
 
-  it('recovers session during hydration if access token expired but refresh token is valid', async () => {
-    await setToken({ access: 'expired_access', refresh: 'valid_refresh' });
-
-    let getMeCount = 0;
-    jest.spyOn(AuthApi, 'getMe').mockImplementation(async () => {
-      getMeCount++;
-      if (getMeCount === 1) {
-        throw new Error('Unauthorized');
-      }
-      return {
+  it('keeps the token on a timeout and verifies it once the server is reachable', async () => {
+    await setToken({ access: 'access', refresh: 'refresh' });
+    jest.spyOn(AuthApi, 'getMe')
+      .mockRejectedValueOnce(new ApiError('TIMEOUT_ERROR', 'Timed out'))
+      .mockResolvedValueOnce({
         statusCode: 200,
         message: 'OK',
-        data: {
-          id: 'user-recovered',
-          phone: '+84912345678',
-          email: 'recovered@example.com',
-          roles: ['Customer'],
-          permissions: ['profile:read'],
-        },
-      };
-    });
-
-    jest.spyOn(AuthApi, 'refresh').mockResolvedValue({
-      statusCode: 200,
-      message: 'Refreshed',
-      data: {
-        accessToken: 'rotated_access_token',
-        refreshToken: 'rotated_refresh_token',
-        expiresIn: 300,
-      },
-    });
+        data: { id: 'recovered-user', phone: '', email: '', roles: ['Customer'], permissions: [] },
+      });
 
     await useAuthStore.getState().hydrate();
 
-    const state = useAuthStore.getState();
-    expect(state.isAuthenticated).toBe(true);
-    expect(state.user?.id).toBe('user-recovered');
-    expect(getToken()?.access).toBe('rotated_access_token');
-    expect(getToken()?.refresh).toBe('rotated_refresh_token');
+    expect(useAuthStore.getState().isAuthenticated).toBe(false);
+    expect(useAuthStore.getState().hydrationError).toBe('NETWORK_ERROR');
+    expect(getToken()?.refresh).toBe('refresh');
+
+    await useAuthStore.getState().hydrate();
+
+    expect(useAuthStore.getState().user?.id).toBe('recovered-user');
+    expect(useAuthStore.getState().hydrationError).toBeNull();
   });
 
   it('clears session on logout', async () => {
