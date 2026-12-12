@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { Alert } from 'react-native';
+import { useCatalog } from '@/features/catalog/hooks/use-catalog';
+import { useConnectivity } from '@/lib/network/connectivity';
 import { cleanup, fireEvent, render, screen, waitFor } from '@/lib/test-utils';
 import { DeviceLocationService } from '@/services/location/device-location';
 import { MapboxService } from '@/services/map/mapbox-service';
@@ -10,6 +13,8 @@ let mockRouteParams: { editRegistrationId?: string; registrationData?: string } 
 const mockPush = jest.fn();
 const mockBack = jest.fn();
 const mockReplace = jest.fn();
+
+jest.mock('@/features/catalog/hooks/use-catalog');
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({
@@ -23,6 +28,7 @@ jest.mock('expo-router', () => ({
 
 afterEach(() => {
   cleanup();
+  useConnectivity.setState({ connected: undefined });
   jest.clearAllMocks();
   useAuthStore.setState({
     user: null,
@@ -45,42 +51,27 @@ describe('workerRegisterServiceScreen (Step-by-Step Flow)', () => {
       },
     });
 
-    jest.spyOn(WorkersApi, 'getCategories').mockResolvedValue({
-      statusCode: 200,
-      message: 'OK',
-      data: [
-        {
-          id: 'cat-dien-lanh',
-          name: 'Điện Lạnh',
-          description: 'Sửa máy lạnh tủ lạnh',
-          imageUrl: 'https://sample.com/dienlanh.jpg',
-        },
-        {
-          id: 'cat-dien-nuoc',
-          name: 'Điện Nước',
-          description: 'Sửa đường điện đường nước',
-          imageUrl: 'https://sample.com/diennuoc.jpg',
-        },
-      ],
-    });
+    const common = { isActive: true as const, createdAt: '', updatedAt: '' };
+    const category = { id: 'cat-dien-lanh', name: 'Điện Lạnh', imageUrl: 'https://sample.com/dienlanh.jpg' };
 
-    jest.spyOn(WorkersApi, 'getServices').mockResolvedValue({
-      statusCode: 200,
-      message: 'OK',
-      data: [
-        {
-          id: 'svc-vesinh',
-          categoryId: 'cat-dien-lanh',
-          name: 'Vệ sinh máy lạnh',
-          description: 'Vệ sinh lưới lọc dàn lạnh',
-        },
-        {
-          id: 'svc-suadien',
-          categoryId: 'cat-dien-lanh',
-          name: 'Sửa bo mạch máy giặt',
-          description: 'Sửa bo công suất',
-        },
-      ],
+    jest.mocked(useCatalog).mockReturnValue({
+      data: {
+        schemaVersion: 1,
+        syncedAt: 1,
+        categories: [
+          { ...common, ...category, parentId: null, description: 'Sửa máy lạnh tủ lạnh' },
+          { ...common, id: 'cat-dien-nuoc', name: 'Điện Nước', parentId: null, imageUrl: null, description: 'Sửa đường điện đường nước' },
+        ],
+        services: [
+          { ...common, id: 'svc-vesinh', name: 'Vệ sinh máy lạnh', categoryId: category.id, category, iconUrl: null, description: 'Vệ sinh lưới lọc dàn lạnh' },
+          { ...common, id: 'svc-suadien', name: 'Sửa bo mạch máy giặt', categoryId: category.id, category, iconUrl: null, description: 'Sửa bo công suất' },
+        ],
+      },
+      isLoading: false,
+      isUnavailable: false,
+      isRefreshing: false,
+      isUsingSavedData: false,
+      refresh: jest.fn(),
     });
 
     jest.spyOn(WorkersApi, 'uploadEvidenceFile').mockResolvedValue({
@@ -264,7 +255,14 @@ describe('workerRegisterServiceScreen (Step-by-Step Flow)', () => {
       expect(screen.getByTestId('evidence-item-0')).toBeOnTheScreen();
     });
 
-    // Submit form
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    useConnectivity.setState({ connected: false });
+    fireEvent.press(screen.getByTestId('submit-service-registration-btn'));
+    expect(alert).toHaveBeenCalledWith('Cần kết nối mạng', expect.any(String));
+    expect(submitSpy).not.toHaveBeenCalled();
+    alert.mockRestore();
+
+    useConnectivity.setState({ connected: true });
     fireEvent.press(screen.getByTestId('submit-service-registration-btn'));
 
     await waitFor(() => {
