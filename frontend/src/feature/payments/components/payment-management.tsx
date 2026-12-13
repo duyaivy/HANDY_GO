@@ -32,12 +32,12 @@ import { PAYMENT_ID_PATTERN } from "../schemas/payment.schema";
 import type { PaymentMethod, PaymentStatus } from "../types";
 
 import PaymentDetailModal from "./payment-detail-modal";
-import MultiStatusSelect from "./multi-status-select";
+import MultiSelectDropdown from "@/components/ui/multi-select-dropdown";
+import PageSizeSelect from "@/components/ui/page-size-select";
 import PaymentTable from "./payment-table";
 
 // ===================== CONSTANTS =====================
 
-const PAGE_SIZE_OPTIONS = [5, 10, 20, 50, 100];
 
 const SELECT_CLASS =
   "h-11 w-full min-w-0 appearance-none truncate rounded-xl border border-slate-200 bg-white pl-3 pr-8 text-sm text-slate-700 outline-none focus:border-[#FF5E14] focus:ring-2 focus:ring-[#FF5E14]/20";
@@ -216,17 +216,6 @@ export default function PaymentManagement() {
     setPage(1);
   }
 
-  function handleLimitChange(event: React.ChangeEvent<HTMLSelectElement>) {
-    const nextLimit = Number(event.target.value);
-
-    if (!PAGE_SIZE_OPTIONS.includes(nextLimit)) {
-      return;
-    }
-
-    setLimit(nextLimit);
-    setPage(1);
-  }
-
   function changePage(nextPage: number) {
     if (
       nextPage < 1 ||
@@ -317,8 +306,8 @@ export default function PaymentManagement() {
         {/* HEADER */}
 
         <div className="space-y-4 border-b border-slate-100 p-4 sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
+          <div className="flex items-start justify-between gap-2 sm:gap-3">
+            <div className="min-w-0">
               <h2
                 id="payment-list-title"
                 className="text-[16px] font-semibold text-[#0F172A]"
@@ -348,8 +337,12 @@ export default function PaymentManagement() {
               onClick={resetFilters}
             >
               <RotateCcw data-icon="inline-start" />
-              Xóa lọc
+              <span className="sr-only sm:not-sr-only">Xóa lọc</span>
             </Button>
+            {!exactId && <PageSizeSelect value={limit} onChange={(size) => {
+              setLimit(size);
+              setPage(1);
+            }} />}
           </div>
 
           {/* ===================== FILTERS ===================== */}
@@ -413,8 +406,10 @@ export default function PaymentManagement() {
 
             {/* STATUS */}
 
-            <MultiStatusSelect
-              ariaLabel="Trạng thái giao dịch"
+            <MultiSelectDropdown
+              label="Trạng thái giao dịch"
+              placeholder="Tất cả trạng thái"
+              size="lg"
               value={statuses}
               options={Object.entries(PAYMENT_STATUSES).map(
                 ([value, { label }]) => ({
@@ -470,7 +465,7 @@ export default function PaymentManagement() {
         {!exactId && !resultsError && (
           <div className="border-t border-slate-100 px-3 py-4 sm:px-6">
             <div className="flex flex-col items-center justify-between gap-3 text-[13px] text-[#64748B] xl:flex-row">
-              {/* TOTAL & LIMIT */}
+              {/* TOTAL */}
 
               <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4">
                 <span>· Tổng {total} giao dịch</span>
@@ -478,49 +473,6 @@ export default function PaymentManagement() {
                 {listQuery.isFetching && !listQuery.isPending && (
                   <span>· Đang cập nhật...</span>
                 )}
-
-                {/* LIMIT SELECT */}
-
-                <div className="flex items-center gap-2">
-                  <label
-                    htmlFor="payment-page-limit"
-                    className="whitespace-nowrap text-[12px] text-[#64748B]"
-                  >
-                    Số dòng/trang
-                  </label>
-
-                  <div className="relative">
-                    <select
-                      id="payment-page-limit"
-                      value={limit}
-                      onChange={handleLimitChange}
-                      className={`
-                        h-9 min-w-[74px]
-                        appearance-none rounded-lg
-                        border border-slate-200
-                        bg-white py-1.5 pl-3 pr-8
-                        text-[13px] font-medium
-                        text-slate-700 outline-none
-                        transition-colors
-                        focus:border-[#FF5E14]
-                        focus:ring-1 focus:ring-[#FF5E14]
-                        ${FOCUS_RING}
-                      `}
-                    >
-                      {PAGE_SIZE_OPTIONS.map((size) => (
-                        <option key={size} value={size}>
-                          {size}
-                        </option>
-                      ))}
-                    </select>
-
-                    <ChevronDown
-                      size={14}
-                      aria-hidden="true"
-                      className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400"
-                    />
-                  </div>
-                </div>
               </div>
 
               {/* PAGE NAVIGATION */}

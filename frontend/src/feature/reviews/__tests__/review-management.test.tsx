@@ -170,6 +170,50 @@ describe("Quản lý đánh giá", () => {
     expect(screen.getByLabelText("Trang 2")).toHaveAttribute("aria-current");
   });
 
+  it("changes page size from page two without losing the search or filters", async () => {
+    mount();
+    await screen.findByText("Thợ đến trễ");
+    fireEvent.change(screen.getByRole("searchbox", { name: "Tìm kiếm" }), { target: { value: "thợ" } });
+    await choose("Trạng thái", "Nghi vấn");
+    await waitFor(() => expect(latestListQuery()).toMatchObject({ page: "1", limit: "10", search: "thợ", status: "flagged" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Trang sau" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Trang sau" }));
+    await waitFor(() => expect(latestListQuery().page).toBe("2"));
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Số bản ghi mỗi trang" }), { target: { value: "20" } });
+    await waitFor(() => expect(latestListQuery()).toMatchObject({ page: "1", limit: "20", search: "thợ", status: "flagged" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Đặt lại bộ lọc" }));
+    await waitFor(() => expect(latestListQuery()).toEqual({ page: "1", limit: "20", sortBy: "newest" }));
+  });
+
+  it("hiển thị số lượng lựa chọn, Chọn tất cả / Bỏ chọn tất cả và gửi nhiều giá trị lên API", async () => {
+    const user = userEvent.setup();
+    mount();
+    await screen.findByText("Thợ đến trễ");
+    const trigger = screen.getByRole("button", { name: "Số sao" });
+
+    await user.click(trigger);
+    await user.click(screen.getByRole("checkbox", { name: "5 sao" }));
+    await waitFor(() => expect(latestListQuery().rating).toBe("5"));
+    expect(trigger).toHaveTextContent("5 sao");
+    await user.click(screen.getByRole("checkbox", { name: "4 sao" }));
+    await waitFor(() => {
+      const params = new URL(String(requests.mock.calls.at(-1)?.[0]), "http://localhost").searchParams;
+      expect(params.getAll("rating")).toEqual(["5", "4"]);
+    });
+    expect(trigger).toHaveTextContent("2 lựa chọn");
+    expect(screen.getByRole("checkbox", { name: "5 sao" })).toBeChecked();
+
+    await user.click(screen.getByRole("button", { name: "Chọn tất cả" }));
+    expect(trigger).toHaveTextContent("5 lựa chọn");
+    await user.click(screen.getByRole("button", { name: "Bỏ chọn tất cả" }));
+    expect(trigger).toHaveTextContent("Tất cả");
+
+    await user.click(screen.getByRole("heading", { name: "Quản lý đánh giá" }));
+    expect(screen.queryByRole("checkbox", { name: "5 sao" })).not.toBeInTheDocument();
+  });
+
   it("hiển thị đúng bảy cột, nút sắp xếp mặc định và ô tìm kiếm trên trang danh sách", async () => {
     mount();
     const table = await screen.findByRole("table");
@@ -181,8 +225,8 @@ describe("Quản lý đánh giá", () => {
     expect(within(table).getByText("Chưa từng kiểm duyệt")).toBeVisible();
     expect(screen.getByRole("button", { name: "↓ Mới nhất" })).toBeVisible();
     expect(screen.getByRole("searchbox", { name: "Tìm kiếm" })).toBeVisible();
-    expect(screen.getByText("· Tổng 27 đánh giá")).toBeVisible();
-    expect(screen.getByLabelText("Số dòng/trang")).toHaveValue("10");
+    expect(screen.getByText("Hiển thị 1–10 trong 27 đánh giá")).toBeVisible();
+    expect(screen.getByLabelText("Số bản ghi mỗi trang")).toHaveValue("10");
     expect(screen.queryByRole("region", { name: "Thống kê đánh giá" })).not.toBeInTheDocument();
   });
 
@@ -191,8 +235,8 @@ describe("Quản lý đánh giá", () => {
     await screen.findByText("Thợ đến trễ");
     fireEvent.click(screen.getByRole("button", { name: "Trang sau" }));
     await waitFor(() => expect(latestListQuery().page).toBe("2"));
-    await waitFor(() => expect(screen.getByLabelText("Số dòng/trang")).toBeEnabled());
-    select("Số dòng/trang", "50");
+    await waitFor(() => expect(screen.getByLabelText("Số bản ghi mỗi trang")).toBeEnabled());
+    select("Số bản ghi mỗi trang", "50");
     select("Kiểm duyệt", "false");
     await choose("Dịch vụ", "Sửa điện", "Sửa nước");
     await choose("Số sao", "5 sao", "3 sao");
@@ -215,7 +259,7 @@ describe("Quản lý đánh giá", () => {
     empty = true;
     mount();
     expect(await screen.findByText("Không tìm thấy đánh giá nào")).toBeVisible();
-    expect(screen.getByText("· Tổng 0 đánh giá")).toBeVisible();
+    expect(screen.getByText("0 đánh giá")).toBeVisible();
     expect(screen.getByRole("button", { name: "Trang sau" })).toBeDisabled();
   });
 

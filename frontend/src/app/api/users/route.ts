@@ -22,6 +22,7 @@ export async function GET(request: NextRequest) {
     const endpoint = new URL(`${API_ENDPOINT.replace(/\/$/, "")}/admin/users`);
 
     searchParams.forEach((value, key) => {
+      if (key === "status" && !value) return;
       endpoint.searchParams.append(key, value);
     });
 

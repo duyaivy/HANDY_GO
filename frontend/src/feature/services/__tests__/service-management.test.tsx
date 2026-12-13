@@ -1,6 +1,6 @@
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { HttpError } from "@/shared/api/http";
 import { ServiceCategory, ServiceItem } from "../types";
@@ -17,6 +17,7 @@ const {
   mockDetailApi,
   mockUploadMutateAsync,
   mockUseCategoryDetailQuery,
+  mockUseCategoryListQuery,
   mockUseServiceListQuery,
   mockUseServiceDetailQuery,
   mockToastError,
@@ -29,6 +30,7 @@ const {
   mockDetailApi: vi.fn(),
   mockUploadMutateAsync: vi.fn(),
   mockUseCategoryDetailQuery: vi.fn(),
+  mockUseCategoryListQuery: vi.fn(),
   mockUseServiceListQuery: vi.fn(),
   mockUseServiceDetailQuery: vi.fn(),
   mockToastError: vi.fn(),
@@ -51,21 +53,13 @@ vi.mock("../hooks/use-service-query-config", () => ({
   useServiceQueryConfig: () => ({
     page: "1",
     limit: "10",
-    search: "",
+    search: new URLSearchParams(window.location.search).get("search") ?? "",
+    categoryId: new URLSearchParams(window.location.search).getAll("categoryId"),
   }),
 }));
 
 vi.mock("@/feature/catagories/hooks/use-categories", () => ({
-  useCategoryListQuery: () => ({
-    isPending: false,
-    dataUpdatedAt: 0,
-    data: {
-      data: [
-        { id: "cat-1", name: "Điện lạnh" },
-        { id: "cat-2", name: "Điện nước" },
-      ],
-    },
-  }),
+  useCategoryListQuery: mockUseCategoryListQuery,
   useCategoryDetailQuery: mockUseCategoryDetailQuery,
 }));
 
@@ -184,6 +178,11 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
     mockUploadMutateAsync.mockReset();
     mockToastError.mockReset();
     mockRouterReplace.mockReset();
+    mockUseCategoryListQuery.mockReturnValue({
+      isPending: false,
+      dataUpdatedAt: 0,
+      data: { data: [{ id: "cat-1", name: "Điện lạnh" }, { id: "cat-2", name: "Điện nước" }] },
+    });
     mockUseServiceListQuery.mockReturnValue({
       isPending: false,
       isError: false,
@@ -211,6 +210,69 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
   });
 
   describe("ServiceTable & DetailServiceModal display", () => {
+    it("changes page size in the URL and preserves repeated category filters", () => {
+      const previousUrl = window.location.href;
+      window.history.replaceState(null, "", "?page=3&search=May&categoryId=cat-1&categoryId=cat-2&isActive=true");
+      try {
+        renderWithQueryClient(<ServiceTable />);
+        fireEvent.change(screen.getByRole("combobox", { name: "Số bản ghi mỗi trang" }), { target: { value: "50" } });
+        const query = new URLSearchParams(window.location.search);
+        expect(query.getAll("categoryId")).toEqual(["cat-1", "cat-2"]);
+        expect(Object.fromEntries(query)).toMatchObject({ page: "1", limit: "50", search: "May", isActive: "true" });
+      } finally {
+        window.history.replaceState(null, "", previousUrl);
+      }
+    });
+
+    it("uses bounded pagination and retains the selected service filters", () => {
+      mockUseServiceListQuery.mockReturnValue({
+        data: { data: [configuredService], meta: { page: 1, limit: 10, total: 1000, totalPages: 100 } },
+      });
+      const previousUrl = window.location.href;
+      window.history.replaceState(null, "", "?search=May&categoryId=cat-1&categoryId=cat-2&isActive=true");
+
+      try {
+        renderWithQueryClient(<ServiceTable />);
+        const pagination = within(screen.getByRole("navigation", { name: "Phân trang dịch vụ" }));
+        expect(pagination.getByRole("button", { name: "Trang trước" })).toBeDisabled();
+        expect(pagination.getByRole("button", { name: "Trang 1" })).toHaveAttribute("aria-current", "page");
+        expect(pagination.getByRole("button", { name: "Trang 100" })).toBeVisible();
+        expect(pagination.queryByRole("button", { name: "Trang 50" })).not.toBeInTheDocument();
+
+        fireEvent.click(pagination.getByRole("button", { name: "Trang sau" }));
+        const query = new URLSearchParams(window.location.search);
+        expect(query.get("page")).toBe("2");
+        expect(query.get("search")).toBe("May");
+        expect(query.get("isActive")).toBe("true");
+        expect(query.getAll("categoryId")).toEqual(["cat-1", "cat-2"]);
+      } finally {
+        window.history.replaceState(null, "", previousUrl);
+      }
+    });
+
+    it("respects the 50-category limit while allowing all categories", () => {
+      const categories = Array.from({ length: 51 }, (_, index) => ({
+        id: `cat-${index + 1}`, name: `Danh mục ${index + 1}`,
+      }));
+      mockUseCategoryListQuery.mockReturnValue({ data: { data: categories } });
+      const previousUrl = window.location.href;
+      const params = new URLSearchParams({ page: "2", search: "Điện" });
+      categories.slice(0, 50).forEach(({ id }) => params.append("categoryId", id));
+      window.history.replaceState(null, "", `?${params}`);
+
+      try {
+        renderWithQueryClient(<ServiceTable />);
+        fireEvent.click(screen.getByRole("button", { name: "Danh mục dịch vụ" }));
+        expect(screen.getByRole("checkbox", { name: "Danh mục 51" })).toBeDisabled();
+        expect(screen.getByRole("checkbox", { name: "Danh mục 50" })).toBeChecked();
+        fireEvent.click(screen.getByRole("button", { name: "Chọn tất cả" }));
+        expect(Object.fromEntries(new URLSearchParams(window.location.search)))
+          .toEqual({ page: "1", search: "Điện" });
+      } finally {
+        window.history.replaceState(null, "", previousUrl);
+      }
+    });
+
     it("displays VND prices, Chưa cấu hình for null, and Giá không hợp lệ for out-of-range legacy data across table and cards", () => {
       renderWithQueryClient(<ServiceTable />);
 

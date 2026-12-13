@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { usePathname, useRouter } from "next/navigation";
+import MultiSelectDropdown from "@/components/ui/multi-select-dropdown";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -24,16 +24,9 @@ import {
   Pencil,
   Wrench,
 } from "lucide-react";
+import AdminPagination from "@/components/ui/admin-pagination";
+import PageSizeSelect from "@/components/ui/page-size-select";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Pagination,
-  PaginationContent,
-  PaginationItem,
-  PaginationLink,
-  PaginationNext,
-  PaginationPrevious,
-  PaginationEllipsis,
-} from "@/components/ui/pagination";
 
 import { ServiceCategory, ServiceItem } from "../types";
 import {
@@ -46,6 +39,9 @@ import {
 import AddServiceModal from "./add-service";
 import EditServiceModal from "./edit-service";
 import DetailServiceModal from "./detail-service";
+
+// The catalog API accepts up to 50 category IDs per list request.
+const MAX_SERVICE_CATEGORY_IDS = 50;
 
 type ModalMode = "add" | "edit" | "detail" | null;
 
@@ -67,19 +63,17 @@ function PriceDisplayText({ value }: { value?: string | null }) {
 }
 
 export default function ServiceTable() {
-  const router = useRouter();
   const queryClient = useQueryClient();
   const updateServiceStatus = useUpdateServiceStatusMutation();
   const deleteService = useDeleteServiceMutation();
-  const pathname = usePathname();
   const queryConfig = useServiceQueryConfig();
-  const page = Math.max(1, Number(queryConfig.page) || 1);
   const limit = Math.max(1, Number(queryConfig.limit) || 5);
 
   const {
     data: serviceData,
     dataUpdatedAt: serviceListUpdatedAt,
     isPending,
+    isFetching,
     isError,
   } = useServiceListQuery(queryConfig);
   const {
@@ -99,16 +93,8 @@ export default function ServiceTable() {
   const services: ServiceItem[] = serviceData?.data ?? [];
 
   const total = serviceData?.meta.total ?? 0;
-  const totalPages = Math.max(1, serviceData?.meta.totalPages ?? 1);
-  const pageNumbers = Array.from(
-    { length: totalPages },
-    (_, index) => index + 1,
-  ).filter(
-    (number) =>
-      number === 1 || number === totalPages || Math.abs(number - page) <= 1,
-  );
   const [search, setSearch] = useState(queryConfig.search ?? "");
-  const categoryFilter = queryConfig.categoryId ?? "all";
+  const categoryFilter = queryConfig.categoryId ?? [];
   const statusFilter =
     queryConfig.isActive === "true"
       ? "active"
@@ -116,16 +102,17 @@ export default function ServiceTable() {
         ? "disabled"
         : "all";
 
-  const updateQuery = (params: Record<string, string | undefined>) => {
-    const urlParams = new URLSearchParams(window.location.search);
+  const updateQuery = (params: Record<string, string | string[] | undefined>) => {
+    const url = new URL(window.location.href);
     Object.entries(params).forEach(([key, value]) => {
-      if (value) urlParams.set(key, value);
-      else urlParams.delete(key);
+      url.searchParams.delete(key);
+      if (Array.isArray(value)) {
+        value.forEach((item) => url.searchParams.append(key, item));
+      } else if (value) {
+        url.searchParams.set(key, value);
+      }
     });
-    const query = urlParams.toString();
-    router.replace(query ? `${pathname}?${query}` : pathname, {
-      scroll: false,
-    });
+    window.history.replaceState(null, "", url);
   };
 
   useEffect(() => {
@@ -135,7 +122,6 @@ export default function ServiceTable() {
       }
     }, 400);
     return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search, queryConfig.search]);
 
   const [modalMode, setModalMode] = useState<ModalMode>(null);
@@ -332,13 +318,16 @@ export default function ServiceTable() {
       <section className="min-w-0 overflow-visible rounded-2xl border border-slate-200 bg-white shadow-sm">
         {/* SEARCH & FILTERS */}
         <div className="space-y-4 border-b border-slate-100 p-4 sm:p-5">
-          <div>
-            <h2 className="text-base font-bold text-slate-900">
-              Danh sách dịch vụ
-            </h2>
-            <p className="mt-1 text-xs text-slate-500">
-              Tổng cộng {total} dịch vụ
-            </p>
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="text-base font-bold text-slate-900">
+                Danh sách dịch vụ
+              </h2>
+              <p className="mt-1 text-xs text-slate-500">
+                Tổng cộng {total} dịch vụ
+              </p>
+            </div>
+            <PageSizeSelect value={limit} onChange={(size) => updateQuery({ limit: String(size), page: "1" })} />
           </div>
 
           <div className="grid grid-cols-2 gap-2 sm:gap-3 xl:grid-cols-[minmax(200px,1fr)_220px_180px]">
@@ -360,32 +349,14 @@ export default function ServiceTable() {
             </div>
 
             {/* CATEGORY FILTER */}
-            <div className="relative min-w-0">
-              <select
-                value={categoryFilter}
-                onChange={(event: React.ChangeEvent<HTMLSelectElement>) =>
-                  updateQuery({
-                    categoryId:
-                      event.target.value === "all"
-                        ? undefined
-                        : event.target.value,
-                    page: "1",
-                  })
-                }
-                className="w-full min-w-0 appearance-none truncate rounded-lg border border-slate-200 bg-white py-2 pl-2 pr-7 text-xs text-slate-700 outline-none focus:border-orange-400 focus:ring-2 focus:ring-orange-100 sm:pl-3 sm:pr-9 sm:text-sm"
-              >
-                <option value="all">Tất cả danh mục</option>
-                {categories.map((category) => (
-                  <option key={category.id} value={category.id}>
-                    {category.name}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown
-                size={15}
-                className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-slate-400"
-              />
-            </div>
+            <MultiSelectDropdown
+              label="Danh mục dịch vụ"
+              placeholder="Tất cả danh mục"
+              value={categoryFilter}
+              maxSelections={MAX_SERVICE_CATEGORY_IDS}
+              options={categories.map(({ id, name }) => ({ value: id, label: name }))}
+              onChange={(categoryId) => updateQuery({ categoryId, page: "1" })}
+            />
 
             {/* STATUS FILTER */}
             <div className="relative col-span-2 min-w-0 sm:col-span-2 xl:col-span-1">
@@ -450,7 +421,7 @@ export default function ServiceTable() {
               </thead>
               <tbody className="divide-y divide-slate-100 text-[14px]">
                 {isPending || isCategoryPending ? (
-                  Array.from({ length: limit }, (_, index) => (
+                  Array.from({ length: Math.min(limit, 5) }, (_, index) => (
                     <tr key={index}>
                       <td className="px-4 py-4">
                         <Skeleton className="h-5 w-44" />
@@ -728,82 +699,13 @@ export default function ServiceTable() {
             )}
           </div>
         </div>
-        {!isPending && !isError && (
-          <div className="flex flex-col items-center gap-3 border-t border-slate-100 p-3 sm:flex-row sm:justify-between sm:p-5">
-            <p className="text-sm text-slate-500">
-              Hiển thị {total === 0 ? 0 : (page - 1) * limit + 1}
-              {" - "}
-              {Math.min(page * limit, total)} trong tổng số {total} dịch vụ
-            </p>
-            {totalPages > 1 && (
-              <Pagination className="mx-0 w-full justify-center sm:w-auto sm:justify-end">
-                <PaginationContent className="flex-wrap">
-                  <PaginationItem>
-                    <PaginationPrevious
-                      href="#"
-                      aria-disabled={page <= 1}
-                      tabIndex={page <= 1 ? -1 : undefined}
-                      className={
-                        page <= 1
-                          ? "pointer-events-none opacity-40"
-                          : "cursor-pointer"
-                      }
-                      onClick={(event: React.MouseEvent<HTMLAnchorElement>) => {
-                        event.preventDefault();
-                        if (page > 1) updateQuery({ page: String(page - 1) });
-                      }}
-                    />
-                  </PaginationItem>
-                  {pageNumbers.map((number, index) => (
-                    <React.Fragment key={number}>
-                      {index > 0 && number - pageNumbers[index - 1] > 1 && (
-                        <PaginationItem>
-                          <PaginationEllipsis />
-                        </PaginationItem>
-                      )}
-                      <PaginationItem>
-                        <PaginationLink
-                          href="#"
-                          isActive={page === number}
-                          className={
-                            page === number
-                              ? "cursor-pointer border-[#FF5E14] bg-[#FF5E14] text-white hover:bg-[#E9510D] hover:text-white"
-                              : "cursor-pointer"
-                          }
-                          onClick={(
-                            event: React.MouseEvent<HTMLAnchorElement>,
-                          ) => {
-                            event.preventDefault();
-                            if (number !== page)
-                              updateQuery({ page: String(number) });
-                          }}
-                        >
-                          {number}
-                        </PaginationLink>
-                      </PaginationItem>
-                    </React.Fragment>
-                  ))}
-                  <PaginationItem>
-                    <PaginationNext
-                      href="#"
-                      aria-disabled={page >= totalPages}
-                      tabIndex={page >= totalPages ? -1 : undefined}
-                      className={
-                        page >= totalPages
-                          ? "pointer-events-none opacity-40"
-                          : "cursor-pointer"
-                      }
-                      onClick={(event: React.MouseEvent<HTMLAnchorElement>) => {
-                        event.preventDefault();
-                        if (page < totalPages)
-                          updateQuery({ page: String(page + 1) });
-                      }}
-                    />
-                  </PaginationItem>
-                </PaginationContent>
-              </Pagination>
-            )}
-          </div>
+        {!isError && serviceData?.meta && (
+          <AdminPagination
+            meta={serviceData.meta}
+            itemLabel="dịch vụ"
+            pending={isFetching}
+            onPage={(page) => updateQuery({ page: String(page) })}
+          />
         )}
       </section>
 

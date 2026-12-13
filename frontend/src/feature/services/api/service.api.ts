@@ -13,7 +13,7 @@ import {
 const serviceApiRequest = {
   list: (queryParams: ServiceListConfig) =>
     http.get<SuccessResponse<PaginationResponse<ServiceResType>>>(
-      "services?" + queryString.stringify(queryParams),
+      "services?" + queryString.stringify(queryParams, { arrayFormat: "none" }),
     ),
   detail: (id: string) =>
     http.get<SuccessResponse<ServiceResType>>(`services/${id}`),
