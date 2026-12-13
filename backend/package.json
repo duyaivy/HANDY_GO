@@ -28,6 +28,7 @@
     "seed:catalog:suggestions": "node --experimental-strip-types apps/catalog-service/prisma/seed-suggestions.ts",
     "seed:catalog:base-prices": "node --env-file-if-exists=.env scripts/seed-catalog-base-prices.mjs",
     "seed:user-trust:admin-reviews": "node --env-file-if-exists=.env scripts/seed-admin-review-test-data.mjs",
+    "backfill:user-trust:review-services": "node --env-file-if-exists=.env scripts/backfill-review-service-fields.mjs",
     "backfill:order:minimum-prices": "node --env-file-if-exists=.env scripts/backfill-service-request-minimum-prices.mjs",
     "seed:payment:commission": "node --experimental-strip-types apps/payment-service/prisma/seed-commission.ts",
     "recover:payment:pending": "node --experimental-strip-types scripts/backfill-payment-pending.mjs",

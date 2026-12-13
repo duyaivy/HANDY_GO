@@ -4034,6 +4034,7 @@ export class UserTrustServiceService {
       }
 
       serviceId = order.serviceId ?? null;
+      serviceName = order.serviceName?.trim() || null;
 
       // P2-HG-68: Giới hạn thời gian đánh giá (Review Window: bắt buộc completedAt hợp lệ, tối đa 14 ngày kể từ khi hoàn thành)
       if (!order.completedAt) {
@@ -4063,9 +4064,15 @@ export class UserTrustServiceService {
         );
       }
 
-      if (serviceId && this.catalogClient) {
-        const catalogService = await this.catalogClient.getService(serviceId);
-        serviceName = catalogService.name;
+      if (serviceId && !serviceName && this.catalogClient) {
+        try {
+          const catalogService = await this.catalogClient.getService(serviceId);
+          serviceName = catalogService.name?.trim() || null;
+        } catch {
+          this.logger.warn(
+            `Không lấy được tên dịch vụ từ Catalog cho review đơn ${orderId}; vẫn tiếp tục lưu đánh giá với serviceName null`,
+          );
+        }
       }
 
       workerUserId = order.workerUserId;

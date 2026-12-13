@@ -1702,6 +1702,7 @@ describe('UserTrustServiceService', () => {
         customerUserId,
         workerUserId,
         serviceId,
+        serviceName: 'Tên dịch vụ theo đơn',
         status: 'completed',
         completedAt: new Date().toISOString(),
       });
@@ -1775,10 +1776,11 @@ describe('UserTrustServiceService', () => {
         expect.objectContaining({
           data: expect.objectContaining({
             serviceId,
-            serviceName: 'Sửa chữa điện',
+            serviceName: 'Tên dịch vụ theo đơn',
           }),
         }),
       );
+      expect(catalogClientMock.getService).not.toHaveBeenCalled();
       expect(dbMock.workerProfile.updateMany).toHaveBeenCalledWith({
         where: { userId: workerUserId },
         data: {
@@ -1790,6 +1792,59 @@ describe('UserTrustServiceService', () => {
         expect.objectContaining({
           data: expect.objectContaining({
             eventType: 'review.created',
+          }),
+        }),
+      );
+    });
+
+    it('saves an eligible review if Catalog fails to resolve the service name', async () => {
+      dbMock.workerReview.findUnique.mockResolvedValue(null);
+      orderClientMock.getOrder.mockResolvedValue({
+        orderId,
+        customerUserId,
+        workerUserId,
+        serviceId,
+        status: 'completed',
+        completedAt: new Date().toISOString(),
+      });
+      catalogClientMock.getService.mockRejectedValue(
+        new ServiceUnavailableException('Catalog unavailable'),
+      );
+      dbMock.workerProfile.findFirst.mockResolvedValue({
+        id: 'wp-1',
+        userId: workerUserId,
+        user: { id: workerUserId, fullName: 'Thợ Giỏi', avatarUrl: null },
+      });
+      dbMock.workerReview.create.mockImplementation(({ data }: any) => ({
+        id: 'rev-catalog-unavailable',
+        ...data,
+        customer: {
+          id: customerUserId,
+          fullName: 'Khách Hàng',
+          avatarUrl: null,
+        },
+        worker: { id: workerUserId, fullName: 'Thợ Giỏi', avatarUrl: null },
+        media: [],
+      }));
+      dbMock.workerReview.aggregate.mockResolvedValue({
+        _avg: { rating: 5 },
+        _count: { rating: 1 },
+      });
+      dbMock.workerProfile.updateMany.mockResolvedValue({ count: 1 });
+      dbMock.outboxEvent.create.mockResolvedValue({ id: 'evt-1' });
+
+      const result = await service.createReview(
+        customerUserId,
+        { rating: 5 },
+        orderId,
+      );
+
+      expect(result.statusCode).toBe(201);
+      expect(dbMock.workerReview.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            serviceId,
+            serviceName: null,
           }),
         }),
       );
