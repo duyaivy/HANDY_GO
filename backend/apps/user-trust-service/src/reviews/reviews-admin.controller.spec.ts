@@ -45,7 +45,11 @@ describe('ReviewsAdminController', () => {
   });
 
   it('listReviews delegates query to service', async () => {
-    const query = { sentiment: ReviewSentiment.NEGATIVE, page: 1, limit: 10 };
+    const query = {
+      sentiment: [ReviewSentiment.NEGATIVE],
+      page: 1,
+      limit: 10,
+    };
     const res = await controller.listReviews(query);
     expect(res).toEqual(expect.objectContaining({ statusCode: 200 }));
     expect(serviceMock.listReviews).toHaveBeenCalledWith(query);
@@ -87,4 +91,3 @@ describe('ReviewsAdminController', () => {
     );
   });
 });
-

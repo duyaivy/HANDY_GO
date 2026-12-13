@@ -77,22 +77,22 @@ enum RegistrationStatus {
 }
 
 model User {
-  id                 String              @id @db.Uuid
-  fullName           String              @map("full_name") @db.VarChar(150)
-  avatarUrl          String?             @map("avatar_url")
-  status             UserStatus          @default(active)
-  createdAt          DateTime            @map("created_at") @db.Timestamp(6)
-  updatedAt          DateTime            @map("updated_at") @db.Timestamp(6)
-  customerProfile    CustomerProfile?
-  workerProfile      WorkerProfile?
-  bankAccounts       UserBankAccount[]
-  reviewedKycCases   KycCase[]           @relation("KycReviewer")
-  customerReviews    WorkerReview[]      @relation("ReviewCustomer")
-  workerReviews      WorkerReview[]      @relation("ReviewWorker")
-  moderatedReviews   WorkerReview[]      @relation("ReviewModerator")
-  complaintsFiled    Complaint[]         @relation("ComplaintComplainant")
-  complaintsReceived Complaint[]         @relation("ComplaintReported")
-  complaintsAssigned Complaint[]         @relation("ComplaintAdmin")
+  id                           String                      @id @db.Uuid
+  fullName                     String                      @map("full_name") @db.VarChar(150)
+  avatarUrl                    String?                     @map("avatar_url")
+  status                       UserStatus                  @default(active)
+  createdAt                    DateTime                    @map("created_at") @db.Timestamp(6)
+  updatedAt                    DateTime                    @map("updated_at") @db.Timestamp(6)
+  customerProfile              CustomerProfile?
+  workerProfile                WorkerProfile?
+  bankAccounts                 UserBankAccount[]
+  reviewedKycCases             KycCase[]                   @relation("KycReviewer")
+  customerReviews              WorkerReview[]              @relation("ReviewCustomer")
+  workerReviews                WorkerReview[]              @relation("ReviewWorker")
+  moderatedReviews             WorkerReview[]              @relation("ReviewModerator")
+  complaintsFiled              Complaint[]                 @relation("ComplaintComplainant")
+  complaintsReceived           Complaint[]                 @relation("ComplaintReported")
+  complaintsAssigned           Complaint[]                 @relation("ComplaintAdmin")
   evidenceUploaded             ComplaintEvidence[]
   serviceRegistrationsReviewed WorkerServiceRegistration[] @relation("RegistrationReviewer")
 
@@ -111,20 +111,20 @@ model CustomerProfile {
 }
 
 model WorkerProfile {
-  id                  String                  @id @db.Uuid
-  userId              String                  @unique @map("user_id") @db.Uuid
-  status              WorkerStatus            @default(draft)
-  averageRating       Decimal                 @default(0) @map("average_rating") @db.Decimal(3, 2)
-  ratingCount         Int                     @default(0) @map("rating_count")
-  completedOrderCount Int                     @default(0) @map("completed_order_count")
-  orderCountTotal     Int                     @default(0) @map("order_count_total")
-  verifiedAt          DateTime?               @map("verified_at") @db.Timestamp(6)
-  approvedAt          DateTime?               @map("approved_at") @db.Timestamp(6)
-  createdAt           DateTime                @map("created_at") @db.Timestamp(6)
-  updatedAt           DateTime                @map("updated_at") @db.Timestamp(6)
-  user                User                    @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  serviceOfferings    WorkerServiceOffering[]
-  kycCases            KycCase[]
+  id                   String                      @id @db.Uuid
+  userId               String                      @unique @map("user_id") @db.Uuid
+  status               WorkerStatus                @default(draft)
+  averageRating        Decimal                     @default(0) @map("average_rating") @db.Decimal(3, 2)
+  ratingCount          Int                         @default(0) @map("rating_count")
+  completedOrderCount  Int                         @default(0) @map("completed_order_count")
+  orderCountTotal      Int                         @default(0) @map("order_count_total")
+  verifiedAt           DateTime?                   @map("verified_at") @db.Timestamp(6)
+  approvedAt           DateTime?                   @map("approved_at") @db.Timestamp(6)
+  createdAt            DateTime                    @map("created_at") @db.Timestamp(6)
+  updatedAt            DateTime                    @map("updated_at") @db.Timestamp(6)
+  user                 User                        @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  serviceOfferings     WorkerServiceOffering[]
+  kycCases             KycCase[]
   serviceAreas        WorkerServiceArea[]
   serviceRegistrations WorkerServiceRegistration[]
 
@@ -172,50 +172,50 @@ enum AiJobStatus {
 }
 
 model KycCase {
-  id               String              @id @db.Uuid
-  workerProfileId  String              @map("worker_profile_id") @db.Uuid
-  idDocumentType   String              @map("id_document_type") @db.VarChar(50)
-  idNumberMasked   String?             @map("id_number_masked") @db.VarChar(100)
-  documentFrontRef String              @map("document_front_ref")
-  documentBackRef  String?             @map("document_back_ref")
-  selfieRef        String              @map("selfie_ref")
-  status           KycStatus           @default(draft)
-  version          Int                 @default(1)
-  idempotencyKey   String?             @map("idempotency_key") @db.VarChar(128)
-  activeJobId      String?             @map("active_job_id") @db.Uuid
+  id                String             @id @db.Uuid
+  workerProfileId   String             @map("worker_profile_id") @db.Uuid
+  idDocumentType    String             @map("id_document_type") @db.VarChar(50)
+  idNumberMasked    String?            @map("id_number_masked") @db.VarChar(100)
+  documentFrontRef  String             @map("document_front_ref")
+  documentBackRef   String?            @map("document_back_ref")
+  selfieRef         String             @map("selfie_ref")
+  status            KycStatus          @default(draft)
+  version           Int                @default(1)
+  idempotencyKey    String?            @map("idempotency_key") @db.VarChar(128)
+  activeJobId       String?            @map("active_job_id") @db.Uuid
   aiSimilarityScore Decimal?           @map("ai_similarity_score") @db.Decimal(5, 4)
-  rawOcrData       Json?               @map("raw_ocr_data")
-  aiResult         Json?               @map("ai_result")
-  reviewedByUserId String?             @map("reviewed_by_user_id") @db.Uuid
-  reviewNote       String?             @map("review_note")
-  submittedAt      DateTime?           @map("submitted_at") @db.Timestamp(6)
-  reviewedAt       DateTime?           @map("reviewed_at") @db.Timestamp(6)
-  createdAt        DateTime            @map("created_at") @db.Timestamp(6)
-  updatedAt        DateTime            @map("updated_at") @db.Timestamp(6)
-  workerProfile    WorkerProfile       @relation(fields: [workerProfileId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  reviewer         User?               @relation("KycReviewer", fields: [reviewedByUserId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  jobs             AiAnalysisJob[]
-  reviewHistories  KycReviewHistory[]
+  rawOcrData        Json?              @map("raw_ocr_data")
+  aiResult          Json?              @map("ai_result")
+  reviewedByUserId  String?            @map("reviewed_by_user_id") @db.Uuid
+  reviewNote        String?            @map("review_note")
+  submittedAt       DateTime?          @map("submitted_at") @db.Timestamp(6)
+  reviewedAt        DateTime?          @map("reviewed_at") @db.Timestamp(6)
+  createdAt         DateTime           @map("created_at") @db.Timestamp(6)
+  updatedAt         DateTime           @map("updated_at") @db.Timestamp(6)
+  workerProfile     WorkerProfile      @relation(fields: [workerProfileId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  reviewer          User?              @relation("KycReviewer", fields: [reviewedByUserId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  jobs              AiAnalysisJob[]
+  reviewHistories   KycReviewHistory[]
 
   @@map("kyc_cases")
 }
 
 model AiAnalysisJob {
-  id              String       @id @db.Uuid
-  kycCaseId       String       @map("kyc_case_id") @db.Uuid
-  workerProfileId String       @map("worker_profile_id") @db.Uuid
-  status          AiJobStatus  @default(pending)
-  retryCount      Int          @default(0) @map("retry_count")
-  maxRetries      Int          @default(3) @map("max_retries")
-  idempotencyKey  String?      @unique @map("idempotency_key") @db.VarChar(128)
-  failureReason   String?      @map("failure_reason")
-  aiResult        Json?        @map("ai_result")
-  startedAt       DateTime?    @map("started_at") @db.Timestamp(6)
-  completedAt     DateTime?    @map("completed_at") @db.Timestamp(6)
-  createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamp(6)
-  updatedAt       DateTime     @updatedAt @map("updated_at") @db.Timestamp(6)
+  id              String      @id @db.Uuid
+  kycCaseId       String      @map("kyc_case_id") @db.Uuid
+  workerProfileId String      @map("worker_profile_id") @db.Uuid
+  status          AiJobStatus @default(pending)
+  retryCount      Int         @default(0) @map("retry_count")
+  maxRetries      Int         @default(3) @map("max_retries")
+  idempotencyKey  String?     @unique @map("idempotency_key") @db.VarChar(128)
+  failureReason   String?     @map("failure_reason")
+  aiResult        Json?       @map("ai_result")
+  startedAt       DateTime?   @map("started_at") @db.Timestamp(6)
+  completedAt     DateTime?   @map("completed_at") @db.Timestamp(6)
+  createdAt       DateTime    @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt       DateTime    @updatedAt @map("updated_at") @db.Timestamp(6)
 
-  kycCase         KycCase      @relation(fields: [kycCaseId], references: [id], onDelete: Cascade)
+  kycCase KycCase @relation(fields: [kycCaseId], references: [id], onDelete: Cascade)
 
   @@index([kycCaseId])
   @@index([status])
@@ -223,17 +223,17 @@ model AiAnalysisJob {
 }
 
 model KycReviewHistory {
-  id                String    @id @db.Uuid
-  kycCaseId         String    @map("kyc_case_id") @db.Uuid
-  action            String    @db.VarChar(50)
-  fromStatus        String?   @map("from_status") @db.VarChar(50)
-  toStatus          String    @map("to_status") @db.VarChar(50)
-  performedByUserId String?   @map("performed_by_user_id") @db.Uuid
+  id                String   @id @db.Uuid
+  kycCaseId         String   @map("kyc_case_id") @db.Uuid
+  action            String   @db.VarChar(50)
+  fromStatus        String?  @map("from_status") @db.VarChar(50)
+  toStatus          String   @map("to_status") @db.VarChar(50)
+  performedByUserId String?  @map("performed_by_user_id") @db.Uuid
   note              String?
   metadata          Json?
-  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamp(6)
 
-  kycCase           KycCase   @relation(fields: [kycCaseId], references: [id], onDelete: Cascade)
+  kycCase KycCase @relation(fields: [kycCaseId], references: [id], onDelete: Cascade)
 
   @@index([kycCaseId])
   @@map("kyc_review_histories")
@@ -242,6 +242,8 @@ model KycReviewHistory {
 model WorkerReview {
   id                String        @id @default(uuid()) @db.Uuid
   orderId           String        @unique(map: "worker_reviews_order_id_idx") @map("order_id") @db.Uuid
+  serviceId         String?       @map("service_id") @db.Uuid
+  serviceName       String?       @map("service_name")
   customerUserId    String        @map("customer_user_id") @db.Uuid
   workerUserId      String        @map("worker_user_id") @db.Uuid
   rating            Int
@@ -263,18 +265,19 @@ model WorkerReview {
 
   @@index([workerUserId])
   @@index([customerUserId])
+  @@index([serviceId])
   @@map("worker_reviews")
 }
 
 model ReviewMedia {
-  id           String       @id @default(uuid()) @db.Uuid
-  reviewId     String       @map("review_id") @db.Uuid
-  mediaType    String       @map("media_type") @db.VarChar(30)
-  mediaUrl     String       @map("media_url") @db.Text
-  thumbnailUrl String?      @map("thumbnail_url") @db.Text
-  createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  id           String   @id @default(uuid()) @db.Uuid
+  reviewId     String   @map("review_id") @db.Uuid
+  mediaType    String   @map("media_type") @db.VarChar(30)
+  mediaUrl     String   @map("media_url") @db.Text
+  thumbnailUrl String?  @map("thumbnail_url") @db.Text
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  review       WorkerReview @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  review WorkerReview @relation(fields: [reviewId], references: [id], onDelete: Cascade)
 
   @@index([reviewId])
   @@map("review_media")
@@ -377,8 +380,8 @@ model WorkerServiceRegistration {
   createdAt        DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt        DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  workerProfile    WorkerProfile      @relation(fields: [workerProfileId], references: [id], onDelete: Cascade)
-  reviewer         User?              @relation("RegistrationReviewer", fields: [reviewedByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  workerProfile WorkerProfile @relation(fields: [workerProfileId], references: [id], onDelete: Cascade)
+  reviewer      User?         @relation("RegistrationReviewer", fields: [reviewedByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
 
   @@index([workerProfileId, status])
   @@index([status, createdAt])
@@ -396,6 +399,3 @@ model WorkerOrderContribution {
   @@index([workerUserId])
   @@map("worker_order_contributions")
 }
-
-
-
