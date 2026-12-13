@@ -119,7 +119,7 @@ export interface DisputeQuery {
   page: number;
   limit: number;
   search?: string;
-  previousStatus?: DisputePreviousStatus;
+  previousStatus?: DisputePreviousStatus[];
   disputedFrom?: string;
   disputedTo?: string;
   sortBy?: DisputeSortBy;
@@ -228,7 +228,7 @@ export interface DisputeReconciliationItem {
 export interface DisputeReconciliationQuery {
   page: number;
   limit: number;
-  status?: DisputeReconciliationStatus;
+  status?: DisputeReconciliationStatus[];
   orderId?: string;
 }
 

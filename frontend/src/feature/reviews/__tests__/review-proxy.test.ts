@@ -38,6 +38,12 @@ afterEach(() => {
 });
 
 describe("Proxy quản lý đánh giá", () => {
+  it("bỏ bộ lọc nhiều giá trị và giữ các giá trị đơn mà Backend hỗ trợ", async () => {
+    await list(new Request(`${origin}/api/reviews?status=flagged&status=hidden&rating=4,5&sentiment=positive&sentiment=`));
+    const upstream = new URL(String(fetchMock.mock.calls[0][0]));
+    expect(Object.fromEntries(upstream.searchParams)).toEqual({ sentiment: "positive" });
+  });
+
   it("chuyển đúng query danh sách, kể cả false, và giữ meta của Backend", async () => {
     const payload = { statusCode: 200, data: [], meta: { total: 0, page: 2, limit: 10, totalPages: 0 } };
     fetchMock.mockResolvedValueOnce(Response.json(payload));

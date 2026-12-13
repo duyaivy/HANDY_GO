@@ -4,8 +4,9 @@ import type { PaginationResponse } from "@/shared/constants/type";
 
 type Metadata = PaginationResponse<unknown>["meta"];
 
-export default function ReviewPagination({ meta, pending, onPage }: {
+export default function AdminPagination({ meta, itemLabel, pending, onPage }: {
   meta: Metadata;
+  itemLabel: string;
   pending: boolean;
   onPage: (page: number) => void;
 }) {
@@ -14,19 +15,24 @@ export default function ReviewPagination({ meta, pending, onPage }: {
   const start = Math.max(1, Math.min(page - 2, last - 4));
   const end = Math.min(last, start + 4);
   const pages = [...new Set([1, ...Array.from({ length: end - start + 1 }, (_, index) => start + index), last])];
+  const firstItem = (page - 1) * limit + 1;
+  const lastItem = Math.min(page * limit, total);
+  const summary = firstItem <= lastItem
+    ? `Hiển thị ${firstItem}–${lastItem} trong ${total} ${itemLabel}`
+    : `${total} ${itemLabel}`;
   const navigationClass = "inline-flex h-10 cursor-pointer items-center gap-1 rounded-lg px-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:text-slate-400 disabled:hover:bg-transparent";
 
   return (
     <div className="flex flex-col items-center justify-between gap-3 border-t border-slate-100 px-3 py-4 text-[13px] text-[#64748B] sm:px-6 xl:flex-row">
-      <p>{total ? `Hiển thị ${(page - 1) * limit + 1}–${Math.min(page * limit, total)} trong ${total} đánh giá` : "0 đánh giá"}</p>
-      <nav aria-label="Phân trang đánh giá" className="flex max-w-full flex-wrap items-center justify-center gap-1 sm:gap-2">
-        <button type="button" aria-label="Trang trước" disabled={pending || page <= 1} onClick={() => onPage(page - 1)} className={navigationClass}>
+      <p>{summary}</p>
+      <nav aria-label={`Phân trang ${itemLabel}`} className="flex max-w-full flex-wrap items-center justify-center gap-1 sm:gap-2">
+        <button type="button" aria-label="Trang trước" disabled={pending || page <= 1} onClick={() => onPage(Math.min(page - 1, last))} className={navigationClass}>
           <ChevronLeft aria-hidden="true" className="size-4" /> <span className="hidden sm:inline">Previous</span>
         </button>
         {pages.map((number, index) => (
           <span key={number} className="flex items-center gap-1 sm:gap-2">
-            {index > 0 && number - pages[index - 1] > 1 && <span className="min-w-5 text-center">…</span>}
-            <button type="button" aria-label={`Trang ${number}`} aria-current={page === number ? "page" : undefined} disabled={pending} onClick={() => onPage(number)} className={`h-10 min-w-10 cursor-pointer rounded-xl px-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${page === number ? "bg-[#FF5E14] text-white" : "text-slate-700 hover:bg-slate-50"}`}>
+            {index > 0 && number - pages[index - 1] > 1 && <span aria-hidden="true" className="min-w-5 text-center">…</span>}
+            <button type="button" aria-label={`Trang ${number}`} aria-current={page === number ? "page" : undefined} disabled={pending} onClick={() => { if (page !== number) onPage(number); }} className={`h-10 min-w-10 cursor-pointer rounded-xl px-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${page === number ? "bg-[#FF5E14] text-white" : "text-slate-700 hover:bg-slate-50"}`}>
               {number}
             </button>
           </span>

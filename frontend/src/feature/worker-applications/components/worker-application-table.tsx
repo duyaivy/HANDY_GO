@@ -1,5 +1,9 @@
 "use client";
 
+import PageSizeSelect from "@/components/ui/page-size-select";
+
+import MultiSelectDropdown from "@/components/ui/multi-select-dropdown";
+
 import { useEffect, useState } from "react";
 import type { KeyboardEvent, MouseEvent } from "react";
 import {
@@ -149,11 +153,10 @@ function ServiceText({ application }: { application: WorkerApplication }) {
 export default function WorkerApplicationTable() {
   const [searchTerm, setSearchTerm] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<
-    WorkerApplicationStatus | "all"
-  >("all");
+  const [statusFilter, setStatusFilter] = useState<WorkerApplicationStatus[]>([]);
   const [sortBy, setSortBy] = useState<WorkerApplicationSort>("newest");
   const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE);
   const [selectedApplicationId, setSelectedApplicationId] = useState<
     string | null
   >(null);
@@ -169,9 +172,9 @@ export default function WorkerApplicationTable() {
   const { data, isLoading, isFetching, isPlaceholderData, isError, error, refetch } =
     useWorkerApplications({
       page: currentPage,
-      limit: PAGE_SIZE,
+      limit: pageSize,
       search: debouncedSearch || undefined,
-      status: statusFilter === "all" ? undefined : statusFilter,
+      status: statusFilter,
       sortBy,
     });
 
@@ -249,7 +252,7 @@ export default function WorkerApplicationTable() {
   const resetFilters = () => {
     setSearchTerm("");
     setDebouncedSearch("");
-    setStatusFilter("all");
+    setStatusFilter([]);
     setSortBy("newest");
     setCurrentPage(1);
   };
@@ -267,8 +270,8 @@ export default function WorkerApplicationTable() {
 
       <div className="relative overflow-visible rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="space-y-4 p-4 sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
+          <div className="flex items-start justify-between gap-2 sm:gap-3">
+            <div className="min-w-0">
               <h2 className="text-[16px] font-semibold text-[#0F172A]">
                 Danh sách hồ sơ thợ
               </h2>
@@ -284,6 +287,13 @@ export default function WorkerApplicationTable() {
             >
               Xóa lọc
             </button>
+            <PageSizeSelect
+              value={pageSize}
+              onChange={(size) => {
+                setPageSize(size);
+                setCurrentPage(1);
+              }}
+            />
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_185px_150px_40px]">
@@ -304,25 +314,19 @@ export default function WorkerApplicationTable() {
               />
             </div>
             <div className="relative min-w-0">
-              <select
+              <MultiSelectDropdown
+                label="Lọc trạng thái hồ sơ"
+                placeholder="Tất cả trạng thái"
                 value={statusFilter}
-                aria-label="Lọc trạng thái hồ sơ"
-                onChange={(event) => {
-                  setStatusFilter(
-                    event.target.value as WorkerApplicationStatus | "all",
-                  );
+                options={[
+                  { value: "pending", label: "Chờ duyệt" },
+                  { value: "approved", label: "Đã duyệt" },
+                  { value: "rejected", label: "Đã từ chối" },
+                ]}
+                onChange={(value) => {
+                  setStatusFilter(value);
                   setCurrentPage(1);
                 }}
-                className={`h-10 w-full cursor-pointer appearance-none rounded-xl border border-slate-200 bg-white pl-3 pr-8 text-[13px] text-[#0F172A] outline-none transition-colors focus:border-[#FF5E14] focus:ring-1 focus:ring-[#FF5E14] ${FOCUS_RING}`}
-              >
-                <option value="all">Tất cả trạng thái</option>
-                <option value="pending">Chờ duyệt</option>
-                <option value="approved">Đã duyệt</option>
-                <option value="rejected">Đã từ chối</option>
-              </select>
-              <ChevronDown
-                size={16}
-                className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400"
               />
             </div>
             <div className="relative min-w-0">

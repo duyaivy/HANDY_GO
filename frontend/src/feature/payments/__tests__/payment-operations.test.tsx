@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import PaymentOperations, {
   getReportComparisonInfo,
@@ -116,6 +116,27 @@ describe("getReportComparisonInfo & PaymentOperations (P2.2 + P3)", () => {
     expect(screen.getByText("Dữ liệu thanh toán HandyGo")).toBeInTheDocument();
     expect(screen.getByText("Chưa kiểm tra")).toBeInTheDocument();
     expect(screen.queryByText("Chưa có thông tin")).not.toBeInTheDocument();
+  });
+
+  it("resets reports to page one and probes the next page with the new size", () => {
+    mockUseReportsQuery.mockImplementation((page: number, limit: number) => ({
+      data: page === 1 ? makeReports(limit) : sampleReports,
+      isPending: false,
+      isFetching: false,
+      isError: false,
+      error: null,
+    }));
+
+    render(<PaymentOperations />);
+    const reports = within(screen.getByRole("region", { name: "Báo cáo kiểm tra thanh toán" }));
+    const deadLetters = within(screen.getByRole("region", { name: "Sự kiện cần xử lý" }));
+    fireEvent.click(reports.getByRole("button", { name: /Next/i }));
+    expect(mockUseReportsQuery).toHaveBeenLastCalledWith(3, 20);
+
+    mockUseReportsQuery.mockClear();
+    fireEvent.change(reports.getByRole("combobox", { name: "Số bản ghi mỗi trang" }), { target: { value: "5" } });
+    expect(mockUseReportsQuery.mock.calls).toEqual([[1, 5], [2, 5]]);
+    expect(deadLetters.getByRole("combobox", { name: "Số bản ghi mỗi trang" })).toHaveValue("20");
   });
 
   it("shows next-page error and retry instead of treating fetch failure as empty", () => {

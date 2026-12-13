@@ -2,23 +2,25 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import AdminPagination from "@/components/ui/admin-pagination";
 import { useReviewListQuery } from "../hooks/use-reviews";
 import { getReviewError } from "../review-utils";
 import type { ReviewFilters } from "../types";
 import ReviewDetailModal from "./review-detail-modal";
 import ReviewFilterPanel from "./review-filters";
-import ReviewPagination from "./review-pagination";
 import ReviewTable from "./review-table";
 import { ReviewError } from "./review-ui";
 
-const defaultFilters: ReviewFilters = { sortBy: "newest" };
-const pageSize = 10;
+const defaultFilters: ReviewFilters = {
+  status: [], rating: [], sentiment: [], sortBy: "newest",
+};
 
 export default function ReviewManagement() {
   const [filters, setFilters] = useState<ReviewFilters>(defaultFilters);
   const [search, setSearch] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const trimmedSearch = search.trim();
   const isDebouncing = trimmedSearch !== searchTerm;
@@ -51,7 +53,10 @@ export default function ReviewManagement() {
       </header>
 
       <section className="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-        <ReviewFilterPanel filters={filters} search={search} onReset={reset} onSearch={(value) => {
+        <ReviewFilterPanel filters={filters} search={search} onReset={reset} pageSize={pageSize} onPageSizeChange={(size) => {
+          setPageSize(size);
+          setPage(1);
+        }} onSearch={(value) => {
           setSearch(value);
           if (value.trim() !== trimmedSearch) setPage(1);
         }} onChange={(change) => {
@@ -60,7 +65,7 @@ export default function ReviewManagement() {
         }} />
         {list.error && <ReviewError message={getReviewError(list.error, "Không thể tải danh sách đánh giá.")} onRetry={() => void list.refetch()} />}
         {(!list.error || list.data) && <ReviewTable rows={list.data?.data ?? []} loading={list.isPending || outOfRange} updating={list.isFetching} changingResults={changingResults} onOpen={setSelectedId} />}
-        {meta && !outOfRange && <ReviewPagination meta={meta} pending={changingResults} onPage={setPage} />}
+        {meta && !outOfRange && <AdminPagination meta={meta} itemLabel="đánh giá" pending={changingResults} onPage={setPage} />}
       </section>
       {selectedId && <ReviewDetailModal key={selectedId} id={selectedId} onClose={() => setSelectedId(null)} />}
     </div>

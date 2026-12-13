@@ -9,13 +9,13 @@ import { formatPaymentAmount, formatPaymentDate } from "../payment-utils";
 import { getRefundErrorMessage, REFUND_STATUSES } from "../refund-utils";
 import type { Refund, RefundStatus } from "../types/refund";
 
-const PAGE_SIZE = 20;
 const SKELETON_ROWS = 5;
 
 const FOCUS_RING =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FF5E14]";
 
 type RefundTableProps = {
+  pageSize: number;
   paymentId?: string;
   statuses: RefundStatus[];
   onDecide: (refund: Refund, approve: boolean) => void;
@@ -175,6 +175,7 @@ function ActionButton({
 }
 
 export default function RefundTable({
+  pageSize,
   paymentId,
   statuses,
   onDecide,
@@ -184,7 +185,7 @@ export default function RefundTable({
 
   const refundsQuery = useRefundListQuery({
     page,
-    limit: PAGE_SIZE,
+    limit: pageSize,
     paymentId,
     statuses,
   });
@@ -640,7 +641,7 @@ export default function RefundTable({
         >
           <p className="text-[13px] text-[#64748B]">
             {refunds.length > 0
-              ? `Hiển thị ${(page - 1) * PAGE_SIZE + 1} – ${Math.min(page * PAGE_SIZE, data?.total ?? page * PAGE_SIZE)} trong tổng số ${data?.total ?? 0} yêu cầu`
+              ? `Hiển thị ${(page - 1) * pageSize + 1} – ${Math.min(page * pageSize, data?.total ?? page * pageSize)} trong tổng số ${data?.total ?? 0} yêu cầu`
               : `Không có yêu cầu ở trang ${page} · Tổng ${data?.total ?? 0} yêu cầu`}
           </p>
 

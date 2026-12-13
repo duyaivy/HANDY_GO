@@ -109,6 +109,15 @@ function select(label: string, value: string) {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
 
+function toggleReviewFilters(label: string, ...options: string[]) {
+  const trigger = screen.getByRole("button", { name: label });
+  fireEvent.click(trigger);
+  for (const name of options) {
+    fireEvent.click(screen.getByRole("checkbox", { name }));
+  }
+  fireEvent.click(trigger);
+}
+
 async function enterDraft(dialog: ReturnType<typeof within>, status = "flagged", note = "  Ghi chú đang nhập  ") {
   const select = await dialog.findByLabelText("Trạng thái mới");
   await waitFor(() => expect(select).toBeEnabled());
@@ -127,6 +136,47 @@ function deferredReply() {
 }
 
 describe("Quản lý đánh giá", () => {
+  it("changes page size from page two without losing the search or filters", async () => {
+    mount();
+    await screen.findByText("Thợ đến trễ");
+    fireEvent.change(screen.getByRole("searchbox", { name: "Tìm kiếm" }), { target: { value: "thợ" } });
+    toggleReviewFilters("Trạng thái", "Nghi vấn");
+    await waitFor(() => expect(latestListQuery()).toMatchObject({ page: "1", limit: "10", search: "thợ", status: "flagged" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Trang sau" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Trang sau" }));
+    await waitFor(() => expect(latestListQuery().page).toBe("2"));
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Số bản ghi mỗi trang" }), { target: { value: "20" } });
+    await waitFor(() => expect(latestListQuery()).toMatchObject({ page: "1", limit: "20", search: "thợ", status: "flagged" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Đặt lại bộ lọc" }));
+    await waitFor(() => expect(latestListQuery()).toEqual({ page: "1", limit: "20", sortBy: "newest" }));
+  });
+
+  it("giữ nhiều lựa chọn trên giao diện và bỏ tham số nhiều giá trị khỏi request", async () => {
+    const user = userEvent.setup();
+    mount();
+    await screen.findByText("Thợ đến trễ");
+    const trigger = screen.getByRole("button", { name: "Số sao" });
+
+    await user.click(trigger);
+    await user.click(screen.getByRole("checkbox", { name: "5 sao" }));
+    await waitFor(() => expect(latestListQuery().rating).toBe("5"));
+    expect(trigger).toHaveTextContent("5 sao");
+    await user.click(screen.getByRole("checkbox", { name: "4 sao" }));
+    await waitFor(() => expect(latestListQuery().rating).toBeUndefined());
+    expect(trigger).toHaveTextContent("2 lựa chọn");
+    expect(screen.getByRole("checkbox", { name: "5 sao" })).toBeChecked();
+
+    await user.click(screen.getByRole("button", { name: "Chọn tất cả" }));
+    expect(trigger).toHaveTextContent("5 lựa chọn");
+    await user.click(screen.getByRole("button", { name: "Bỏ chọn tất cả" }));
+    expect(trigger).toHaveTextContent("Tất cả");
+
+    await user.click(screen.getByRole("heading", { name: "Quản lý đánh giá" }));
+    expect(screen.queryByRole("checkbox", { name: "5 sao" })).not.toBeInTheDocument();
+  });
+
   it("hiển thị đúng bốn cột và ô tìm kiếm trên trang danh sách", async () => {
     mount();
     const table = await screen.findByRole("table");
@@ -144,9 +194,9 @@ describe("Quản lý đánh giá", () => {
     await screen.findByText("Thợ đến trễ");
     fireEvent.click(screen.getByRole("button", { name: "Trang sau" }));
     await waitFor(() => expect(latestListQuery().page).toBe("2"));
-    select("Trạng thái", "flagged");
-    select("Số sao", "5");
-    select("Cảm xúc theo số sao", "positive");
+    toggleReviewFilters("Trạng thái", "Nghi vấn");
+    toggleReviewFilters("Số sao", "5 sao");
+    toggleReviewFilters("Cảm xúc theo số sao", "Tích cực");
     select("Sắp xếp", "highest_rating");
     fireEvent.click(screen.getByText("Bộ lọc mở rộng"));
     select("Đính kèm", "false");
@@ -173,12 +223,12 @@ describe("Quản lý đánh giá", () => {
     const row = await screen.findByRole("row", { name: /Khách Hàng/ });
     const deferred = deferredReply();
     filteredReply = deferred.promise;
-    select("Trạng thái", "published");
+    toggleReviewFilters("Trạng thái", "Công khai");
     const button = within(row).getByRole("button");
     expect(button).toBeDisabled();
     fireEvent.click(row);
-    await userEvent.keyboard("{Enter}");
-    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.keyDown(button, { key: "Enter" });
+    expect(screen.queryByRole("dialog", { name: "Chi tiết đánh giá" })).toBeNull();
     deferred.finish(Response.json({ data: [current], meta: { total: 1, page: 1, limit: 10, totalPages: 1 } }));
     await waitFor(() => expect(button).toBeEnabled());
     fireEvent.click(row);
@@ -188,7 +238,7 @@ describe("Quản lý đánh giá", () => {
 
     const failing = deferredReply();
     filteredReply = failing.promise;
-    select("Trạng thái", "flagged");
+    toggleReviewFilters("Trạng thái", "Công khai", "Nghi vấn");
     failing.finish(error(503));
     expect(await screen.findByText("Lỗi từ Backend")).toBeVisible();
     expect(screen.queryByRole("row", { name: /Khách Hàng/ })).toBeNull();

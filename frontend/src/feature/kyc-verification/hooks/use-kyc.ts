@@ -84,6 +84,7 @@ import {
 } from "@tanstack/react-query";
 
 import kycApiRequest from "../api/kyc.api";
+import { normalizeFilterValues } from "@/shared/api/filter-values";
 
 import type { KycListConfig } from "../types/kyc-list-config.types";
 import type {
@@ -91,7 +92,8 @@ import type {
   ReviewKycBodyType,
 } from "../schema/kyc.schema";
 
-export const useKycListQuery = (queryConfig: KycListConfig) => {
+export const useKycListQuery = (filters: KycListConfig) => {
+  const queryConfig = { ...filters, status: normalizeFilterValues(filters.status) };
   return useQuery({
     queryKey: ["kyc-cases", queryConfig],
     queryFn: async () => (await kycApiRequest.list(queryConfig)).payload,

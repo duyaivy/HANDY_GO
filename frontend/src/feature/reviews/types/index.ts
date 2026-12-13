@@ -10,16 +10,19 @@ export type SuspiciousFlag =
   | "rating_text_mismatch" | "possible_seeding" | "contains_contact_or_link" | "gibberish_or_spam";
 
 export interface ReviewFilters {
-  status?: ReviewStatus;
-  rating?: number;
-  sentiment?: ReviewSentiment;
+  status: ReviewStatus[];
+  rating: number[];
+  sentiment: ReviewSentiment[];
   hasMedia?: boolean;
   isEdited?: boolean;
   isModerated?: boolean;
   sortBy: ReviewSort;
 }
 
-export interface ReviewQuery extends ReviewFilters {
+export interface ReviewQuery extends Omit<ReviewFilters, "status" | "rating" | "sentiment"> {
+  status?: ReviewStatus;
+  rating?: number;
+  sentiment?: ReviewSentiment;
   page: number;
   limit: number;
   search?: string;

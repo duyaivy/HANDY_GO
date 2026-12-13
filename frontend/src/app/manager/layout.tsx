@@ -414,7 +414,7 @@ export default function ManageLayout({ children }: ManageLayoutProps) {
                   </div>
                 </header>
 
-                <main className="min-w-0 flex-1 overflow-x-hidden p-3 sm:p-5 lg:p-8">
+                <main className={`${isDarkMode ? "dark " : ""}min-w-0 flex-1 overflow-x-hidden p-3 sm:p-5 lg:p-8`}>
                   <div className="mx-auto w-full max-w-[1600px] min-w-0">
                     {children}
                   </div>

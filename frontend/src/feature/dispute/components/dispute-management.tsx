@@ -1,5 +1,9 @@
 "use client";
 
+import PageSizeSelect from "@/components/ui/page-size-select";
+
+import MultiSelectDropdown from "@/components/ui/multi-select-dropdown";
+
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -65,14 +69,13 @@ export default function DisputeManagement() {
   // FILTER STATE
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [previousStatus, setPreviousStatus] = useState<
-    DisputePreviousStatus | "all"
-  >("all");
+  const [previousStatus, setPreviousStatus] = useState<DisputePreviousStatus[]>([]);
   const [disputedFrom, setDisputedFrom] = useState("");
   const [disputedTo, setDisputedTo] = useState("");
   const [sortBy, setSortBy] = useState<DisputeSortBy>("disputedAt");
   const [sortOrder, setSortOrder] = useState<SortOrder>("desc");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -95,9 +98,9 @@ export default function DisputeManagement() {
 
   const query: DisputeQuery = {
     page,
-    limit: PAGE_SIZE,
+    limit: pageSize,
     ...(debouncedSearch ? { search: debouncedSearch } : {}),
-    ...(previousStatus !== "all" ? { previousStatus } : {}),
+    previousStatus,
     ...(disputedFrom && isDateRangeValid
       ? { disputedFrom: new Date(`${disputedFrom}T00:00:00+07:00`).toISOString() }
       : {}),
@@ -112,7 +115,7 @@ export default function DisputeManagement() {
   const pendingReconciliationQuery = useDisputeReconciliationListQuery({
     page: 1,
     limit: 1,
-    status: "pending_reconciliation",
+    status: ["pending_reconciliation"],
   });
 
   const rawDisputes = isDateRangeValid ? (disputesQuery.data?.items ?? []) : [];
@@ -243,7 +246,7 @@ export default function DisputeManagement() {
   const resetFilters = () => {
     setSearchInput("");
     setDebouncedSearch("");
-    setPreviousStatus("all");
+    setPreviousStatus([]);
     setDisputedFrom("");
     setDisputedTo("");
     setSortBy("disputedAt");
@@ -482,8 +485,8 @@ export default function DisputeManagement() {
         ) : (
           <div className="relative overflow-visible rounded-2xl border border-slate-200 bg-white shadow-sm">
             <div className="space-y-4 p-4 sm:p-5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
+              <div className="flex items-start justify-between gap-2 sm:gap-3">
+                <div className="min-w-0">
                   <h2 className="text-[16px] font-semibold text-[#0F172A]">
                     Danh sách đơn hàng khiếu nại
                   </h2>
@@ -492,8 +495,13 @@ export default function DisputeManagement() {
                     {total} khiếu nại phù hợp
                   </p>
                 </div>
-
-
+                <PageSizeSelect
+                  value={pageSize}
+                  onChange={(size) => {
+                    setPageSize(size);
+                    setPage(1);
+                  }}
+                />
               </div>
 
               {/* BỘ LỌC: tìm kiếm và dropdown ở hàng trên, ngày ở hàng dưới */}
@@ -525,23 +533,17 @@ export default function DisputeManagement() {
                         Trạng thái trước khiếu nại
                       </label>
                       <div className="relative">
-                        <select
+                        <MultiSelectDropdown
                           id="dispute-status"
+                          label="Trạng thái trước khiếu nại"
+                          placeholder="Tất cả trạng thái"
                           value={previousStatus}
-                          onChange={(event) => {
-                            setPreviousStatus(event.target.value as DisputePreviousStatus | "all");
+                          options={DISPUTE_PREVIOUS_STATUS_OPTIONS}
+                          onChange={(value) => {
+                            setPreviousStatus(value);
                             setPage(1);
                           }}
-                          className={selectClassName}
-                        >
-                          <option value="all">Tất cả trạng thái</option>
-                          {DISPUTE_PREVIOUS_STATUS_OPTIONS.map((option) => (
-                            <option key={option.value} value={option.value}>
-                              {option.label}
-                            </option>
-                          ))}
-                        </select>
-                        <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                        />
                       </div>
                     </div>
 

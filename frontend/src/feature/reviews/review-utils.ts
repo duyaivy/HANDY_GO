@@ -1,6 +1,6 @@
 
 import { HttpError } from "@/shared/api/http";
-import type { ModerateReviewInput, ModerationReason, ReviewCriterionRating, ReviewItem, ReviewStatus } from "./types";
+import type { ModerateReviewInput, ModerationReason, ReviewCriterionRating, ReviewFilters, ReviewItem, ReviewSentiment, ReviewStatus } from "./types";
 
 export const STATUS_LABELS = {
   published: "Công khai",
@@ -14,6 +14,17 @@ export const SENTIMENT_LABELS = {
   neutral: "Trung tính",
   negative: "Tiêu cực",
 };
+
+const ratingGroups: Record<ReviewSentiment, number[]> = {
+  negative: [1, 2],
+  neutral: [3],
+  positive: [4, 5],
+};
+
+export function hasConflictingReviewRating({ rating, sentiment }: ReviewFilters) {
+  return rating.length === 1 && sentiment.length === 1 &&
+    !ratingGroups[sentiment[0]].includes(rating[0]);
+}
 
 const criterionLabels = {
   good: { label: "Tốt", color: "text-emerald-700" },

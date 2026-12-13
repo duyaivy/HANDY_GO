@@ -4,14 +4,25 @@ import { toast } from "sonner";
 import { useAuthUser } from "@/feature/auth/component/auth-session";
 import { HttpError } from "@/shared/api/http";
 import reviewsApi from "../api/reviews.api";
-import { expectedModerationNote, getReviewError, moderationFields, reviewRevision } from "../review-utils";
-import type { ModerateReviewInput, ReviewModerationDraft, ReviewQuery } from "../types";
+import { expectedModerationNote, getReviewError, hasConflictingReviewRating, moderationFields, reviewRevision } from "../review-utils";
+import type { ModerateReviewInput, ReviewFilters, ReviewModerationDraft, ReviewQuery } from "../types";
 
 const reviewKey = ["admin-reviews"] as const;
 const detailKey = (id: string) => [...reviewKey, "detail", id] as const;
 const moderationKey = [...reviewKey, "moderate"] as const;
 
-export function useReviewListQuery(query: ReviewQuery, enabled: boolean) {
+export function useReviewListQuery(
+  filters: ReviewFilters & Pick<ReviewQuery, "page" | "limit" | "search">,
+  enabled: boolean,
+) {
+  const { status, rating, sentiment, ...rest } = filters;
+  // Only singleton filters can be applied by the current review endpoint.
+  const query: ReviewQuery = {
+    ...rest,
+    status: status.length === 1 ? status[0] : undefined,
+    rating: rating.length === 1 ? rating[0] : undefined,
+    sentiment: sentiment.length === 1 && !hasConflictingReviewRating(filters) ? sentiment[0] : undefined,
+  };
   return useQuery({
     queryKey: [...reviewKey, "list", query],
     queryFn: ({ signal }) => reviewsApi.list(query, signal),

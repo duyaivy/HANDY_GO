@@ -7,6 +7,7 @@ const queryKeys = [
 ];
 
 const noStore = { "Cache-Control": "no-store" };
+const singleValueFilters = new Set(["status", "rating", "sentiment"]);
 const upstreamTimeoutMs = { GET: 10_000, POST: 15_000, PATCH: 15_000 };
 
 export async function proxyReview(
@@ -49,6 +50,13 @@ export async function proxyReview(
     const url = new URL(`${endpoint.replace(/\/+$/, "")}/admin/reviews${path}`);
     if (!path) {
       for (const key of queryKeys) {
+        if (singleValueFilters.has(key)) {
+          const values = incoming.searchParams.getAll(key).filter(Boolean);
+          if (values.length === 1 && !values[0].includes(",")) {
+            url.searchParams.set(key, values[0]);
+          }
+          continue;
+        }
         const value = incoming.searchParams.get(key);
         if (value !== null) url.searchParams.set(key, value);
       }

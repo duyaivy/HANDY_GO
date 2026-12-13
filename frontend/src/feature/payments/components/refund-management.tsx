@@ -26,7 +26,8 @@ import { PAYMENT_ID_PATTERN } from "../schemas/payment.schema";
 import type { Refund, RefundStatus } from "../types/refund";
 
 import CreateRefundDialog from "./create-refund-dialog";
-import MultiStatusSelect from "./multi-status-select";
+import MultiSelectDropdown from "@/components/ui/multi-select-dropdown";
+import PageSizeSelect from "@/components/ui/page-size-select";
 import RefundDecisionDialog from "./refund-decision-dialog";
 import RefundDetail from "./refund-detail";
 import RefundTable from "./refund-table";
@@ -49,6 +50,7 @@ export default function RefundManagement() {
 
   const [search, setSearch] = useState("");
   const [statuses, setStatuses] = useState<RefundStatus[]>([]);
+  const [pageSize, setPageSize] = useState(20);
 
   // ===================== CREATE REFUND STATE =====================
 
@@ -74,7 +76,7 @@ export default function RefundManagement() {
     ? search.trim().toLowerCase()
     : undefined;
 
-  const listKey = `${paymentId ?? "all"}-${statuses.join(",")}-${refreshKey}`;
+  const listKey = `${paymentId ?? "all"}-${statuses.join(",")}-${pageSize}-${refreshKey}`;
 
   // ===================== CREATE REFUND =====================
 
@@ -314,8 +316,10 @@ export default function RefundManagement() {
           {/* STATUS FILTER */}
 
           <div className="min-w-0">
-            <MultiStatusSelect
-              ariaLabel="Trạng thái hoàn tiền"
+            <MultiSelectDropdown
+              label="Trạng thái hoàn tiền"
+              placeholder="Tất cả trạng thái"
+              size="lg"
               value={statuses}
               options={STATUS_OPTIONS.map(([value, { label }]) => ({
                 value,
@@ -336,18 +340,21 @@ export default function RefundManagement() {
       {/* ===================== REFUND LIST ===================== */}
 
       <section className="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-        <div className="border-b border-slate-100 p-4 sm:p-5">
-          <h2 className="text-[15px] font-semibold text-slate-900 sm:text-[16px]">
-            Danh sách yêu cầu hoàn tiền
-          </h2>
-
-          <p className="mt-1 text-[12px] text-slate-500 sm:text-[13px]">
-            Theo dõi, xem chi tiết và xử lý yêu cầu hoàn tiền.
-          </p>
+        <div className="flex items-start justify-between gap-2 border-b border-slate-100 p-4 sm:p-5">
+          <div className="min-w-0">
+            <h2 className="text-[15px] font-semibold text-slate-900 sm:text-[16px]">
+              Danh sách yêu cầu hoàn tiền
+            </h2>
+            <p className="mt-1 text-[12px] text-slate-500 sm:text-[13px]">
+              Theo dõi, xem chi tiết và xử lý yêu cầu hoàn tiền.
+            </p>
+          </div>
+          <PageSizeSelect value={pageSize} onChange={setPageSize} />
         </div>
 
         <RefundTable
           key={listKey}
+          pageSize={pageSize}
           paymentId={paymentId}
           statuses={statuses}
           onDecide={(refund, approve) => setDecision({ refund, approve })}
