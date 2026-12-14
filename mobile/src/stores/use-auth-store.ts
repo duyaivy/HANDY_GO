@@ -3,6 +3,7 @@ import * as SecureStore from 'expo-secure-store';
 import { create } from 'zustand';
 import { StorageKeys } from '@/constants/storage-keys';
 import { chatSocket } from '@/features/chat/chat-socket';
+import { setOrderReadAccount } from '@/features/orders/stores/order-read-store';
 import { setBookingDraftAccount } from '@/features/orders/stores/use-booking-draft-store';
 import { queryClient } from '@/lib/api/query-client';
 import { getBookingSessionId, getSessionVersion, getToken, hydrateTokens, removeToken, setToken } from '@/lib/auth/utils';
@@ -115,6 +116,7 @@ type AuthState = {
   error: string | null;
   hydrationError: string | null;
   offlineCustomerId: string | null;
+  offlineWorkerId: string | null;
 
   login: (payload: LoginPayload) => Promise<AuthSessionData>;
   verifyOtp: (payload: VerifyOtpPayload) => Promise<AuthSessionData>;
@@ -129,21 +131,26 @@ type AuthState = {
 
 let authAttempt = 0;
 let hydration: Promise<void> | undefined;
-let bookingAccountId: string | null = null;
+let privateAccountId: string | null = null;
 let bookingRemoval: Promise<void> | undefined;
+let orderReadRemoval: Promise<void> | undefined;
 let offlineExpiry: ReturnType<typeof setTimeout> | undefined;
 
-const bookingVerificationKey = 'handy_go_booking_verification';
-const bookingVerificationOptions = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
-const offlineBookingDuration = 24 * 60 * 60 * 1000;
+const sessionVerificationKey = 'handy_go_booking_verification';
+const sessionVerificationOptions = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
+const offlineSessionDuration = 24 * 60 * 60 * 1000;
 
-function readBookingVerification() {
+function readSessionVerification() {
   try {
-    const raw = SecureStore.getItem(bookingVerificationKey, bookingVerificationOptions);
+    const raw = SecureStore.getItem(sessionVerificationKey, sessionVerificationOptions);
     const proof = raw ? JSON.parse(raw) : null;
     if (proof?.environment === resolveApiBaseUrl() && proof.sessionId && proof.sessionId === getBookingSessionId()
       && typeof proof.userId === 'string' && typeof proof.verifiedAt === 'number') {
-      return { userId: proof.userId as string, verifiedAt: proof.verifiedAt as number };
+      return {
+        userId: proof.userId as string,
+        verifiedAt: proof.verifiedAt as number,
+        roles: Array.isArray(proof.roles) ? proof.roles : ['Customer'],
+      };
     }
   }
   catch {
@@ -151,16 +158,17 @@ function readBookingVerification() {
   }
 }
 
-function rememberBookingVerification(user: AuthUser) {
+function rememberSessionVerification(user: AuthUser) {
   try {
     const sessionId = getBookingSessionId();
-    if (sessionId && user.roles.includes('Customer')) {
-      SecureStore.setItem(bookingVerificationKey, JSON.stringify({
+    if (sessionId && user.roles.some(role => role === 'Customer' || role === 'Worker')) {
+      SecureStore.setItem(sessionVerificationKey, JSON.stringify({
         environment: resolveApiBaseUrl(),
         sessionId,
         userId: user.id,
         verifiedAt: Date.now(),
-      }), bookingVerificationOptions);
+        roles: user.roles.filter(role => role === 'Customer' || role === 'Worker'),
+      }), sessionVerificationOptions);
     }
   }
   catch {
@@ -168,27 +176,34 @@ function rememberBookingVerification(user: AuthUser) {
   }
 }
 
-function offlineBookingAccess() {
-  const proof = readBookingVerification();
+const noOfflineAccess = { offlineCustomerId: null, offlineWorkerId: null };
+
+function offlineAccess() {
+  const proof = readSessionVerification();
   const age = proof ? Date.now() - proof.verifiedAt : -1;
-  if (!proof || age < 0 || age >= offlineBookingDuration || getStoredActiveMode(proof.userId) !== 'Customer') {
-    return null;
+  const mode = proof && getStoredActiveMode(proof.userId);
+  if (!proof || age < 0 || age >= offlineSessionDuration || !mode || !proof.roles.includes(mode)) {
+    return noOfflineAccess;
   }
   clearTimeout(offlineExpiry);
   offlineExpiry = setTimeout(() => {
-    _useAuthStore.setState({ offlineCustomerId: null });
-  }, offlineBookingDuration - age);
-  return proof.userId;
+    _useAuthStore.setState(noOfflineAccess);
+  }, offlineSessionDuration - age);
+  return {
+    offlineCustomerId: mode === 'Customer' ? proof.userId : null,
+    offlineWorkerId: mode === 'Worker' ? proof.userId : null,
+  };
 }
 
 const privateQueries = { predicate: ({ queryKey }: { queryKey: readonly unknown[] }) => queryKey[0] !== 'catalog' };
 
 function clearPrivateSession() {
   clearTimeout(offlineExpiry);
-  bookingRemoval = setBookingDraftAccount(null, bookingAccountId) ?? bookingRemoval;
-  bookingAccountId = null;
+  bookingRemoval = setBookingDraftAccount(null, privateAccountId) ?? bookingRemoval;
+  orderReadRemoval = setOrderReadAccount(null, null, privateAccountId) ?? orderReadRemoval;
+  privateAccountId = null;
   try {
-    SecureStore.setItem(bookingVerificationKey, '', bookingVerificationOptions);
+    SecureStore.setItem(sessionVerificationKey, '', sessionVerificationOptions);
   }
   catch {
     // Verification remains bound to the credential record removed at logout.
@@ -206,7 +221,7 @@ function clearPrivateSession() {
     isLoading: false,
     error: null,
     hydrationError: null,
-    offlineCustomerId: null,
+    ...noOfflineAccess,
   };
 }
 
@@ -219,7 +234,7 @@ const _useAuthStore = create<AuthState>((set, get) => ({
   isLoading: false,
   error: null,
   hydrationError: null,
-  offlineCustomerId: null,
+  ...noOfflineAccess,
 
   clearError: () => set({ error: null }),
 
@@ -229,7 +244,7 @@ const _useAuthStore = create<AuthState>((set, get) => ({
     if (user && activeMode) {
       setStoredActiveMode(user.id, activeMode);
     }
-    set({ user, activeMode, isAuthenticated: Boolean(user), offlineCustomerId: null });
+    set({ user, activeMode, isAuthenticated: Boolean(user), ...noOfflineAccess });
   },
 
   setActiveMode: (mode: AppMode) => {
@@ -284,7 +299,7 @@ const _useAuthStore = create<AuthState>((set, get) => ({
       if (attempt !== authAttempt) {
         throw new Error('Phiên đăng nhập đã thay đổi.');
       }
-      rememberBookingVerification(session.user);
+      rememberSessionVerification(session.user);
 
       const preferredMode = get().guestRole || getStoredGuestRole();
       const activeMode = resolveActiveMode(session.user, preferredMode);
@@ -300,7 +315,7 @@ const _useAuthStore = create<AuthState>((set, get) => ({
         isLoading: false,
         error: null,
         hydrationError: null,
-        offlineCustomerId: null,
+        ...noOfflineAccess,
       });
 
       // Prefetch profile immediately using React Query (failure does not cancel auth session)
@@ -340,7 +355,7 @@ const _useAuthStore = create<AuthState>((set, get) => ({
       if (attempt !== authAttempt) {
         throw new Error('Phiên đăng nhập đã thay đổi.');
       }
-      rememberBookingVerification(session.user);
+      rememberSessionVerification(session.user);
 
       const preferredMode = get().guestRole || getStoredGuestRole();
       const activeMode = resolveActiveMode(session.user, preferredMode);
@@ -356,7 +371,7 @@ const _useAuthStore = create<AuthState>((set, get) => ({
         isLoading: false,
         error: null,
         hydrationError: null,
-        offlineCustomerId: null,
+        ...noOfflineAccess,
       });
 
       // Prefetch profile immediately using React Query (failure does not cancel auth session)
@@ -381,14 +396,14 @@ const _useAuthStore = create<AuthState>((set, get) => ({
 
   logout: async () => {
     const attempt = ++authAttempt;
-    const userId = get().user?.id ?? bookingAccountId;
+    const userId = get().user?.id ?? privateAccountId;
     const tokens = getToken();
     const notifications = cleanupNotificationsBeforeLogout(userId ?? undefined).catch(() => {});
     set({ ...clearPrivateSession(), isLoading: true });
     await notifications;
     const revoke = tokens?.refresh ? AuthApi.logout(tokens.refresh).catch(() => {}) : undefined;
     const tokenRemoval = attempt === authAttempt ? removeToken() : undefined;
-    await Promise.all([revoke, tokenRemoval, bookingRemoval]);
+    await Promise.all([revoke, tokenRemoval, bookingRemoval, orderReadRemoval]);
     if (attempt === authAttempt) {
       set({ isLoading: false });
     }
@@ -404,7 +419,7 @@ const _useAuthStore = create<AuthState>((set, get) => ({
       if (attempt !== authAttempt) {
         return;
       }
-      bookingAccountId ??= readBookingVerification()?.userId ?? null;
+      privateAccountId ??= readSessionVerification()?.userId ?? null;
       if (!tokens || isOffline) {
         set({
           isHydrated: true,
@@ -412,7 +427,7 @@ const _useAuthStore = create<AuthState>((set, get) => ({
           user: null,
           activeMode: null,
           hydrationError: tokens ? 'NETWORK_ERROR' : null,
-          offlineCustomerId: tokens ? offlineBookingAccess() : null,
+          ...(tokens ? offlineAccess() : noOfflineAccess),
         });
         return;
       }
@@ -430,12 +445,12 @@ const _useAuthStore = create<AuthState>((set, get) => ({
           return;
         }
         clearTimeout(offlineExpiry);
-        rememberBookingVerification(user);
+        rememberSessionVerification(user);
         const activeMode = resolveActiveMode(user);
         if (activeMode) {
           setStoredActiveMode(user.id, activeMode);
         }
-        set({ user, activeMode, isAuthenticated: true, isHydrated: true, hydrationError: null, offlineCustomerId: null });
+        set({ user, activeMode, isAuthenticated: true, isHydrated: true, hydrationError: null, ...noOfflineAccess });
       }
       catch (error) {
         if (attempt !== authAttempt) {
@@ -454,7 +469,7 @@ const _useAuthStore = create<AuthState>((set, get) => ({
           isAuthenticated: false,
           isHydrated: true,
           hydrationError: 'NETWORK_ERROR',
-          offlineCustomerId: offlineBookingAccess(),
+          ...offlineAccess(),
         });
       }
     })().finally(() => {
@@ -471,20 +486,28 @@ setOnUnauthorizedCallback(() => {
 
 export const useAuthStore = createSelectors(_useAuthStore);
 
-export function expireOfflineBookingAccess() {
-  if (_useAuthStore.getState().offlineCustomerId && !offlineBookingAccess()) {
-    _useAuthStore.setState({ offlineCustomerId: null });
+export function expireOfflineReadAccess() {
+  const { offlineCustomerId, offlineWorkerId } = _useAuthStore.getState();
+  if (offlineCustomerId || offlineWorkerId) {
+    const current = offlineAccess();
+    if (current.offlineCustomerId !== offlineCustomerId || current.offlineWorkerId !== offlineWorkerId) {
+      _useAuthStore.setState(current);
+    }
   }
 }
 
 _useAuthStore.subscribe((state) => {
-  const userId = state.user?.id ?? state.offlineCustomerId;
-  const endedUserId = userId && bookingAccountId !== userId ? bookingAccountId : null;
-  bookingAccountId = userId ?? bookingAccountId;
-  const customerId = state.isHydrated && !state.isLoading
-    ? state.offlineCustomerId ?? (state.isAuthenticated && state.activeMode === 'Customer' ? state.user?.id : null)
-    : null;
-  setBookingDraftAccount(customerId ?? null, endedUserId);
+  const userId = state.user?.id ?? state.offlineCustomerId ?? state.offlineWorkerId;
+  const endedUserId = userId && privateAccountId !== userId ? privateAccountId : null;
+  privateAccountId = userId ?? privateAccountId;
+  const mode = state.offlineCustomerId ? 'Customer' : state.offlineWorkerId ? 'Worker' : state.activeMode;
+  const readable = state.isHydrated && !state.isLoading && (state.isAuthenticated || state.offlineCustomerId || state.offlineWorkerId);
+  setBookingDraftAccount(readable && mode === 'Customer' ? userId ?? null : null, endedUserId);
+  setOrderReadAccount(
+    readable && mode ? userId ?? null : null,
+    readable && mode ? mode === 'Customer' ? 'customer' : 'worker' : null,
+    endedUserId,
+  );
 });
 
 export async function verifyBookingCustomer() {
@@ -499,6 +522,6 @@ export async function verifyBookingCustomer() {
     || current.activeMode !== 'Customer' || !data.roles.includes('Customer')) {
     return false;
   }
-  rememberBookingVerification(data);
+  rememberSessionVerification(data);
   return true;
 }
