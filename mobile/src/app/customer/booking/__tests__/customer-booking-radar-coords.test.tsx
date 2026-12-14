@@ -150,8 +150,7 @@ describe('customerBookingRadar - Coordinates Validation & Lifecycle Isolation (P
         { latitude: 16.0748, longitude: 108.1499 },
         expect.anything(),
       );
-      // Draft store address remains TP. Hồ Chí Minh, not overwritten by Da Nang
-      expect(useBookingDraftStore.getState().addressText).toBe('Quận 1, TP. Hồ Chí Minh');
+      expect(useBookingDraftStore.getState().addressText).toBe('');
     });
 
     it('P2-RC-02: leaves verifiedCoords as null and does NOT write fake Da Nang coords to draft when backend lacks coordinates', async () => {
@@ -184,7 +183,7 @@ describe('customerBookingRadar - Coordinates Validation & Lifecycle Isolation (P
         // Notice of unverified location should be visible
         expect(screen.getByTestId('unverified-location-notice')).toBeOnTheScreen();
         expect(screen.getByText(/Chưa có vị trí chính xác • Nhấn nút GPS để định vị/)).toBeOnTheScreen();
-        expect(useBookingDraftStore.getState().addressText).toBe('Khu công nghệ cao Hòa Lạc, Hà Nội');
+        expect(useBookingDraftStore.getState().addressText).toBe('');
       });
 
       // Draft store should NOT be contaminated with fake Da Nang (16.0748, 108.1499)

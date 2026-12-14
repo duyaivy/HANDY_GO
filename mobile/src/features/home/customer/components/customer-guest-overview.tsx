@@ -8,6 +8,8 @@ import { ClockIcon, ShieldCheckIcon } from '@/components/ui/icons';
 import { RouteNames } from '@/constants/route-names';
 import { CatalogStatus } from '@/features/catalog/components/catalog-status';
 import { useCatalog } from '@/features/catalog/hooks/use-catalog';
+import { startCatalogBooking } from '@/features/catalog/start-catalog-booking';
+import { ContinueBooking } from '@/features/orders/customer/components/continue-booking';
 import { useConnectivity } from '@/lib/network/connectivity';
 import { useAuthStore } from '@/stores/use-auth-store';
 
@@ -21,9 +23,10 @@ export function CustomerGuestOverview({ publicOnly = false }: { publicOnly?: boo
   const services = React.useMemo(() => catalog.data?.services.slice(0, 8) ?? [], [catalog.data?.services]);
   const isAuthenticated = useAuthStore.use.isAuthenticated();
   const hydrationError = useAuthStore.use.hydrationError();
+  const offlineCustomerId = useAuthStore.use.offlineCustomerId?.();
   const hydrate = useAuthStore.use.hydrate();
   const isOffline = useConnectivity(state => state.connected === false);
-  const categoryRoute = publicOnly ? RouteNames.PUBLIC_CATALOG : RouteNames.CUSTOMER_CATEGORY;
+  const categoryRoute = publicOnly && !offlineCustomerId ? RouteNames.PUBLIC_CATALOG : RouteNames.CUSTOMER_CATEGORY;
 
   const openCategory = () => router.push(categoryRoute);
   const handleContinue = () => {
@@ -70,7 +73,7 @@ export function CustomerGuestOverview({ publicOnly = false }: { publicOnly?: boo
             Tổng quan
           </Text>
 
-          {!publicOnly && (
+          {!publicOnly && !offlineCustomerId && (
             <Pressable
               testID="customer-guest-role-switch-chip"
               onPress={handleSwitchToWorker}
@@ -108,7 +111,8 @@ export function CustomerGuestOverview({ publicOnly = false }: { publicOnly?: boo
           </Pressable>
         </View>
 
-        {!publicOnly && (
+        {offlineCustomerId && <ContinueBooking />}
+        {!publicOnly && !offlineCustomerId && (
           <View className="mt-4 flex-row items-center justify-between rounded-3xl border border-neutral-200 bg-white p-4.5 shadow-xs dark:border-neutral-800 dark:bg-neutral-900">
             <View className="flex-1 pr-3">
               <Text className="text-base font-bold text-neutral-900 dark:text-white">
@@ -141,10 +145,12 @@ export function CustomerGuestOverview({ publicOnly = false }: { publicOnly?: boo
         )}
 
         <View className="mt-6">
-          {publicOnly && hydrationError && (
+          {(publicOnly || offlineCustomerId) && hydrationError && (
             <View className="mb-3 gap-2">
               <Text className="text-sm text-neutral-600 dark:text-neutral-300">
-                Chưa thể xác minh phiên đăng nhập. Bạn vẫn có thể xem danh mục.
+                {offlineCustomerId
+                  ? 'Bạn có thể tiếp tục lưu bản nháp. Hãy xác minh lại phiên trước khi gửi.'
+                  : 'Chưa thể xác minh phiên đăng nhập. Bạn vẫn có thể xem danh mục.'}
               </Text>
               {!isOffline && <Button label="Xác minh lại phiên" size="sm" variant="outline" onPress={() => hydrate()} />}
             </View>
@@ -156,7 +162,9 @@ export function CustomerGuestOverview({ publicOnly = false }: { publicOnly?: boo
             services={services}
             isLoading={catalog.isLoading}
             isError={catalog.isUnavailable}
-            onSelectService={(_, service) => router.push({ pathname: categoryRoute, params: { q: service.name } })}
+            onSelectService={(_, service) => offlineCustomerId
+              ? startCatalogBooking(router, service)
+              : router.push({ pathname: categoryRoute, params: { q: service.name } })}
             onViewAll={openCategory}
             onRetry={catalog.refresh}
           />
@@ -196,7 +204,7 @@ export function CustomerGuestOverview({ publicOnly = false }: { publicOnly?: boo
         )}
       </ScrollView>
 
-      {(!publicOnly || !isOffline) && (
+      {!offlineCustomerId && (!publicOnly || !isOffline) && (
         <View
           style={{ paddingBottom: Math.max(insets.bottom, 16) }}
           className="border-t border-neutral-100 bg-white/95 px-4 pt-3 shadow-lg dark:border-neutral-800 dark:bg-neutral-900/95"

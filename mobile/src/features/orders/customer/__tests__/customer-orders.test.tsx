@@ -4,12 +4,16 @@ import { Alert } from 'react-native';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@/lib/test-utils';
 import { ReviewsApi } from '@/services/reviews/reviews-api';
 import { useAuthStore } from '@/stores/use-auth-store';
+import { mockBookingPhoto } from '../../../../../__mocks__/booking-draft-files';
 import { OrdersApi } from '../../api/orders.api';
-import { useBookingDraftStore } from '../../stores/use-booking-draft-store';
+import { setBookingDraftAccount, useBookingDraftStore } from '../../stores/use-booking-draft-store';
 import { CustomerBookingScreen } from '../screens/customer-booking-screen';
 import { CustomerOrderCancelDialog } from '../screens/customer-order-cancel-dialog';
 import { CustomerOrderDetailScreen } from '../screens/customer-order-detail-screen';
+
 import { CustomerOrdersScreen } from '../screens/customer-orders-screen';
+
+jest.mock('expo-file-system', () => require('../../../../../__mocks__/booking-draft-files'));
 
 const mockPush = jest.fn();
 const mockBack = jest.fn();
@@ -462,12 +466,26 @@ describe('customerOrdersScreen and CustomerOrderDetailScreen', () => {
 
 describe('booking photo upload', () => {
   const localUri = 'file:///photo.jpg';
-  const uploadedUrl = 'https://res.cloudinary.com/demo/image/upload/photo.jpg';
   let alert: jest.SpyInstance;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     (globalThis as any).__USE_REAL_PHOTO_PICKER__ = true;
     alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    useAuthStore.setState({ isAuthenticated: true });
+    setBookingDraftAccount('customer-orders-upload-test');
+    await waitFor(() => expect(useBookingDraftStore.getState().storageStatus).toBe('ready'));
+    useBookingDraftStore.getState().setService('srv-water-leak');
+    mockBookingPhoto(localUri);
+    jest.spyOn(ImagePicker, 'requestMediaLibraryPermissionsAsync').mockResolvedValue({
+      status: 'granted' as any,
+      granted: true,
+      canAskAgain: true,
+      expires: 'never',
+    });
+  });
+
+  afterEach(async () => {
+    await setBookingDraftAccount(null, 'customer-orders-upload-test');
   });
 
   async function choosePhoto() {
@@ -492,22 +510,19 @@ describe('booking photo upload', () => {
   });
 
   it.each([
-    [{ statusCode: 401 }, 'Phiên làm việc hết hạn'],
-    [{ kind: 'AUTH_ERROR' }, 'Phiên làm việc hết hạn'],
-    [new Error('network'), 'Tải ảnh thất bại'],
-  ])('removes local image after upload failure', async (error, title) => {
-    useAuthStore.setState({ isAuthenticated: true });
+    { statusCode: 401 },
+    { kind: 'AUTH_ERROR' },
+    new Error('network'),
+  ])('retains the copied photo when upload fails (%p)', async (error) => {
     jest.spyOn(ImagePicker, 'launchImageLibraryAsync').mockResolvedValue({ canceled: false, assets: [{ uri: localUri }] } as any);
     jest.spyOn(OrdersApi, 'uploadImage').mockRejectedValue(error);
-    jest.spyOn(console, 'warn').mockImplementation(() => {});
     render(<CustomerBookingScreen />);
     await choosePhoto();
-    await waitFor(() => expect(alert).toHaveBeenCalledWith(title, expect.any(String), ...((title === 'Phiên làm việc hết hạn') ? [expect.any(Array)] : [])));
-    expect(useBookingDraftStore.getState().mediaUrls).not.toContain(localUri);
+    expect(await screen.findByText('Lỗi tải')).toBeOnTheScreen();
+    expect(useBookingDraftStore.getState().mediaUrls).toEqual([expect.stringContaining('/booking-drafts/')]);
   });
 
-  it('blocks navigation during upload then replaces the local URI', async () => {
-    useAuthStore.setState({ isAuthenticated: true });
+  it('keeps the copied photo and ignores the upload response after leaving for the address step', async () => {
     jest.spyOn(ImagePicker, 'launchImageLibraryAsync').mockResolvedValue({ canceled: false, assets: [{ uri: localUri }] } as any);
     let finish!: (url: string) => void;
     jest.spyOn(OrdersApi, 'uploadImage').mockReturnValue(new Promise((resolve) => {
@@ -515,20 +530,11 @@ describe('booking photo upload', () => {
     }));
     render(<CustomerBookingScreen />);
     await choosePhoto();
-    await waitFor(() => expect(useBookingDraftStore.getState().mediaUrls).toContain(localUri));
+    const pending = useBookingDraftStore.getState().mediaUrls;
+    expect(pending).toEqual([expect.stringContaining('/booking-drafts/')]);
     fireEvent.press(screen.getByTestId('booking-next-btn'));
-    expect(mockPush).not.toHaveBeenCalled();
-    expect(alert).toHaveBeenCalledWith('Đang tải ảnh', expect.any(String));
-    await act(async () => finish(uploadedUrl));
-    await waitFor(() => expect(useBookingDraftStore.getState().mediaUrls).toEqual([uploadedUrl]));
-  });
-
-  it('blocks navigation when a local URI remains', () => {
-    useAuthStore.setState({ isAuthenticated: true });
-    useBookingDraftStore.getState().addMediaUrl(localUri);
-    render(<CustomerBookingScreen />);
-    fireEvent.press(screen.getByTestId('booking-next-btn'));
-    expect(mockPush).not.toHaveBeenCalled();
-    expect(alert).toHaveBeenCalledWith('Ảnh chưa được lưu', expect.any(String));
+    expect(mockPush).toHaveBeenCalledWith('/customer/booking/select-address');
+    await act(async () => finish('https://example.com/photo.jpg'));
+    expect(useBookingDraftStore.getState().mediaUrls).toEqual(pending);
   });
 });

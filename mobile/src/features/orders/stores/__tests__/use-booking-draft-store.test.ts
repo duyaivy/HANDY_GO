@@ -1,5 +1,10 @@
+import { File } from 'expo-file-system';
+import { waitFor } from '@/lib/test-utils';
+import { mockBookingPhoto } from '../../../../../__mocks__/booking-draft-files';
 import { OrdersApi } from '../../api/orders.api';
-import { useBookingDraftStore } from '../use-booking-draft-store';
+import { attachBookingPhoto, discardBookingDraft, getBookingDraftSignal, getBookingPhotoFile, setBookingDraftAccount, useBookingDraftStore } from '../use-booking-draft-store';
+
+jest.mock('expo-file-system', () => require('../../../../../__mocks__/booking-draft-files'));
 
 jest.mock('../../api/orders.api', () => ({
   OrdersApi: {
@@ -431,4 +436,56 @@ describe('useBookingDraftStore - startBookingForService (HG-95)', () => {
       serviceSuggestionGroups: groupsB,
     });
   });
+});
+
+it('restores draft fields and copied photos in the same Customer scope, then deletes copies on discard or logout', async () => {
+  const open = async (account: string) => {
+    setBookingDraftAccount(account);
+    await waitFor(() => expect(useBookingDraftStore.getState().storageStatus).toBe('ready'));
+  };
+  await open('customer-a');
+  const draft = useBookingDraftStore.getState();
+  draft.setService('srv-a', 'Dịch vụ A');
+  draft.setDescription('Ổ cắm phát tiếng rè');
+  draft.setAddress('12 Nguyễn Văn Linh');
+  draft.setScheduledAt('2099-03-10T01:00:00.000Z');
+
+  const photoSource = 'file:///picker/first.jpg';
+  mockBookingPhoto(photoSource);
+  const photo = attachBookingPhoto(photoSource);
+  draft.replaceMediaUrl(photo.uri, 'https://example.com/first.jpg');
+  new File(photoSource).delete();
+  const signal = getBookingDraftSignal();
+  setBookingDraftAccount(null);
+  expect(signal.aborted).toBe(true);
+  expect(useBookingDraftStore.getState().localDraftId).toBeNull();
+
+  await open('customer-a');
+  expect(useBookingDraftStore.getState()).toMatchObject({
+    description: 'Ổ cắm phát tiếng rè',
+    addressText: '12 Nguyễn Văn Linh',
+    addressVerified: false,
+    scheduledAt: '2099-03-10T01:00:00.000Z',
+    photos: [{ id: photo.id, remoteUrl: 'https://example.com/first.jpg' }],
+    isPriceConfirmed: false,
+  });
+  expect(getBookingPhotoFile(photo)?.exists).toBe(true);
+
+  const restored = useBookingDraftStore.getState();
+  restored.removeMediaUrl('https://example.com/first.jpg');
+  expect(new File(photo.uri).exists).toBe(false);
+  mockBookingPhoto(photoSource);
+  const discarded = attachBookingPhoto(photoSource);
+  expect(discardBookingDraft()).toBe(true);
+  expect(new File(discarded.uri).exists).toBe(false);
+
+  restored.setService('srv-a');
+  const signedOutPhoto = attachBookingPhoto(photoSource);
+  await setBookingDraftAccount('customer-b', 'customer-a');
+  await waitFor(() => expect(useBookingDraftStore.getState().storageStatus).toBe('ready'));
+  expect(useBookingDraftStore.getState().localDraftId).toBeNull();
+  expect(new File(signedOutPhoto.uri).exists).toBe(false);
+  await open('customer-a');
+  expect(useBookingDraftStore.getState().localDraftId).toBeNull();
+  await setBookingDraftAccount(null, 'customer-a');
 });

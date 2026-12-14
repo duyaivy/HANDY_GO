@@ -1,12 +1,14 @@
 import type { AuthSessionData, AuthUser, LoginPayload, VerifyOtpPayload } from '@/services/auth/auth-api';
+import * as SecureStore from 'expo-secure-store';
 import { create } from 'zustand';
 import { StorageKeys } from '@/constants/storage-keys';
 import { chatSocket } from '@/features/chat/chat-socket';
+import { setBookingDraftAccount } from '@/features/orders/stores/use-booking-draft-store';
 import { queryClient } from '@/lib/api/query-client';
-import { getToken, hydrateTokens, removeToken, setToken } from '@/lib/auth/utils';
+import { getBookingSessionId, getSessionVersion, getToken, hydrateTokens, removeToken, setToken } from '@/lib/auth/utils';
 import { storage } from '@/lib/storage';
 import { createSelectors } from '@/lib/utils';
-import { setOnUnauthorizedCallback } from '@/services/api/api-client';
+import { resolveApiBaseUrl, setOnUnauthorizedCallback } from '@/services/api/api-client';
 import { ApiError } from '@/services/api/api-error';
 import { AuthApi } from '@/services/auth/auth-api';
 import { cleanupNotificationsBeforeLogout } from '@/services/notifications/logout-hook';
@@ -112,6 +114,7 @@ type AuthState = {
   isLoading: boolean;
   error: string | null;
   hydrationError: string | null;
+  offlineCustomerId: string | null;
 
   login: (payload: LoginPayload) => Promise<AuthSessionData>;
   verifyOtp: (payload: VerifyOtpPayload) => Promise<AuthSessionData>;
@@ -126,10 +129,70 @@ type AuthState = {
 
 let authAttempt = 0;
 let hydration: Promise<void> | undefined;
+let bookingAccountId: string | null = null;
+let bookingRemoval: Promise<void> | undefined;
+let offlineExpiry: ReturnType<typeof setTimeout> | undefined;
+
+const bookingVerificationKey = 'handy_go_booking_verification';
+const bookingVerificationOptions = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
+const offlineBookingDuration = 24 * 60 * 60 * 1000;
+
+function readBookingVerification() {
+  try {
+    const raw = SecureStore.getItem(bookingVerificationKey, bookingVerificationOptions);
+    const proof = raw ? JSON.parse(raw) : null;
+    if (proof?.environment === resolveApiBaseUrl() && proof.sessionId && proof.sessionId === getBookingSessionId()
+      && typeof proof.userId === 'string' && typeof proof.verifiedAt === 'number') {
+      return { userId: proof.userId as string, verifiedAt: proof.verifiedAt as number };
+    }
+  }
+  catch {
+    // The user can verify online when local storage is unavailable.
+  }
+}
+
+function rememberBookingVerification(user: AuthUser) {
+  try {
+    const sessionId = getBookingSessionId();
+    if (sessionId && user.roles.includes('Customer')) {
+      SecureStore.setItem(bookingVerificationKey, JSON.stringify({
+        environment: resolveApiBaseUrl(),
+        sessionId,
+        userId: user.id,
+        verifiedAt: Date.now(),
+      }), bookingVerificationOptions);
+    }
+  }
+  catch {
+    // The online session remains valid when local storage is unavailable.
+  }
+}
+
+function offlineBookingAccess() {
+  const proof = readBookingVerification();
+  const age = proof ? Date.now() - proof.verifiedAt : -1;
+  if (!proof || age < 0 || age >= offlineBookingDuration || getStoredActiveMode(proof.userId) !== 'Customer') {
+    return null;
+  }
+  clearTimeout(offlineExpiry);
+  offlineExpiry = setTimeout(() => {
+    _useAuthStore.setState({ offlineCustomerId: null });
+  }, offlineBookingDuration - age);
+  return proof.userId;
+}
 
 const privateQueries = { predicate: ({ queryKey }: { queryKey: readonly unknown[] }) => queryKey[0] !== 'catalog' };
 
 function clearPrivateSession() {
+  clearTimeout(offlineExpiry);
+  bookingRemoval = setBookingDraftAccount(null, bookingAccountId) ?? bookingRemoval;
+  bookingAccountId = null;
+  try {
+    SecureStore.setItem(bookingVerificationKey, '', bookingVerificationOptions);
+  }
+  catch {
+    // Verification remains bound to the credential record removed at logout.
+  }
   chatSocket.clear();
   void queryClient.cancelQueries(privateQueries);
   queryClient.removeQueries(privateQueries);
@@ -143,6 +206,7 @@ function clearPrivateSession() {
     isLoading: false,
     error: null,
     hydrationError: null,
+    offlineCustomerId: null,
   };
 }
 
@@ -155,6 +219,7 @@ const _useAuthStore = create<AuthState>((set, get) => ({
   isLoading: false,
   error: null,
   hydrationError: null,
+  offlineCustomerId: null,
 
   clearError: () => set({ error: null }),
 
@@ -164,7 +229,7 @@ const _useAuthStore = create<AuthState>((set, get) => ({
     if (user && activeMode) {
       setStoredActiveMode(user.id, activeMode);
     }
-    set({ user, activeMode, isAuthenticated: Boolean(user) });
+    set({ user, activeMode, isAuthenticated: Boolean(user), offlineCustomerId: null });
   },
 
   setActiveMode: (mode: AppMode) => {
@@ -203,16 +268,23 @@ const _useAuthStore = create<AuthState>((set, get) => ({
   },
 
   login: async (payload: LoginPayload) => {
-    authAttempt++;
+    const attempt = ++authAttempt;
     set({ isLoading: true, error: null });
     try {
       const response = await AuthApi.login(payload);
       const session = response.data;
+      if (attempt !== authAttempt) {
+        throw new Error('Phiên đăng nhập đã thay đổi.');
+      }
 
       await setToken({
         access: session.accessToken,
         refresh: session.refreshToken,
       });
+      if (attempt !== authAttempt) {
+        throw new Error('Phiên đăng nhập đã thay đổi.');
+      }
+      rememberBookingVerification(session.user);
 
       const preferredMode = get().guestRole || getStoredGuestRole();
       const activeMode = resolveActiveMode(session.user, preferredMode);
@@ -228,6 +300,7 @@ const _useAuthStore = create<AuthState>((set, get) => ({
         isLoading: false,
         error: null,
         hydrationError: null,
+        offlineCustomerId: null,
       });
 
       // Prefetch profile immediately using React Query (failure does not cancel auth session)
@@ -243,22 +316,31 @@ const _useAuthStore = create<AuthState>((set, get) => ({
     }
     catch (err: any) {
       const errorMessage = err?.message || 'Đăng nhập không thành công. Vui lòng thử lại.';
-      set({ isLoading: false, error: errorMessage });
+      if (attempt === authAttempt) {
+        set({ isLoading: false, error: errorMessage });
+      }
       throw err;
     }
   },
 
   verifyOtp: async (payload: VerifyOtpPayload) => {
-    authAttempt++;
+    const attempt = ++authAttempt;
     set({ isLoading: true, error: null });
     try {
       const response = await AuthApi.verifyOtp(payload);
       const session = response.data;
+      if (attempt !== authAttempt) {
+        throw new Error('Phiên đăng nhập đã thay đổi.');
+      }
 
       await setToken({
         access: session.accessToken,
         refresh: session.refreshToken,
       });
+      if (attempt !== authAttempt) {
+        throw new Error('Phiên đăng nhập đã thay đổi.');
+      }
+      rememberBookingVerification(session.user);
 
       const preferredMode = get().guestRole || getStoredGuestRole();
       const activeMode = resolveActiveMode(session.user, preferredMode);
@@ -274,6 +356,7 @@ const _useAuthStore = create<AuthState>((set, get) => ({
         isLoading: false,
         error: null,
         hydrationError: null,
+        offlineCustomerId: null,
       });
 
       // Prefetch profile immediately using React Query (failure does not cancel auth session)
@@ -289,25 +372,25 @@ const _useAuthStore = create<AuthState>((set, get) => ({
     }
     catch (err: any) {
       const errorMessage = err?.message || 'Xác thực OTP không thành công.';
-      set({ isLoading: false, error: errorMessage });
+      if (attempt === authAttempt) {
+        set({ isLoading: false, error: errorMessage });
+      }
       throw err;
     }
   },
 
   logout: async () => {
-    authAttempt++;
-    chatSocket.clear();
-    set({ isLoading: true });
-    try {
-      await cleanupNotificationsBeforeLogout(get().user?.id).catch(() => {});
-      const tokens = getToken();
-      if (tokens?.refresh) {
-        await AuthApi.logout(tokens.refresh).catch(() => {});
-      }
-    }
-    finally {
-      await removeToken();
-      set(clearPrivateSession());
+    const attempt = ++authAttempt;
+    const userId = get().user?.id ?? bookingAccountId;
+    const tokens = getToken();
+    const notifications = cleanupNotificationsBeforeLogout(userId ?? undefined).catch(() => {});
+    set({ ...clearPrivateSession(), isLoading: true });
+    await notifications;
+    const revoke = tokens?.refresh ? AuthApi.logout(tokens.refresh).catch(() => {}) : undefined;
+    const tokenRemoval = attempt === authAttempt ? removeToken() : undefined;
+    await Promise.all([revoke, tokenRemoval, bookingRemoval]);
+    if (attempt === authAttempt) {
+      set({ isLoading: false });
     }
   },
 
@@ -321,6 +404,7 @@ const _useAuthStore = create<AuthState>((set, get) => ({
       if (attempt !== authAttempt) {
         return;
       }
+      bookingAccountId ??= readBookingVerification()?.userId ?? null;
       if (!tokens || isOffline) {
         set({
           isHydrated: true,
@@ -328,6 +412,7 @@ const _useAuthStore = create<AuthState>((set, get) => ({
           user: null,
           activeMode: null,
           hydrationError: tokens ? 'NETWORK_ERROR' : null,
+          offlineCustomerId: tokens ? offlineBookingAccess() : null,
         });
         return;
       }
@@ -338,11 +423,19 @@ const _useAuthStore = create<AuthState>((set, get) => ({
         if (attempt !== authAttempt) {
           return;
         }
+        if (!getBookingSessionId() && getToken()) {
+          await setToken(getToken()!, getSessionVersion()).catch(() => {});
+        }
+        if (attempt !== authAttempt) {
+          return;
+        }
+        clearTimeout(offlineExpiry);
+        rememberBookingVerification(user);
         const activeMode = resolveActiveMode(user);
         if (activeMode) {
           setStoredActiveMode(user.id, activeMode);
         }
-        set({ user, activeMode, isAuthenticated: true, isHydrated: true, hydrationError: null });
+        set({ user, activeMode, isAuthenticated: true, isHydrated: true, hydrationError: null, offlineCustomerId: null });
       }
       catch (error) {
         if (attempt !== authAttempt) {
@@ -361,6 +454,7 @@ const _useAuthStore = create<AuthState>((set, get) => ({
           isAuthenticated: false,
           isHydrated: true,
           hydrationError: 'NETWORK_ERROR',
+          offlineCustomerId: offlineBookingAccess(),
         });
       }
     })().finally(() => {
@@ -376,3 +470,35 @@ setOnUnauthorizedCallback(() => {
 });
 
 export const useAuthStore = createSelectors(_useAuthStore);
+
+export function expireOfflineBookingAccess() {
+  if (_useAuthStore.getState().offlineCustomerId && !offlineBookingAccess()) {
+    _useAuthStore.setState({ offlineCustomerId: null });
+  }
+}
+
+_useAuthStore.subscribe((state) => {
+  const userId = state.user?.id ?? state.offlineCustomerId;
+  const endedUserId = userId && bookingAccountId !== userId ? bookingAccountId : null;
+  bookingAccountId = userId ?? bookingAccountId;
+  const customerId = state.isHydrated && !state.isLoading
+    ? state.offlineCustomerId ?? (state.isAuthenticated && state.activeMode === 'Customer' ? state.user?.id : null)
+    : null;
+  setBookingDraftAccount(customerId ?? null, endedUserId);
+});
+
+export async function verifyBookingCustomer() {
+  const { user, isAuthenticated, activeMode } = _useAuthStore.getState();
+  const attempt = authAttempt;
+  if (!user || !isAuthenticated || activeMode !== 'Customer') {
+    return false;
+  }
+  const { data } = await AuthApi.getMe();
+  const current = _useAuthStore.getState();
+  if (attempt !== authAttempt || data.id !== user.id || current.user?.id !== user.id
+    || current.activeMode !== 'Customer' || !data.roles.includes('Customer')) {
+    return false;
+  }
+  rememberBookingVerification(data);
+  return true;
+}

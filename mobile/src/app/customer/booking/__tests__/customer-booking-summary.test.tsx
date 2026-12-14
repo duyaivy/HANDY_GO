@@ -3,25 +3,36 @@ import * as React from 'react';
 import { Alert } from 'react-native';
 import { CatalogApi } from '@/features/catalog/api/catalog.api';
 import { OrdersApi } from '@/features/orders/api/orders.api';
-import { useBookingDraftStore } from '@/features/orders/stores/use-booking-draft-store';
+import { setBookingDraftAccount, useBookingDraftStore } from '@/features/orders/stores/use-booking-draft-store';
+import { useConnectivity } from '@/lib/network/connectivity';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@/lib/test-utils';
+import { useAuthStore } from '@/stores/use-auth-store';
 import CustomerBookingSummaryScreen from '../summary';
 
 const mockPush = jest.fn();
+const initialAuth = useAuthStore.getState();
+const signal = expect.objectContaining({ aborted: expect.any(Boolean) });
+
+jest.mock('expo-file-system', () => require('../../../../../__mocks__/booking-draft-files'));
+jest.mock('@/stores/use-auth-store', () => ({
+  ...jest.requireActual('@/stores/use-auth-store'),
+  verifyBookingCustomer: jest.fn().mockResolvedValue(true),
+}));
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: mockPush, replace: jest.fn(), back: jest.fn() }),
 }));
 
 jest.mock('@/features/catalog/api/catalog.api', () => ({
-  CatalogApi: { getServices: jest.fn() },
+  CatalogApi: { getServices: jest.fn(), getServiceById: jest.fn() },
 }));
 
 jest.mock('@/features/orders/api/orders.api', () => ({
   OrdersApi: {
-    createRequest: jest.fn().mockResolvedValue({ data: { id: 'req-transport' } }),
-    updateRequest: jest.fn().mockResolvedValue({ data: { id: 'req-transport' } }),
-    publishRequest: jest.fn().mockResolvedValue({}),
+    createRequest: jest.fn(),
+    updateRequest: jest.fn(),
+    publishRequest: jest.fn(),
+    getRequestDetail: jest.fn(),
   },
 }));
 
@@ -45,14 +56,45 @@ function mockCatalogServices(services: ServiceResponseDto[]) {
   });
 }
 
-beforeEach(() => {
-  useBookingDraftStore.getState().resetDraft();
+beforeEach(async () => {
+  useAuthStore.setState({ isAuthenticated: true });
+  useConnectivity.setState({ connected: true });
+  setBookingDraftAccount('summary-test');
+  await waitFor(() => expect(useBookingDraftStore.getState().storageStatus).toBe('ready'));
+  const draft = useBookingDraftStore.getState();
+  draft.resetDraft(null);
+  draft.setAddress('123 Nguyễn Lương Bằng, Hòa Khánh Bắc, Liên Chiểu, Đà Nẵng', 16.0748, 108.1499);
+  draft.setScheduledAt('2099-11-25T09:00:00.000Z');
   mockCatalogServices([]);
+  jest.mocked(CatalogApi.getServiceById).mockImplementation(async id => ({
+    statusCode: 200,
+    message: 'OK',
+    data: { ...transportService, id },
+  }));
+  const reply = (id: string, status: 'draft' | 'open_for_bidding') => ({
+    statusCode: 200,
+    message: 'OK',
+    data: {
+      id,
+      status,
+      requestCode: id,
+      customerUserId: 'summary-test',
+      createdAt: '',
+      aiRefPriceMin: useBookingDraftStore.getState().aiRefPriceMin,
+      aiRefPriceMax: useBookingDraftStore.getState().aiRefPriceMax,
+    },
+  });
+  jest.mocked(OrdersApi.createRequest).mockImplementation(async () => reply('req-transport', 'draft'));
+  jest.mocked(OrdersApi.updateRequest).mockImplementation(async id => reply(id, 'draft'));
+  jest.mocked(OrdersApi.getRequestDetail).mockImplementation(async id => reply(id, 'draft'));
+  jest.mocked(OrdersApi.publishRequest).mockImplementation(async id => reply(id, 'open_for_bidding'));
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
-  useBookingDraftStore.getState().resetDraft();
+  await setBookingDraftAccount(null, 'summary-test');
+  useAuthStore.setState(initialAuth, true);
+  useConnectivity.setState({ connected: undefined });
   jest.clearAllMocks();
 });
 
@@ -64,6 +106,7 @@ it('sends the selected catalog UUID without replacing it with a cleaning service
 
   await waitFor(() => expect(OrdersApi.createRequest).toHaveBeenCalledWith(
     expect.objectContaining({ serviceId: transportService.id }),
+    signal,
   ));
   expect(CatalogApi.getServices).not.toHaveBeenCalled();
 });
@@ -84,6 +127,7 @@ it.each([
 
   await waitFor(() => expect(OrdersApi.createRequest).toHaveBeenCalledWith(
     expect.objectContaining({ serviceId: transportService.id }),
+    signal,
   ));
   expect(CatalogApi.getServices).toHaveBeenCalledWith(expect.objectContaining({ search: name, isActive: true }));
 });
@@ -113,7 +157,7 @@ it('keeps the user on the summary when the catalog lookup fails', async () => {
 
   fireEvent.press(screen.getByTestId('booking-start-finding-btn'));
 
-  expect(await screen.findByText(/Không thể tạo yêu cầu/)).toBeOnTheScreen();
+  expect(await screen.findByText(/Không thể gửi yêu cầu/)).toBeOnTheScreen();
   expect(OrdersApi.createRequest).not.toHaveBeenCalled();
   expect(mockPush).not.toHaveBeenCalled();
 });
@@ -164,6 +208,7 @@ it('waits for in-flight price estimation before submitting booking and uses esti
       aiRefPriceMin: 320000,
       aiRefPriceMax: 650000,
     }),
+    signal,
   ));
 });
 
@@ -183,6 +228,7 @@ it('submits with valid fallback prices when price estimation fails or times out'
       aiRefPriceMin: 150000,
       aiRefPriceMax: 350000,
     }),
+    signal,
   ));
 });
 
@@ -231,7 +277,7 @@ describe('HG96-REM-05: Backend Price Synchronization & Confirmation', () => {
 
     let finishPublish!: () => void;
     jest.mocked(OrdersApi.publishRequest).mockImplementationOnce(() => new Promise((resolve) => {
-      finishPublish = () => resolve({} as any);
+      finishPublish = () => resolve({ data: { id: 'req-server-diff', status: 'open_for_bidding' } } as any);
     }));
     await act(async () => {
       await confirmButton.onPress();
@@ -245,7 +291,7 @@ describe('HG96-REM-05: Backend Price Synchronization & Confirmation', () => {
     expect(OrdersApi.publishRequest).toHaveBeenCalledTimes(1);
     await act(async () => finishPublish());
 
-    expect(OrdersApi.publishRequest).toHaveBeenCalledWith('req-server-diff');
+    expect(OrdersApi.publishRequest).toHaveBeenCalledWith('req-server-diff', signal);
     expect(mockPush).toHaveBeenCalledWith({
       pathname: '/customer/booking/radar',
       params: { requestId: 'req-server-diff', serviceName: transportService.name },
@@ -274,7 +320,7 @@ describe('HG96-REM-05: Backend Price Synchronization & Confirmation', () => {
     fireEvent.press(screen.getByTestId('booking-start-finding-btn'));
 
     await waitFor(() => {
-      expect(OrdersApi.publishRequest).toHaveBeenCalledWith('req-same-price');
+      expect(OrdersApi.publishRequest).toHaveBeenCalledWith('req-same-price', signal);
     });
 
     expect(alertSpy).not.toHaveBeenCalled();
@@ -302,7 +348,7 @@ describe('HG96-REM-05: Backend Price Synchronization & Confirmation', () => {
     fireEvent.press(screen.getByTestId('booking-start-finding-btn'));
 
     await waitFor(() => {
-      expect(screen.getByText('Yêu cầu đã được tạo nhưng chưa thể tìm thợ. Vui lòng bấm Tìm thợ ngay để thử lại.')).toBeOnTheScreen();
+      expect(screen.getByText('Chưa xác nhận được kết quả gửi. App sẽ kiểm tra trạng thái yêu cầu trước khi thử lại.')).toBeOnTheScreen();
     });
 
     expect(OrdersApi.createRequest).toHaveBeenCalledTimes(1);
@@ -311,14 +357,14 @@ describe('HG96-REM-05: Backend Price Synchronization & Confirmation', () => {
     jest.mocked(OrdersApi.publishRequest).mockResolvedValueOnce({
       statusCode: 200,
       message: 'Published',
-      data: { id: 'req-fail-publish' } as any,
+      data: { id: 'req-fail-publish', status: 'open_for_bidding' } as any,
     });
     fireEvent.press(screen.getByTestId('booking-start-finding-btn'));
 
     await waitFor(() => {
       expect(OrdersApi.publishRequest).toHaveBeenCalledTimes(2);
     });
-    expect(OrdersApi.publishRequest).toHaveBeenLastCalledWith('req-fail-publish');
+    expect(OrdersApi.publishRequest).toHaveBeenLastCalledWith('req-fail-publish', signal);
 
     // Still only created once (no duplicate requests)
     expect(OrdersApi.createRequest).toHaveBeenCalledTimes(1);
@@ -359,7 +405,7 @@ describe('HG96-REM-05: Backend Price Synchronization & Confirmation', () => {
     expect(reviewButton).toBeDefined();
 
     act(() => {
-      reviewButton.onPress();
+      reviewButton.onPress?.();
     });
 
     // Should NOT publish
@@ -385,7 +431,7 @@ describe('HG96-REM-05: Backend Price Synchronization & Confirmation', () => {
       await confirmButton.onPress();
     });
 
-    expect(OrdersApi.publishRequest).toHaveBeenCalledWith('req-scen-a');
+    expect(OrdersApi.publishRequest).toHaveBeenCalledWith('req-scen-a', signal);
     expect(mockPush).toHaveBeenCalledWith({
       pathname: '/customer/booking/radar',
       params: { requestId: 'req-scen-a', serviceName: transportService.name },
@@ -406,7 +452,7 @@ describe('HG96-REM-05: Backend Price Synchronization & Confirmation', () => {
       data: {
         id: 'req-scen-b1',
         description: 'Tôi cần người Bốc xếp hàng hoá: Mô tả ban đầu',
-        aiRefPriceMin: 200000,
+        aiRefPriceMin: 250000,
         aiRefPriceMax: 350000,
       } as any,
     });
@@ -445,11 +491,12 @@ describe('HG96-REM-05: Backend Price Synchronization & Confirmation', () => {
         expect.objectContaining({
           description: expect.stringContaining('Mô tả mới đã chỉnh sửa chi tiết'),
         }),
+        signal,
       );
     });
 
-    // Published with updated data
-    expect(OrdersApi.publishRequest).toHaveBeenCalledWith('req-scen-b1');
+    // The updated server quote differs from the new preview and needs confirmation.
+    expect(OrdersApi.publishRequest).not.toHaveBeenCalled();
     expect(OrdersApi.createRequest).toHaveBeenCalledTimes(1); // No duplicate create
   });
 
@@ -464,10 +511,10 @@ describe('HG96-REM-05: Backend Price Synchronization & Confirmation', () => {
         addressText: '123 Nguyễn Lương Bằng, Hòa Khánh Bắc, Liên Chiểu, Đà Nẵng',
         latitude: 16.0748,
         longitude: 108.1499,
-        scheduledAt: '2026-11-25T09:00:00.000Z',
+        scheduledAt: '2099-11-25T09:00:00.000Z',
         media: [],
       }),
-      scheduledAt: '2026-11-25T09:00:00.000Z',
+      scheduledAt: '2099-11-25T09:00:00.000Z',
       aiRefPriceMin: 200000,
       aiRefPriceMax: 350000,
       isPriceConfirmed: true,
@@ -495,6 +542,7 @@ describe('HG96-REM-05: Backend Price Synchronization & Confirmation', () => {
       expect(OrdersApi.updateRequest).toHaveBeenCalledWith(
         'req-service-change',
         expect.objectContaining({ serviceId: newServiceId }),
+        signal,
       );
     });
 
@@ -519,10 +567,10 @@ describe('HG96-REM-05: Backend Price Synchronization & Confirmation', () => {
         addressText: '123 Nguyễn Lương Bằng, Hòa Khánh Bắc, Liên Chiểu, Đà Nẵng',
         latitude: 16.0748,
         longitude: 108.1499,
-        scheduledAt: '2026-11-25T09:00:00.000Z',
+        scheduledAt: '2099-11-25T09:00:00.000Z',
         media: [],
       }),
-      scheduledAt: '2026-11-25T09:00:00.000Z',
+      scheduledAt: '2099-11-25T09:00:00.000Z',
       aiRefPriceMin: 200000,
       aiRefPriceMax: 350000,
       isPriceConfirmed: true,
@@ -553,10 +601,11 @@ describe('HG96-REM-05: Backend Price Synchronization & Confirmation', () => {
           latitude: 16.06,
           longitude: 108.22,
         }),
+        signal,
       );
     });
 
-    expect(OrdersApi.publishRequest).toHaveBeenCalledWith('req-sync-address');
+    expect(OrdersApi.publishRequest).toHaveBeenCalledWith('req-sync-address', signal);
     expect(OrdersApi.createRequest).not.toHaveBeenCalled();
   });
 
@@ -570,10 +619,10 @@ describe('HG96-REM-05: Backend Price Synchronization & Confirmation', () => {
         addressText: '123 Nguyễn Lương Bằng, Hòa Khánh Bắc, Liên Chiểu, Đà Nẵng',
         latitude: 16.0748,
         longitude: 108.1499,
-        scheduledAt: '2026-11-25T09:00:00.000Z',
+        scheduledAt: '2099-11-25T09:00:00.000Z',
         media: [],
       }),
-      scheduledAt: '2026-11-25T09:00:00.000Z',
+      scheduledAt: '2099-11-25T09:00:00.000Z',
       description: 'Mô tả mới',
     });
 
@@ -641,4 +690,77 @@ describe('HG96-REM-05: Backend Price Synchronization & Confirmation', () => {
     expect(state.isPriceConfirmed).toBe(false);
     expect(state.lastSyncedDraftSnapshot).toBeNull();
   });
+});
+
+it('keeps an ambiguous create across reopening and blocks another POST', async () => {
+  useBookingDraftStore.getState().setService(transportService.id, transportService.name);
+  jest.mocked(OrdersApi.createRequest).mockRejectedValueOnce(new Error('Lost response'));
+  const { unmount } = render(<CustomerBookingSummaryScreen />);
+  fireEvent.press(screen.getByTestId('booking-start-finding-btn'));
+  expect(await screen.findByText(/Chưa xác nhận được yêu cầu/)).toBeOnTheScreen();
+  unmount();
+  setBookingDraftAccount(null);
+  setBookingDraftAccount('summary-test');
+  await waitFor(() => expect(useBookingDraftStore.getState().storageStatus).toBe('ready'));
+
+  render(<CustomerBookingSummaryScreen />);
+  expect(screen.getByTestId('booking-start-finding-btn')).toBeDisabled();
+  fireEvent.press(screen.getByText('Kiểm tra yêu cầu'));
+  expect(mockPush).toHaveBeenCalledWith('/customer/orders');
+  expect(OrdersApi.createRequest).toHaveBeenCalledTimes(1);
+  expect(OrdersApi.publishRequest).not.toHaveBeenCalled();
+});
+
+it('uses server status to recover when publish succeeds and its response is lost', async () => {
+  useBookingDraftStore.getState().setService(transportService.id, transportService.name);
+  jest.mocked(OrdersApi.publishRequest).mockRejectedValueOnce(new Error('Lost response'));
+  jest.mocked(OrdersApi.getRequestDetail).mockResolvedValueOnce({
+    data: { id: 'req-transport', status: 'open_for_bidding' },
+  } as any);
+  render(<CustomerBookingSummaryScreen />);
+  fireEvent.press(screen.getByTestId('booking-start-finding-btn'));
+
+  await waitFor(() => expect(mockPush).toHaveBeenCalledWith({
+    pathname: '/customer/booking/radar',
+    params: { requestId: 'req-transport', serviceName: transportService.name },
+  }));
+  expect(OrdersApi.getRequestDetail).toHaveBeenCalledWith('req-transport', signal);
+  expect(OrdersApi.publishRequest).toHaveBeenCalledTimes(1);
+  expect(useBookingDraftStore.getState().localDraftId).toBeNull();
+  expect(useBookingDraftStore.getState().publishedBooking?.id).toBe('req-transport');
+});
+
+it('preserves an expired appointment and unverified address while blocking submit', async () => {
+  const draft = useBookingDraftStore.getState();
+  draft.setService(transportService.id, transportService.name);
+  draft.setAddress('Địa chỉ đã gõ khi mất mạng');
+  draft.setScheduledAt('2000-01-01T01:00:00.000Z');
+  render(<CustomerBookingSummaryScreen />);
+  fireEvent.press(screen.getByTestId('booking-start-finding-btn'));
+  expect(await screen.findByText('Vui lòng chọn và xác minh địa chỉ làm việc.')).toBeOnTheScreen();
+  act(() => draft.setAddress('Địa chỉ đã gõ khi mất mạng', 16.0748, 108.1499));
+  fireEvent.press(screen.getByTestId('booking-start-finding-btn'));
+  expect(await screen.findByText(/Vui lòng chọn lại giờ hẹn/)).toBeOnTheScreen();
+  expect(useBookingDraftStore.getState().scheduledAt).toBe('2000-01-01T01:00:00.000Z');
+  expect(OrdersApi.createRequest).not.toHaveBeenCalled();
+});
+
+it('keeps local edits when the server draft was closed before it was published', async () => {
+  const draft = useBookingDraftStore.getState();
+  draft.setService(transportService.id, transportService.name);
+  draft.setDescription('Nội dung cần giữ lại');
+  draft.setCreatedRequestId('req-closed-draft');
+  jest.mocked(OrdersApi.getRequestDetail).mockResolvedValueOnce({
+    data: { id: 'req-closed-draft', status: 'cancelled', publishedAt: null },
+  } as any);
+  render(<CustomerBookingSummaryScreen />);
+  fireEvent.press(screen.getByTestId('booking-start-finding-btn'));
+
+  expect(await screen.findByText(/Bản nháp trên máy chủ đã đóng/)).toBeOnTheScreen();
+  expect(useBookingDraftStore.getState()).toMatchObject({
+    description: 'Nội dung cần giữ lại',
+    createdRequestId: null,
+  });
+  expect(OrdersApi.createRequest).not.toHaveBeenCalled();
+  expect(mockPush).not.toHaveBeenCalled();
 });

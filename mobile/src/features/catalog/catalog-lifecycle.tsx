@@ -4,7 +4,7 @@ import { addNetworkStateListener, getNetworkStateAsync } from 'expo-network';
 import * as React from 'react';
 import { AppState } from 'react-native';
 import { useConnectivity } from '@/lib/network/connectivity';
-import { useAuthStore } from '@/stores/use-auth-store';
+import { expireOfflineBookingAccess, useAuthStore } from '@/stores/use-auth-store';
 import { catalogSnapshotKey, catalogSnapshotOptions, refreshCatalog } from './catalog-repository';
 
 export function CatalogLifecycle() {
@@ -22,14 +22,20 @@ export function CatalogLifecycle() {
       if (disposed) {
         return;
       }
+      expireOfflineBookingAccess();
       const offline = useConnectivity.getState().connected === false;
       const auth = useAuthStore.getState();
-      if (!auth.isHydrated || (foreground && !offline && auth.hydrationError)) {
+      const customerLostConnection = offline && auth.isAuthenticated && auth.activeMode === 'Customer' && !auth.isLoading;
+      if (!auth.isHydrated || customerLostConnection || (foreground && !offline && auth.hydrationError)) {
         void auth.hydrate(offline).then(() => {
           // The connection may return while the initial SecureStore read is in progress.
           const current = useAuthStore.getState();
           if (!disposed && offline && foreground && useConnectivity.getState().connected === true && current.hydrationError) {
             void current.hydrate();
+          }
+          if (!disposed && !offline && useConnectivity.getState().connected === false
+            && current.isAuthenticated && current.activeMode === 'Customer') {
+            void current.hydrate(true);
           }
         });
       }
@@ -45,6 +51,9 @@ export function CatalogLifecycle() {
       useConnectivity.setState({ connected: isConnected });
       if (isConnected === false) {
         void client.cancelQueries({ queryKey: catalogSnapshotKey });
+        if (previous === true) {
+          sync();
+        }
       }
       if (previous === false && isConnected === true) {
         reconnectPending = true;
@@ -78,11 +87,18 @@ export function CatalogLifecycle() {
         checkNetwork();
       }
     });
+    const unsubscribeAuth = useAuthStore.subscribe((state, previous) => {
+      if (state.activeMode !== previous.activeMode && state.activeMode === 'Customer'
+        && useConnectivity.getState().connected === false) {
+        sync();
+      }
+    });
 
     return () => {
       disposed = true;
       network.remove();
       appState.remove();
+      unsubscribeAuth();
     };
   }, [client]);
 

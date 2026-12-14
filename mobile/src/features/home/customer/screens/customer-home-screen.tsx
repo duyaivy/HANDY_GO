@@ -11,6 +11,7 @@ import { RouteNames } from '@/constants/route-names';
 import { CatalogStatus } from '@/features/catalog/components/catalog-status';
 import { useCatalog } from '@/features/catalog/hooks/use-catalog';
 import { startCatalogBooking } from '@/features/catalog/start-catalog-booking';
+import { ContinueBooking } from '@/features/orders/customer/components/continue-booking';
 import { useAppModeSwitch } from '@/features/profile/hooks/use-app-mode-switch';
 import { useAuthStore } from '@/stores/use-auth-store';
 import {
@@ -64,7 +65,7 @@ export function CustomerHomeScreen() {
   }, [router]);
 
   const handleServiceSelect = React.useCallback((_: string, service: ServiceResponseDto) => {
-    router.push(startCatalogBooking(service));
+    startCatalogBooking(router, service);
   }, [router]);
 
   const handleSwitchToWorker = () => {
@@ -147,6 +148,7 @@ export function CustomerHomeScreen() {
 
         {/* Header (Ảnh 9) */}
         <HomeHeader displayName={displayName} />
+        <ContinueBooking />
 
         {/* Hero Banner with Search */}
         <HeroBanner onSearch={handleSearch} />

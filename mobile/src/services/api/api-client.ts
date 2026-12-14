@@ -107,7 +107,10 @@ export async function refreshTokens(): Promise<string> {
         await setToken({
           access: newTokens.accessToken,
           refresh: newTokens.refreshToken,
-        });
+        }, versionBeforeRefresh);
+      }
+      else {
+        throw new ApiError('AUTH_ERROR', 'Phiên đăng nhập đã thay đổi.');
       }
 
       return newTokens.accessToken;

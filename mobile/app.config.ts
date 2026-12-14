@@ -56,6 +56,8 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     bundler: 'metro',
   },
   plugins: [
+    ['expo-secure-store', { configureAndroidBackup: false }],
+    './scripts/with-booking-draft-backup.cjs',
     'react-native-compressor',
     [
       'expo-splash-screen',

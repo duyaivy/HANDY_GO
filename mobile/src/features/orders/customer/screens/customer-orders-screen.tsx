@@ -127,8 +127,9 @@ function getStatusBadge(status: string, _createdAt?: string | null) {
       return { label: 'Hết hạn', bg: 'bg-neutral-100 dark:bg-neutral-800', text: 'text-neutral-600 dark:text-neutral-400' };
     case 'open_for_bidding':
     case 'bidding_closed':
-    case 'draft':
       return { label: 'Đang tìm thợ', bg: 'bg-amber-100 dark:bg-amber-950/40', text: 'text-amber-800 dark:text-amber-300' };
+    case 'draft':
+      return { label: 'Bản nháp trên máy chủ', bg: 'bg-neutral-100 dark:bg-neutral-800', text: 'text-neutral-600 dark:text-neutral-400' };
     case 'converted_to_order':
       return { label: 'Đã tạo đơn', bg: 'bg-blue-100 dark:bg-blue-950/40', text: 'text-blue-800 dark:text-blue-300' };
     case 'disputed':
@@ -463,7 +464,7 @@ export function CustomerOrdersScreen({
               </Text>
             )}
             {requests.map((req: ServiceRequest) => {
-              const isSearch = ['open_for_bidding', 'bidding_closed', 'draft'].includes(req.status);
+              const isSearch = req.status === 'open_for_bidding' || req.status === 'bidding_closed';
               const badge = isSearch
                 ? { label: 'Đang tìm thợ', bg: 'bg-amber-100 dark:bg-amber-950/40', text: 'text-amber-800 dark:text-amber-300' }
                 : getStatusBadge(req.status, req.createdAt);

@@ -8,9 +8,11 @@ export type RoleGuardProps = {
   children?: React.ReactNode;
   /** Cho phép khách vãng lai truy cập nếu đã chọn vai trò tương ứng */
   allowGuest?: boolean;
+  allowOfflineBooking?: boolean;
+  requireCustomerMode?: boolean;
 };
 
-export function RoleGuard({ allowedRoles, children, allowGuest = false }: RoleGuardProps) {
+export function RoleGuard({ allowedRoles, children, allowGuest = false, allowOfflineBooking = false, requireCustomerMode = false }: RoleGuardProps) {
   const router = useRouter();
   const rootNavigationState = useRootNavigationState();
   const isAuthenticated = useAuthStore.use.isAuthenticated();
@@ -18,6 +20,10 @@ export function RoleGuard({ allowedRoles, children, allowGuest = false }: RoleGu
   const guestRole = useAuthStore.use.guestRole?.() ?? null;
   const hydrationError = useAuthStore.use.hydrationError();
   const isHydrated = useAuthStore.use.isHydrated();
+  const offlineCustomerId = useAuthStore.use.offlineCustomerId?.();
+  const canOpenOffline = Boolean(allowOfflineBooking && offlineCustomerId);
+  const activeMode = useAuthStore.use.activeMode?.();
+  const canUseMode = !requireCustomerMode || activeMode === 'Customer';
   const isMountedRef = React.useRef(true);
 
   React.useEffect(() => {
@@ -52,6 +58,9 @@ export function RoleGuard({ allowedRoles, children, allowGuest = false }: RoleGu
 
     // Nếu người dùng chưa đăng nhập
     if (!isAuthenticated || !user) {
+      if (canOpenOffline) {
+        return;
+      }
       if (hydrationError) {
         safeReplace(RouteNames.PUBLIC_CATALOG_HOME);
         return;
@@ -91,7 +100,7 @@ export function RoleGuard({ allowedRoles, children, allowGuest = false }: RoleGu
       user.roles.includes(role),
     );
 
-    if (!hasAllowedRole) {
+    if (!hasAllowedRole || !canUseMode) {
       if (user.roles.includes('Worker')) {
         safeReplace(RouteNames.WORKER_HOME);
       }
@@ -115,6 +124,8 @@ export function RoleGuard({ allowedRoles, children, allowGuest = false }: RoleGu
     hydrationError,
     allowedRoles,
     allowGuest,
+    canOpenOffline,
+    canUseMode,
     guestRole,
     router,
   ]);
@@ -126,7 +137,7 @@ export function RoleGuard({ allowedRoles, children, allowGuest = false }: RoleGu
 
   // Trường hợp khách vãng lai
   if (!isAuthenticated || !user) {
-    if (!hydrationError && allowGuest && guestRole && allowedRoles.includes(guestRole)) {
+    if (canOpenOffline || (!hydrationError && allowGuest && guestRole && allowedRoles.includes(guestRole))) {
       return children ? <>{children}</> : null;
     }
     return null;
@@ -134,7 +145,7 @@ export function RoleGuard({ allowedRoles, children, allowGuest = false }: RoleGu
 
   // Trường hợp đã đăng nhập
   const hasAllowedRole = allowedRoles.some(role => user.roles.includes(role));
-  if (!hasAllowedRole) {
+  if (!hasAllowedRole || !canUseMode) {
     return null;
   }
 

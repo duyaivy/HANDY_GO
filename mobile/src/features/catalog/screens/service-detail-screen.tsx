@@ -22,7 +22,7 @@ export function ServiceDetailScreen({ serviceId: propServiceId }: ServiceDetailS
 
   const handleBooking = () => {
     if (service) {
-      router.push(startCatalogBooking(service, data?.categories.find(category => category.id === service.categoryId)));
+      startCatalogBooking(router, service, { category: data?.categories.find(category => category.id === service.categoryId) });
       return;
     }
 
