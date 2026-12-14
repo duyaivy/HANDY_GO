@@ -21,6 +21,7 @@ import {
 } from '@/features/tracking';
 import { WorkerCashPaymentCard } from '@/features/wallet/worker/components/worker-cash-payment-card';
 import { OrderDisputeModal, OrderEvidenceGallery } from '../../components';
+import { SavedOrderDetail, SavedOrderTimeline } from '../../components/saved-order-read';
 import { useWorkerJobDetail } from '../../hooks/use-worker-jobs';
 import { getDisputeCategoryLabel } from '../../utils/dispute-utils';
 
@@ -77,6 +78,8 @@ export function WorkerJobDetailScreen({
   const jobId = propJobId || params.id || '';
 
   const {
+    savedDetail,
+    savedTimeline,
     confirmReadiness,
     isConfirmingReadiness,
     isDisputing,
@@ -93,7 +96,7 @@ export function WorkerJobDetailScreen({
   const [isDisputeOpen, setIsDisputeOpen] = React.useState(false);
 
   // Lấy serviceRequestId từ order hoặc params
-  const serviceRequestId = order?.serviceRequestId || params.serviceRequestId;
+  const serviceRequestId = savedDetail ? undefined : order?.serviceRequestId || params.serviceRequestId;
 
   // Lấy dữ liệu summary từ Tracking Service
   const {
@@ -241,6 +244,10 @@ export function WorkerJobDetailScreen({
     }
   };
 
+  if (savedDetail) {
+    return <SavedOrderDetail {...savedDetail} onBack={handleBack} refetch={refetch} />;
+  }
+
   return (
     <Screen safeArea className="bg-neutral-50 dark:bg-neutral-950">
       <AppBar
@@ -252,6 +259,7 @@ export function WorkerJobDetailScreen({
 
       <ScrollView testID="worker-job-detail-screen" className="flex-1 p-4">
         {order?.id && jobId !== 'JOB-1020' ? <WorkerCashPaymentCard key={order.id} orderId={order.id} completed={order.status === 'completed'} /> : null}
+        {savedTimeline && <SavedOrderTimeline timeline={savedTimeline} />}
         {isLoading && (
           <View className="items-center justify-center py-4">
             <ActivityIndicator size="small" color={PRIMARY_COLOR} />

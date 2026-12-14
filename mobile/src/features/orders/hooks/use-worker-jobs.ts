@@ -1,9 +1,10 @@
 import type { BookingProposal, OpenDisputePayload, Order, UploadEvidencePayload } from '../types/order.types';
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import * as React from 'react';
 import { OrdersApi } from '../api/orders.api';
 import { extractItems, getNextPageFromResponse } from './order-pages';
 import { invalidateOrderRelatedQueries, ordersQueryKeys } from './orders-query-keys';
+import { useOrderDetailRead } from './use-order-detail-read';
 import { orderListFallback, useOrderReadAccess } from './use-order-read-access';
 
 export function useWorkerJobs() {
@@ -108,29 +109,16 @@ export function useAcceptProposal() {
 export function useWorkerJobDetail(jobId?: string) {
   const queryClient = useQueryClient();
 
-  const orderQuery = useQuery({
-    queryKey: ordersQueryKeys.orderDetail(jobId ?? ''),
-    queryFn: async () => {
-      if (!jobId) {
-        throw new Error('Job ID is required');
-      }
-      const res = await OrdersApi.getOrderDetail(jobId);
-      return res.data;
-    },
-    enabled: !!jobId && jobId !== 'JOB-1020',
-  });
-
-  const historyQuery = useQuery({
-    queryKey: ordersQueryKeys.orderStatusHistory(jobId ?? ''),
-    queryFn: async () => {
-      if (!jobId) {
-        return [];
-      }
-      const res = await OrdersApi.getStatusHistory(jobId);
-      return res.data;
-    },
-    enabled: !!jobId && jobId !== 'JOB-1020',
-  });
+  const {
+    access,
+    order,
+    orderQuery,
+    historyQuery,
+    statusHistory,
+    savedDetail,
+    savedTimeline,
+  } = useOrderDetailRead('worker', jobId ?? '', Boolean(jobId && jobId !== 'JOB-1020'));
+  const orderKey = access.key(ordersQueryKeys.orderDetail(jobId ?? ''));
 
   const confirmReadinessMutation = useMutation({
     mutationFn: async () => {
@@ -141,7 +129,7 @@ export function useWorkerJobDetail(jobId?: string) {
       return res.data;
     },
     onSuccess: (updated) => {
-      queryClient.setQueryData(ordersQueryKeys.orderDetail(jobId!), updated);
+      queryClient.setQueryData(orderKey, updated);
       invalidateOrderRelatedQueries(queryClient);
     },
   });
@@ -155,7 +143,7 @@ export function useWorkerJobDetail(jobId?: string) {
       return res.data;
     },
     onSuccess: (updated) => {
-      queryClient.setQueryData(ordersQueryKeys.orderDetail(jobId!), updated);
+      queryClient.setQueryData(orderKey, updated);
       invalidateOrderRelatedQueries(queryClient);
     },
   });
@@ -169,7 +157,7 @@ export function useWorkerJobDetail(jobId?: string) {
       return res.data;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ordersQueryKeys.orderDetail(jobId!) });
+      queryClient.invalidateQueries({ queryKey: orderKey });
     },
   });
 
@@ -184,7 +172,7 @@ export function useWorkerJobDetail(jobId?: string) {
       return results.map(r => r.data);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ordersQueryKeys.orderDetail(jobId!) });
+      queryClient.invalidateQueries({ queryKey: orderKey });
     },
   });
 
@@ -198,12 +186,12 @@ export function useWorkerJobDetail(jobId?: string) {
     },
     onSuccess: (_result, evidenceId) => {
       queryClient.setQueryData<Order>(
-        ordersQueryKeys.orderDetail(jobId!),
+        orderKey,
         current => current
           ? { ...current, evidences: current.evidences?.filter(evidence => evidence.id !== evidenceId) }
           : current,
       );
-      queryClient.invalidateQueries({ queryKey: ordersQueryKeys.orderDetail(jobId!) });
+      queryClient.invalidateQueries({ queryKey: orderKey });
       queryClient.invalidateQueries({ queryKey: ordersQueryKeys.all });
     },
   });
@@ -217,7 +205,7 @@ export function useWorkerJobDetail(jobId?: string) {
       return res.data;
     },
     onSuccess: (updated) => {
-      queryClient.setQueryData(ordersQueryKeys.orderDetail(jobId!), updated);
+      queryClient.setQueryData(orderKey, updated);
       invalidateOrderRelatedQueries(queryClient);
     },
   });
@@ -231,17 +219,25 @@ export function useWorkerJobDetail(jobId?: string) {
       return res.data;
     },
     onSuccess: (updated) => {
-      queryClient.setQueryData(ordersQueryKeys.orderDetail(jobId!), updated);
+      queryClient.setQueryData(orderKey, updated);
       invalidateOrderRelatedQueries(queryClient);
     },
   });
 
   return {
-    order: orderQuery.data,
-    statusHistory: historyQuery.data ?? orderQuery.data?.statusHistory ?? [],
+    order,
+    savedDetail,
+    savedTimeline,
+    statusHistory,
     isLoading: orderQuery.isLoading,
     isRefetching: orderQuery.isRefetching,
-    refetch: orderQuery.refetch,
+    refetch: async () => {
+      const result = await orderQuery.refetch();
+      if (access.online && result.isSuccess && order) {
+        await historyQuery.refetch();
+      }
+      return result;
+    },
     confirmReadiness: confirmReadinessMutation.mutateAsync,
     isConfirmingReadiness: confirmReadinessMutation.isPending,
     startOrder: startOrderMutation.mutateAsync,

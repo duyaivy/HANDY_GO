@@ -4,9 +4,11 @@ import { act, renderHook, waitFor } from '@testing-library/react-native';
 import * as React from 'react';
 import { useConnectivity } from '@/lib/network/connectivity';
 import { fireEvent, render, screen } from '@/lib/test-utils';
+import { ApiError } from '@/services/api/api-error';
 import { OrdersApi } from '../api/orders.api';
 import { SavedOrderList } from '../components/saved-order-read';
 import { useCustomerOrderHistory } from '../hooks/use-customer-order-history';
+import { useCustomerOrderDetail } from '../hooks/use-customer-orders';
 import { saveOrderDetail, saveOrderPage, setOrderReadAccount, useOrderReadStore } from '../stores/order-read-store';
 import { resetOrderTestSession, setOrderTestSession } from './order-test-session';
 
@@ -93,6 +95,48 @@ it('replaces only the refreshed page and restores a bounded, role-scoped snapsho
   setOrderReadAccount('cust-1', 'customer');
   await waitFor(() => expect(readState().ready).toBe(true));
   expect(readState().snapshot.rows).toHaveLength(0);
+});
+
+it('falls back on Wi-Fi timeout and airplane mode, and evicts a revoked order', async () => {
+  setOrderTestSession();
+  useConnectivity.setState({ connected: true });
+  const saved = order('one', 'confirmed');
+  const getOrderDetail = jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue(response(saved));
+  const history = jest.spyOn(OrdersApi, 'getStatusHistory').mockResolvedValue(response([
+    { id: 'confirmed', orderId: saved.id, fromStatus: 'created', toStatus: 'confirmed', createdAt: now() },
+  ]));
+  jest.spyOn(OrdersApi, 'getWorkerProfile').mockRejectedValue(new Error('Fixture has no worker profile'));
+  jest.spyOn(OrdersApi, 'getCandidates').mockResolvedValue(response({ requestId: saved.serviceRequestId, requestStatus: 'converted_to_order' }));
+  jest.spyOn(OrdersApi, 'getRequestBids').mockResolvedValue(response([]));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const { result, unmount } = renderHook(() => useCustomerOrderDetail(saved.id), {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+
+  await waitFor(() => expect(result.current.statusHistory).toHaveLength(1));
+  await waitFor(() => expect(readState().snapshot.rows[0]?.timeline?.events).toHaveLength(1));
+  getOrderDetail.mockRejectedValue(new ApiError('TIMEOUT_ERROR', 'API timeout'));
+  await act(async () => {
+    await result.current.refetch();
+  });
+  expect(result.current.savedDetail?.row?.status).toBe('confirmed');
+
+  act(() => useConnectivity.setState({ connected: false }));
+
+  getOrderDetail.mockResolvedValue(response({ ...saved, status: 'in_progress' }));
+  act(() => useConnectivity.setState({ connected: true }));
+  await waitFor(() => expect(result.current.order?.status).toBe('in_progress'));
+  expect(history).toHaveBeenCalled();
+
+  getOrderDetail.mockRejectedValue(new ApiError('AUTH_ERROR', 'Access removed', { statusCode: 403 }));
+  await act(async () => {
+    await result.current.refetch();
+  });
+  await waitFor(() => expect(readState().snapshot.rows).toHaveLength(0));
+  expect(result.current.savedDetail?.denied).toBe(true);
+  expect(result.current.savedDetail?.row).toBeUndefined();
+  unmount();
+  client.clear();
 });
 
 it('drops an order page response that arrives after the account changes', async () => {

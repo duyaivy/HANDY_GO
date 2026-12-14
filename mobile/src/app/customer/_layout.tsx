@@ -15,6 +15,7 @@ export default function CustomerLayout() {
   const allowGuest = path === RouteNames.CUSTOMER_HOME || path === RouteNames.CUSTOMER_CATEGORY;
   const allowOfflineBooking = allowGuest || offlineBookingRoutes.includes(path);
   const canReadOrders = path === RouteNames.CUSTOMER_ORDERS || path === RouteNames.CUSTOMER_HISTORY
+    || /^\/customer\/orders\/[^/]+$/.test(path);
   return (
     <RoleGuard
       allowedRoles={['Customer']}
