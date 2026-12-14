@@ -21,9 +21,9 @@ Phase 01 tạo nền cho kết nối và phiên. Phase 02 bắt đầu dùng lư
 | Thành phần | Trách nhiệm |
 | --- | --- |
 | MMKV công khai | Một bản danh mục dùng chung, kèm phiên bản cấu trúc và thời điểm tải thành công. Dùng namespace theo môi trường API. |
-| MMKV riêng theo tài khoản | Một bản nháp booking và metadata gọn, trong instance mã hóa tách khỏi kho công khai. Khóa mã hóa lưu ở SecureStore. |
+| MMKV riêng theo tài khoản | Bản nháp booking và bản sao đơn có giới hạn. Hai kho dùng instance mã hóa riêng theo tài khoản và môi trường API. Khóa lưu ở SecureStore. |
 | FileSystem | Tệp ảnh nháp do app quản lý. Lưu tham chiếu và trạng thái ảnh trong bản nháp. Xóa tệp khi người dùng xóa nháp hoặc khi hoàn tất theo chính sách lưu trữ. |
-| SQLite | Đề xuất từ Phase 03 cho bản sao đơn và chat có giới hạn, rồi dùng transaction cho hàng đợi chat ở Phase 05. Dùng `expo-sqlite` tương thích SDK của dự án và xác minh mã hóa cho dữ liệu riêng. |
+| SQLite | Đề xuất cho lịch sử chat ở Phase 04 và transaction cho hàng đợi chat ở Phase 05. Dùng `expo-sqlite` tương thích SDK của dự án và xác minh mã hóa cho dữ liệu riêng. |
 | TanStack Query | Dữ liệu đang đọc trong phiên, trạng thái làm mới và cập nhật theo API hiện tại. Mỗi feature chỉ công bố một nguồn hiển thị danh sách để tránh bản trên máy và cache trong RAM ghi đè nhau. |
 | Zustand | Phiên, vai trò, trạng thái form và tương tác giao diện. Kho feature chịu trách nhiệm giữ dữ liệu qua lần đóng app. |
 | SecureStore | Token, metadata nhận diện tối thiểu của phiên từng được xác minh và khóa lưu trữ. Giữ thông tin nhạy cảm lớn trong kho dữ liệu phù hợp. |

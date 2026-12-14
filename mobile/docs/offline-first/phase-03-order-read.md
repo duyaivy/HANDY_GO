@@ -35,3 +35,16 @@ Nếu backend hoặc phiên bản API chưa support loại dữ liệu cần off
 - [ ] Refresh một trang hoặc một loại dữ liệu lỗi vẫn giữ các trang/loại khác đã được lưu đúng. Giới hạn lịch sử được áp dụng nhưng không xóa nháp booking hoặc hàng đợi chat.
 
 Test tham chiếu gồm [lịch sử khách](../../src/features/orders/hooks/__tests__/use-customer-order-history.test.tsx), [lịch sử thợ](../../src/features/orders/hooks/__tests__/use-worker-job-history.test.tsx), [chi tiết khách](../../src/features/orders/customer/__tests__/customer-order-detail-screen.test.tsx) và [chi tiết thợ](../../src/features/orders/worker/__tests__/worker-job-detail-screen.test.tsx).
+
+## Kết quả triển khai
+
+- Lịch sử và đơn đang thực hiện của Khách và Thợ mở từ dữ liệu đã tải khi mất mạng hoặc API tạm thời không phản hồi. Màn lịch sử cho tìm theo mã hoặc tên dịch vụ và lọc theo trạng thái. Khi xem chi tiết, app hiển thị thời điểm lưu và các mốc tiến trình đã tải.
+- Kho MMKV mã hóa dùng chung cơ chế bảo vệ tệp và SecureStore của Phase 02. Kho đơn được tách khỏi kho bản nháp, phân theo môi trường API, tài khoản và vai trò. Mỗi vai trò giữ tối đa 30 đơn/yêu cầu gần nhất, lịch sử tối đa 30 ngày và tối đa 50 mốc tiến trình mỗi đơn. Phiên đọc offline dùng cửa sổ 24 giờ kể từ lúc xác minh gần nhất.
+- Bản sao giữ mã, tên dịch vụ, trạng thái, mốc thời gian và giá đã lưu. Địa chỉ, tọa độ, ghi chú, hồ sơ, ảnh, chứng cứ, thông tin thanh toán và số liệu tổng hợp cần tải trực tiếp. Đề xuất chờ nhận việc cũng cần kết nối.
+- Luồng online giữ phân trang theo API. Trang làm mới cập nhật tập mục tương ứng. App làm mới dữ liệu khi nối mạng, chỉ chạy polling khi màn liên quan đang mở và lấy lại trạng thái trước thao tác nghiệp vụ. Khi đăng xuất hoặc đổi tài khoản, app dọn kho đơn phiên cũ và bỏ kết quả request về muộn.
+
+## Kiểm tra đã chạy
+
+- TypeScript, ESLint và 1.277 test Jest đạt. Test Phase 03 kiểm tra phân vai khi mở lại kho, dữ liệu trả về muộn sau khi đổi tài khoản, cập nhật từng trang, lọc và tìm kiếm offline, fallback khi API timeout, thu hồi quyền và chặn hủy đơn khi mất mạng.
+- Bản debug trên Pixel 9 với API fixture đã mở lại lịch sử, đơn đang thực hiện và tiến trình của cả Khách lẫn Thợ sau khi tắt app và bật chế độ máy bay. Luồng Khách hiển thị bản lưu khi API trả 503 và tải trạng thái mới khi kết nối lại.
+- Còn nghiệm thu trên iOS và bản release với Gateway triển khai.
