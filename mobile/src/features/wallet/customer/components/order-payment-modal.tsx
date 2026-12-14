@@ -16,14 +16,16 @@ type Props = {
   initialMethod?: PaymentMethod | null;
   needsConfirmation: boolean;
   onConfirmCompletion: () => Promise<unknown>;
+  verifyCurrentOrder?: () => Promise<void>;
+  assertOnline?: () => void;
   onResult: (payment: OrderPaymentRecord) => void;
   onClose: () => void;
 };
 
-export function OrderPaymentModal({ orderId, amount, serviceName, workerName, initialMethod, needsConfirmation, onConfirmCompletion, onResult, onClose }: Props) {
+export function OrderPaymentModal({ orderId, amount, serviceName, workerName, initialMethod, needsConfirmation, onConfirmCompletion, verifyCurrentOrder, assertOnline, onResult, onClose }: Props) {
   const walletState = useWallet();
   const preference = usePreferredPaymentMethod();
-  const { processPayment, isPaying } = useOrderPayment(orderId);
+  const { processPayment, isPaying } = useOrderPayment(orderId, assertOnline);
   const [method, setMethod] = useState<PaymentMethod>(initialMethod ?? preference.method);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,6 +49,9 @@ export function OrderPaymentModal({ orderId, amount, serviceName, workerName, in
       if (!confirmed.current && needsConfirmation) {
         await onConfirmCompletion();
         confirmed.current = true;
+      }
+      else {
+        await verifyCurrentOrder?.();
       }
       const payment = await processPayment(method, total.toString());
       if (payment.status === 'failed' || payment.status === 'cancelled') {

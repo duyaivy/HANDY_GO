@@ -109,6 +109,8 @@ export function CustomerOrderDetailScreen({
   const {
     savedDetail,
     savedTimeline,
+    verifyCurrentOrder,
+    assertOnline,
     cancelOrder,
     confirmCompletion,
     isCancelling,
@@ -879,6 +881,8 @@ export function CustomerOrderDetailScreen({
               initialMethod={payment?.method}
               needsConfirmation={currentStatus === 'awaiting_customer_confirmation'}
               onConfirmCompletion={confirmCompletion}
+              verifyCurrentOrder={verifyCurrentOrder}
+              assertOnline={assertOnline}
               onResult={handlePaymentResult}
               onClose={() => setIsPaymentOpen(false)}
             />

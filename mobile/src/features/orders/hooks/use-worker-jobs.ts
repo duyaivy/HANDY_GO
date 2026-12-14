@@ -94,11 +94,17 @@ export function useWorkerJobs() {
 
 export function useAcceptProposal() {
   const queryClient = useQueryClient();
+  const access = useOrderReadAccess('worker');
 
   return useMutation({
+    networkMode: 'always',
     mutationFn: async (proposalId: string) => {
-      const res = await OrdersApi.acceptProposal(proposalId);
-      return res.data;
+      access.assertOnline();
+      const proposal = await access.request(() => OrdersApi.getProposalDetail(proposalId));
+      if (proposal.status !== 'proposed' || proposal.workerUserId !== access.scope?.userId) {
+        throw new Error('Đề xuất đã thay đổi. Vui lòng tải lại danh sách.');
+      }
+      return access.request(() => OrdersApi.acceptProposal(proposalId));
     },
     onSuccess: () => {
       invalidateOrderRelatedQueries(queryClient);
@@ -115,18 +121,20 @@ export function useWorkerJobDetail(jobId?: string) {
     orderQuery,
     historyQuery,
     statusHistory,
+    verifyCurrentOrder,
     savedDetail,
     savedTimeline,
   } = useOrderDetailRead('worker', jobId ?? '', Boolean(jobId && jobId !== 'JOB-1020'));
   const orderKey = access.key(ordersQueryKeys.orderDetail(jobId ?? ''));
 
   const confirmReadinessMutation = useMutation({
+    networkMode: 'always',
     mutationFn: async () => {
       if (!jobId) {
         throw new Error('Job ID is required');
       }
-      const res = await OrdersApi.confirmReadiness(jobId);
-      return res.data;
+      await verifyCurrentOrder();
+      return access.request(() => OrdersApi.confirmReadiness(jobId));
     },
     onSuccess: (updated) => {
       queryClient.setQueryData(orderKey, updated);
@@ -135,12 +143,13 @@ export function useWorkerJobDetail(jobId?: string) {
   });
 
   const startOrderMutation = useMutation({
+    networkMode: 'always',
     mutationFn: async () => {
       if (!jobId) {
         throw new Error('Job ID is required');
       }
-      const res = await OrdersApi.startOrder(jobId);
-      return res.data;
+      await verifyCurrentOrder();
+      return access.request(() => OrdersApi.startOrder(jobId));
     },
     onSuccess: (updated) => {
       queryClient.setQueryData(orderKey, updated);
@@ -149,12 +158,13 @@ export function useWorkerJobDetail(jobId?: string) {
   });
 
   const uploadEvidenceMutation = useMutation({
+    networkMode: 'always',
     mutationFn: async (payload: UploadEvidencePayload) => {
       if (!jobId) {
         throw new Error('Job ID is required');
       }
-      const res = await OrdersApi.uploadEvidence(jobId, payload);
-      return res.data;
+      await verifyCurrentOrder();
+      return access.request(() => OrdersApi.uploadEvidence(jobId, payload));
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: orderKey });
@@ -162,14 +172,13 @@ export function useWorkerJobDetail(jobId?: string) {
   });
 
   const uploadMultipleEvidencesMutation = useMutation({
+    networkMode: 'always',
     mutationFn: async (payloads: UploadEvidencePayload[]) => {
       if (!jobId) {
         throw new Error('Job ID is required');
       }
-      const results = await Promise.all(
-        payloads.map(payload => OrdersApi.uploadEvidence(jobId, payload)),
-      );
-      return results.map(r => r.data);
+      await verifyCurrentOrder();
+      return Promise.all(payloads.map(payload => access.request(() => OrdersApi.uploadEvidence(jobId, payload))));
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: orderKey });
@@ -177,12 +186,13 @@ export function useWorkerJobDetail(jobId?: string) {
   });
 
   const deleteEvidenceMutation = useMutation({
+    networkMode: 'always',
     mutationFn: async (evidenceId: string) => {
       if (!jobId) {
         throw new Error('Job ID is required');
       }
-      const res = await OrdersApi.deleteEvidence(jobId, evidenceId);
-      return res.data;
+      await verifyCurrentOrder();
+      return access.request(() => OrdersApi.deleteEvidence(jobId, evidenceId));
     },
     onSuccess: (_result, evidenceId) => {
       queryClient.setQueryData<Order>(
@@ -197,12 +207,13 @@ export function useWorkerJobDetail(jobId?: string) {
   });
 
   const finishOrderMutation = useMutation({
+    networkMode: 'always',
     mutationFn: async () => {
       if (!jobId) {
         throw new Error('Job ID is required');
       }
-      const res = await OrdersApi.finishOrder(jobId);
-      return res.data;
+      await verifyCurrentOrder();
+      return access.request(() => OrdersApi.finishOrder(jobId));
     },
     onSuccess: (updated) => {
       queryClient.setQueryData(orderKey, updated);
@@ -211,12 +222,13 @@ export function useWorkerJobDetail(jobId?: string) {
   });
 
   const openDisputeMutation = useMutation({
+    networkMode: 'always',
     mutationFn: async (payload: string | OpenDisputePayload) => {
       if (!jobId) {
         throw new Error('Job ID is required');
       }
-      const res = await OrdersApi.openDispute(jobId, payload);
-      return res.data;
+      await verifyCurrentOrder();
+      return access.request(() => OrdersApi.openDispute(jobId, payload));
     },
     onSuccess: (updated) => {
       queryClient.setQueryData(orderKey, updated);
@@ -228,6 +240,7 @@ export function useWorkerJobDetail(jobId?: string) {
     order,
     savedDetail,
     savedTimeline,
+    verifyCurrentOrder,
     statusHistory,
     isLoading: orderQuery.isLoading,
     isRefetching: orderQuery.isRefetching,

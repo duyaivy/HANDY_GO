@@ -7,6 +7,7 @@ import { CloseIcon } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { OrdersApi } from '../../api/orders.api';
 import { ordersQueryKeys } from '../../hooks/orders-query-keys';
+import { useOrderReadAccess } from '../../hooks/use-order-read-access';
 import { getCancelErrorMessage } from '../../utils/cancel-error-message';
 
 export type CustomerOrderCancelDialogProps = {
@@ -17,6 +18,7 @@ export function CustomerOrderCancelDialog({
   orderId: propOrderId,
 }: CustomerOrderCancelDialogProps = {}) {
   const queryClient = useQueryClient();
+  const access = useOrderReadAccess('customer');
   const router = useRouter();
   const searchParams = useLocalSearchParams<{ id?: string }>();
   const orderId = propOrderId || searchParams?.id;
@@ -40,7 +42,11 @@ export function CustomerOrderCancelDialog({
     setIsSubmitting(true);
 
     try {
-      await OrdersApi.cancelOrder(orderId, reason);
+      const order = await access.request(() => OrdersApi.getOrderDetail(orderId));
+      if (order.customerUserId !== access.scope?.userId || !['created', 'confirmed'].includes(order.status)) {
+        throw new Error('Đơn đã thay đổi. Vui lòng kiểm tra trạng thái trước khi hủy.');
+      }
+      await access.request(() => OrdersApi.cancelOrder(orderId, reason));
       try {
         await queryClient.invalidateQueries({ queryKey: ordersQueryKeys.all });
       }
@@ -57,8 +63,8 @@ export function CustomerOrderCancelDialog({
       let isLockedOrCompleted = false;
 
       try {
-        const detail = await OrdersApi.getOrderDetail(orderId);
-        const status = detail?.data?.status;
+        const detail = await access.request(() => OrdersApi.getOrderDetail(orderId));
+        const status = detail?.status;
         if (status === 'cancelled') {
           isActuallyCancelled = true;
         }

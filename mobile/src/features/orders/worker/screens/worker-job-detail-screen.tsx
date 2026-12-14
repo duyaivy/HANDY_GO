@@ -80,6 +80,7 @@ export function WorkerJobDetailScreen({
   const {
     savedDetail,
     savedTimeline,
+    verifyCurrentOrder,
     confirmReadiness,
     isConfirmingReadiness,
     isDisputing,
@@ -258,7 +259,7 @@ export function WorkerJobDetailScreen({
       />
 
       <ScrollView testID="worker-job-detail-screen" className="flex-1 p-4">
-        {order?.id && jobId !== 'JOB-1020' ? <WorkerCashPaymentCard key={order.id} orderId={order.id} completed={order.status === 'completed'} /> : null}
+        {order?.id && jobId !== 'JOB-1020' ? <WorkerCashPaymentCard key={order.id} orderId={order.id} completed={order.status === 'completed'} verifyCurrentOrder={verifyCurrentOrder} /> : null}
         {savedTimeline && <SavedOrderTimeline timeline={savedTimeline} />}
         {isLoading && (
           <View className="items-center justify-center py-4">

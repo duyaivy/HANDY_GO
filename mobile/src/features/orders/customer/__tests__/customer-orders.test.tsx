@@ -139,6 +139,9 @@ describe('customerOrdersScreen and CustomerOrderDetailScreen', () => {
 
   it('renders CustomerOrderCancelDialog and handles cancel dismissal and confirm action', async () => {
     const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
+      data: { id: 'demo-001', customerUserId: 'cust-1', status: 'confirmed' },
+    } as any);
     render(<CustomerOrderCancelDialog orderId="demo-001" />);
 
     expect(screen.getByText('Hủy đơn #demo-001')).toBeOnTheScreen();

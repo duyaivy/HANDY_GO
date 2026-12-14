@@ -182,6 +182,7 @@ export function useCustomerOrderDetail(orderId?: string) {
     orderQuery,
     historyQuery,
     statusHistory,
+    verifyCurrentOrder,
     savedDetail,
     savedTimeline,
   } = useOrderDetailRead('customer', orderId ?? '', Boolean(orderId && orderId !== '224466' && orderId !== 'demo-001'));
@@ -335,12 +336,13 @@ export function useCustomerOrderDetail(orderId?: string) {
   });
 
   const confirmCompletionMutation = useMutation({
+    networkMode: 'always',
     mutationFn: async () => {
       if (!orderId) {
         throw new Error('Order ID is required');
       }
-      const res = await OrdersApi.confirmCompletion(orderId);
-      return res.data;
+      await verifyCurrentOrder();
+      return access.request(() => OrdersApi.confirmCompletion(orderId));
     },
     onSuccess: (updatedOrder) => {
       queryClient.setQueryData(orderKey, updatedOrder);
@@ -349,12 +351,13 @@ export function useCustomerOrderDetail(orderId?: string) {
   });
 
   const requestReworkMutation = useMutation({
+    networkMode: 'always',
     mutationFn: async (reason: string) => {
       if (!orderId) {
         throw new Error('Order ID is required');
       }
-      const res = await OrdersApi.requestRework(orderId, reason);
-      return res.data;
+      await verifyCurrentOrder();
+      return access.request(() => OrdersApi.requestRework(orderId, reason));
     },
     onSuccess: (updatedOrder) => {
       queryClient.setQueryData(orderKey, updatedOrder);
@@ -363,12 +366,13 @@ export function useCustomerOrderDetail(orderId?: string) {
   });
 
   const cancelOrderMutation = useMutation({
+    networkMode: 'always',
     mutationFn: async (reason?: string) => {
       if (!orderId) {
         throw new Error('Order ID is required');
       }
-      const res = await OrdersApi.cancelOrder(orderId, reason);
-      return res.data;
+      await verifyCurrentOrder();
+      return access.request(() => OrdersApi.cancelOrder(orderId, reason));
     },
     onSuccess: (updatedOrder) => {
       queryClient.setQueryData(orderKey, updatedOrder);
@@ -377,12 +381,13 @@ export function useCustomerOrderDetail(orderId?: string) {
   });
 
   const openDisputeMutation = useMutation({
+    networkMode: 'always',
     mutationFn: async (payload: string | OpenDisputePayload) => {
       if (!orderId) {
         throw new Error('Order ID is required');
       }
-      const res = await OrdersApi.openDispute(orderId, payload);
-      return res.data;
+      await verifyCurrentOrder();
+      return access.request(() => OrdersApi.openDispute(orderId, payload));
     },
     onSuccess: (updatedOrder) => {
       queryClient.setQueryData(orderKey, updatedOrder);
@@ -394,6 +399,8 @@ export function useCustomerOrderDetail(orderId?: string) {
     order,
     savedDetail,
     savedTimeline,
+    verifyCurrentOrder,
+    assertOnline: access.assertOnline,
     worker: order ? workerProfileQuery.data || (order as any).worker || null : null,
     statusHistory,
     isLoading: orderQuery.isLoading,
