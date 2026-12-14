@@ -1,6 +1,7 @@
 import * as ImagePicker from 'expo-image-picker';
 import * as React from 'react';
 import { Alert } from 'react-native';
+import { resetOrderTestSession, setOrderTestSession } from '@/features/orders/__tests__/order-test-session';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@/lib/test-utils';
 import { ReviewsApi } from '@/services/reviews/reviews-api';
 import { useAuthStore } from '@/stores/use-auth-store';
@@ -15,6 +16,12 @@ import { CustomerOrdersScreen } from '../screens/customer-orders-screen';
 
 jest.mock('expo-file-system', () => require('../../../../../__mocks__/booking-draft-files'));
 
+jest.mock('@/features/tracking', () => ({
+  ...jest.requireActual('@/features/tracking'),
+  useTrackingSummary: () => ({ data: undefined, isError: false, isLoading: false }),
+  useTrackingEvents: () => ({ connectionStatus: 'disconnected' }),
+}));
+
 const mockPush = jest.fn();
 const mockBack = jest.fn();
 
@@ -27,9 +34,8 @@ jest.mock('expo-router', () => ({
   useLocalSearchParams: jest.fn(() => ({ id: 'demo-001' })),
 }));
 
-const initialAuthState = useAuthStore.getState();
-
 beforeEach(() => {
+  setOrderTestSession('Customer', 'cust-1');
   jest.spyOn(OrdersApi, 'getMyRequests').mockResolvedValue({ statusCode: 200, message: 'OK', data: [] });
   jest.spyOn(OrdersApi, 'getMyOrders').mockResolvedValue({ statusCode: 200, message: 'OK', data: [] });
   jest.spyOn(OrdersApi, 'getStatusHistory').mockResolvedValue({ statusCode: 200, message: 'OK', data: [] });
@@ -39,7 +45,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  useAuthStore.setState(initialAuthState, true);
+  void resetOrderTestSession();
   useBookingDraftStore.getState().resetDraft();
   delete (globalThis as any).__USE_REAL_PHOTO_PICKER__;
   jest.restoreAllMocks();

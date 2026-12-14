@@ -4,9 +4,11 @@ import { RouteNames } from '@/constants/route-names';
 import { RoleGuard } from '@/lib/auth/role-guard';
 
 export default function WorkerLayout() {
-  const allowGuest = usePathname() === RouteNames.WORKER_HOME;
+  const path = usePathname();
+  const allowGuest = path === RouteNames.WORKER_HOME;
+  const canReadOrders = path === RouteNames.WORKER_JOBS || path === RouteNames.WORKER_HISTORY
   return (
-    <RoleGuard allowedRoles={['Worker']} allowGuest={allowGuest}>
+    <RoleGuard allowedRoles={['Worker']} allowGuest={allowGuest} offlineOrderRole={canReadOrders ? 'Worker' : undefined}>
       <Stack screenOptions={{ headerShown: false }}>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="profile/detail" options={{ headerShown: false }} />

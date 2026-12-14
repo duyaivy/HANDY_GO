@@ -20,6 +20,7 @@ export default function IndexScreen() {
 
   const hydrationError = useAuthStore.use.hydrationError();
   const offlineCustomerId = useAuthStore.use.offlineCustomerId?.();
+  const offlineWorkerId = useAuthStore.use.offlineWorkerId?.();
   const isOffline = useConnectivity(state => state.connected === false);
   const logout = useAuthStore.use.logout();
   const isMountedRef = React.useRef(true);
@@ -65,6 +66,9 @@ export default function IndexScreen() {
     if (offlineCustomerId) {
       safeReplace(RouteNames.CUSTOMER_HOME);
     }
+    else if (offlineWorkerId) {
+      safeReplace(RouteNames.WORKER_JOBS);
+    }
     else if (!isAuthenticated && (hydrationError || isOffline)) {
       safeReplace(RouteNames.PUBLIC_CATALOG_HOME);
     }
@@ -83,7 +87,7 @@ export default function IndexScreen() {
         clearTimeout(timer);
       }
     };
-  }, [rootNavigationState?.key, isHydrated, isAuthenticated, hydrationError, isOffline, offlineCustomerId, destination, router]);
+  }, [rootNavigationState?.key, isHydrated, isAuthenticated, hydrationError, isOffline, offlineCustomerId, offlineWorkerId, destination, router]);
 
   // Admin-only unsupported screen
   if (isHydrated && destination.type === 'ADMIN_UNSUPPORTED') {

@@ -18,6 +18,7 @@ import { SECONDARY_COLOR } from '@/constants/colors';
 import { RouteNames } from '@/constants/route-names';
 import { NotificationBell } from '@/features/notifications/components/notification-bell';
 import { useAuthStore } from '@/stores/use-auth-store';
+import { SavedOrderList } from '../../components/saved-order-read';
 import { useAcceptProposal, useWorkerJobs } from '../../hooks/use-worker-jobs';
 
 export type WorkerJobTab = 'proposals' | 'active';
@@ -57,6 +58,7 @@ export function WorkerJobsScreen() {
   const [isManualRefreshing, setIsManualRefreshing] = React.useState(false);
 
   const {
+    savedList,
     activeOrders,
     fetchNextOrders,
     fetchNextProposals,
@@ -148,6 +150,10 @@ export function WorkerJobsScreen() {
       );
     }
   };
+
+  if (savedList) {
+    return <SavedOrderList {...savedList} role="worker" refetch={refetch} />;
+  }
 
   return (
     <Screen safeArea className="flex-1 bg-neutral-50 dark:bg-neutral-950">

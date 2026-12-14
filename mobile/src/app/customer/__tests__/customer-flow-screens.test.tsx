@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Alert } from 'react-native';
 import { useCatalog } from '@/features/catalog/hooks/use-catalog';
+import { setOrderTestSession } from '@/features/orders/__tests__/order-test-session';
 import { setBookingDraftAccount, useBookingDraftStore } from '@/features/orders/stores/use-booking-draft-store';
 import { cleanup, fireEvent, render, screen, waitFor } from '@/lib/test-utils';
 import { useAuthStore } from '@/stores/use-auth-store';
@@ -373,6 +374,7 @@ describe('customer Skeleton & Route Flow', () => {
 
   describe('customerUtilityAndFeatureScreens', () => {
     it('renders customer order history screen', () => {
+      setOrderTestSession();
       render(<CustomerHistoryScreen />);
       expect(screen.getByText('Lịch sử đơn hàng')).toBeOnTheScreen();
       expect(screen.getByTestId('customer-history-screen')).toBeOnTheScreen();

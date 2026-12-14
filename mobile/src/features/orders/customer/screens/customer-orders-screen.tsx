@@ -16,6 +16,7 @@ import { Text } from '@/components/ui/text';
 import { PRIMARY_COLOR } from '@/constants/colors';
 import { RouteNames } from '@/constants/route-names';
 import { isSpecificServiceName, KNOWN_SERVICES_BY_ID, resolveServiceName } from '@/constants/services';
+import { SavedOrderList } from '../../components/saved-order-read';
 import { useCustomerOrders } from '../../hooks/use-customer-orders';
 import { canCreateOrderReview, useOrderReview } from '../../hooks/use-order-review';
 
@@ -334,6 +335,7 @@ export function CustomerOrdersScreen({
   }, [userSelectedTab, searchParams?.tab]);
 
   const {
+    savedList,
     fetchNextOrders,
     fetchNextPage,
     fetchNextRequests,
@@ -365,6 +367,10 @@ export function CustomerOrdersScreen({
       setIsManualRefreshing(false);
     }
   }, [refetch]);
+
+  if (savedList) {
+    return <SavedOrderList {...savedList} role="customer" refetch={refetch} />;
+  }
 
   return (
     <Screen

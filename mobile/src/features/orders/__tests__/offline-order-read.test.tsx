@@ -1,10 +1,17 @@
 import type { Order, ServiceRequest } from '../types/order.types';
-import { waitFor } from '@testing-library/react-native';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, renderHook, waitFor } from '@testing-library/react-native';
+import * as React from 'react';
 import { useConnectivity } from '@/lib/network/connectivity';
+import { fireEvent, render, screen } from '@/lib/test-utils';
+import { OrdersApi } from '../api/orders.api';
+import { SavedOrderList } from '../components/saved-order-read';
+import { useCustomerOrderHistory } from '../hooks/use-customer-order-history';
 import { saveOrderDetail, saveOrderPage, setOrderReadAccount, useOrderReadStore } from '../stores/order-read-store';
-import { resetOrderTestSession } from './order-test-session';
+import { resetOrderTestSession, setOrderTestSession } from './order-test-session';
 
 jest.mock('expo-file-system', () => require('../../../../__mocks__/booking-draft-files'));
+jest.mock('expo-router', () => ({ useRouter: () => ({ push: jest.fn(), replace: jest.fn(), back: jest.fn() }) }));
 
 const signal = new AbortController().signal;
 const readState = useOrderReadStore.getState;
@@ -27,6 +34,10 @@ function order(id: string, status: Order['status'] = 'completed'): Order {
     createdAt: now(),
     evidences: [{ id: 'evidence-1', orderId: id, mediaType: 'image', mediaUrl: 'https://private.test/file', createdAt: now() }],
   };
+}
+
+function response<T>(data: T) {
+  return { data, statusCode: 200, message: 'OK' };
 }
 
 afterEach(async () => {
@@ -82,4 +93,62 @@ it('replaces only the refreshed page and restores a bounded, role-scoped snapsho
   setOrderReadAccount('cust-1', 'customer');
   await waitFor(() => expect(readState().ready).toBe(true));
   expect(readState().snapshot.rows).toHaveLength(0);
+});
+
+it('drops an order page response that arrives after the account changes', async () => {
+  setOrderTestSession();
+  const page = response([order('previous-user')]);
+  let finish!: (value: typeof page) => void;
+  const getOrders = jest.spyOn(OrdersApi, 'getMyOrders')
+    .mockImplementationOnce(() => new Promise<typeof page>((resolve) => { finish = resolve; }))
+    .mockResolvedValue(response([]));
+  jest.spyOn(OrdersApi, 'getMyRequests').mockResolvedValue(response([]));
+  jest.spyOn(OrdersApi, 'getOrderSummary').mockResolvedValue(response({ completedCount: 0, cancelledCount: 0, totalCompletedAmount: 0 }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const { result, unmount } = renderHook(() => useCustomerOrderHistory(), {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  await waitFor(() => expect(getOrders).toHaveBeenCalledTimes(1));
+
+  await act(async () => {
+    setOrderTestSession('Customer', 'other-customer');
+    finish(page);
+  });
+  await waitFor(() => expect(getOrders).toHaveBeenCalledTimes(2));
+  expect(result.current.orders).toHaveLength(0);
+  expect(readState().snapshot.rows).toHaveLength(0);
+  unmount();
+  client.clear();
+});
+
+it('filters saved history locally by accent-insensitive service name or order code', async () => {
+  setOrderTestSession();
+  await waitFor(() => expect(readState().ready).toBe(true));
+  saveOrderPage(readState().scope, signal, {
+    kind: 'order',
+    filter: 'completed,cancelled',
+    page: 1,
+    items: [order('searchable'), { ...order('cancelled', 'cancelled'), serviceId: 'srv-electric' }],
+    lastPage: true,
+  });
+  await waitFor(() => expect(readState().snapshot.rows).toHaveLength(2));
+  render(
+    <SavedOrderList
+      role="customer"
+      history
+      opening={false}
+      canRefresh={false}
+      reconnect={async () => {}}
+      refetch={async () => {}}
+      snapshot={readState().snapshot}
+    />,
+  );
+  const input = screen.getByLabelText('Tìm trong dữ liệu đã lưu');
+  fireEvent.changeText(input, 'sua may lanh');
+  expect(screen.getByText('Sửa máy lạnh')).toBeOnTheScreen();
+  expect(screen.queryByText('Thợ sửa điện')).toBeNull();
+  fireEvent.changeText(input, 'ord-cancelled');
+  expect(screen.getByText('Thợ sửa điện')).toBeOnTheScreen();
+  fireEvent.press(screen.getByText('Hoàn tất'));
+  expect(screen.getByText('Không có kết quả phù hợp trong dữ liệu đã lưu.')).toBeOnTheScreen();
 });
