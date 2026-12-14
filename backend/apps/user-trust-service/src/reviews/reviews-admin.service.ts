@@ -357,8 +357,18 @@ export class ReviewsAdminService {
   ): Prisma.WorkerReviewWhereInput {
     const where: Prisma.WorkerReviewWhereInput = {};
 
-    if (query.status) {
-      where.status = query.status;
+    const statuses = query.status ?? [];
+    if (statuses.length === 1) {
+      where.status = statuses[0];
+    } else if (statuses.length > 1) {
+      where.status = { in: statuses };
+    }
+
+    const serviceIds = query.serviceId ?? [];
+    if (serviceIds.length === 1) {
+      where.serviceId = serviceIds[0];
+    } else if (serviceIds.length > 1) {
+      where.serviceId = { in: serviceIds };
     }
 
     const ratingFilter = this.buildRatingFilter(query);
@@ -408,51 +418,54 @@ export class ReviewsAdminService {
   private buildRatingFilter(
     query: ListAdminReviewsDto,
   ): number | Prisma.IntFilter | undefined {
-    let min = MIN_RATING_STAR;
-    let max = MAX_RATING_STAR;
-    let hasFilter = false;
-
-    if (query.sentiment === ReviewSentiment.NEGATIVE) {
-      max = Math.min(max, NEGATIVE_MAX_RATING);
-      hasFilter = true;
-    } else if (query.sentiment === ReviewSentiment.NEUTRAL) {
-      min = Math.max(min, NEUTRAL_RATING);
-      max = Math.min(max, NEUTRAL_RATING);
-      hasFilter = true;
-    } else if (query.sentiment === ReviewSentiment.POSITIVE) {
-      min = Math.max(min, POSITIVE_MIN_RATING);
-      hasFilter = true;
-    }
-
-    if (query.minRating !== undefined) {
-      min = Math.max(min, query.minRating);
-      hasFilter = true;
-    }
-    if (query.maxRating !== undefined) {
-      max = Math.min(max, query.maxRating);
-      hasFilter = true;
-    }
-    if (query.rating !== undefined) {
-      min = Math.max(min, query.rating);
-      max = Math.min(max, query.rating);
-      hasFilter = true;
-    }
-
+    const selectedRatings = query.rating ?? [];
+    const selectedSentiments = query.sentiment ?? [];
+    const hasFilter =
+      selectedRatings.length > 0 ||
+      selectedSentiments.length > 0 ||
+      query.minRating !== undefined ||
+      query.maxRating !== undefined;
     if (!hasFilter) {
       return undefined;
     }
 
-    if (min > max) {
+    const min = query.minRating ?? MIN_RATING_STAR;
+    const max = query.maxRating ?? MAX_RATING_STAR;
+    const sentiments = new Set(selectedSentiments);
+    const matchingRatings = Array.from(
+      { length: MAX_RATING_STAR - MIN_RATING_STAR + 1 },
+      (_, index) => index + MIN_RATING_STAR,
+    ).filter((rating) => {
+      if (selectedRatings.length > 0 && !selectedRatings.includes(rating)) {
+        return false;
+      }
+      if (rating < min || rating > max) {
+        return false;
+      }
+      if (sentiments.size === 0) {
+        return true;
+      }
+      return (
+        (sentiments.has(ReviewSentiment.NEGATIVE) &&
+          rating <= NEGATIVE_MAX_RATING) ||
+        (sentiments.has(ReviewSentiment.NEUTRAL) &&
+          rating === NEUTRAL_RATING) ||
+        (sentiments.has(ReviewSentiment.POSITIVE) &&
+          rating >= POSITIVE_MIN_RATING)
+      );
+    });
+
+    if (matchingRatings.length === 0) {
       throw new BadRequestException(
         'Bộ lọc số sao và cảm xúc mâu thuẫn nhau (không có giá trị rating hợp lệ)',
       );
     }
 
-    if (min === max) {
-      return min;
+    if (matchingRatings.length === 1) {
+      return matchingRatings[0];
     }
 
-    return { gte: min, lte: max };
+    return { in: matchingRatings };
   }
 
   private async lockWorkerProfileForUpdate(
@@ -521,6 +534,8 @@ export class ReviewsAdminService {
     return {
       id: review.id,
       orderId: review.orderId,
+      serviceId: review.serviceId ?? null,
+      serviceName: review.serviceName ?? null,
       customerUserId: review.customerUserId,
       workerUserId: review.workerUserId,
       rating: review.rating,
@@ -565,4 +580,3 @@ export class ReviewsAdminService {
     };
   }
 }
-

@@ -18,6 +18,8 @@ describe('ReviewsAdminService', () => {
   const sampleReview = {
     id: '11111111-1111-4111-8111-111111111111',
     orderId: '22222222-2222-4222-8222-222222222222',
+    serviceId: '55555555-5555-4555-8555-555555555555',
+    serviceName: 'Sửa chữa điện',
     customerUserId: '33333333-3333-4333-8333-333333333333',
     workerUserId: '44444444-4444-4444-8444-444444444444',
     rating: 5,
@@ -32,8 +34,16 @@ describe('ReviewsAdminService', () => {
     moderationNote: null,
     createdAt: new Date('2026-12-01T10:00:00Z'),
     updatedAt: new Date('2026-12-01T10:00:00Z'),
-    customer: { id: '33333333-3333-4333-8333-333333333333', fullName: 'Khách A', avatarUrl: null },
-    worker: { id: '44444444-4444-4444-8444-444444444444', fullName: 'Thợ B', avatarUrl: null },
+    customer: {
+      id: '33333333-3333-4333-8333-333333333333',
+      fullName: 'Khách A',
+      avatarUrl: null,
+    },
+    worker: {
+      id: '44444444-4444-4444-8444-444444444444',
+      fullName: 'Thợ B',
+      avatarUrl: null,
+    },
     moderator: null,
     media: [],
   };
@@ -93,8 +103,8 @@ describe('ReviewsAdminService', () => {
 
   it('listReviews filters negative reviews (rating <= 2) and returns pagination metadata', async () => {
     const res = await service.listReviews({
-      sentiment: ReviewSentiment.NEGATIVE,
-      status: AdminReviewStatus.PUBLISHED,
+      sentiment: [ReviewSentiment.NEGATIVE],
+      status: [AdminReviewStatus.PUBLISHED],
       search: 'làm ẩu',
       sortBy: AdminReviewSortBy.LOWEST_RATING,
       page: 1,
@@ -107,7 +117,7 @@ describe('ReviewsAdminService', () => {
       expect.objectContaining({
         where: expect.objectContaining({
           status: AdminReviewStatus.PUBLISHED,
-          rating: { gte: 1, lte: 2 },
+          rating: { in: [1, 2] },
           OR: expect.any(Array),
         }),
         orderBy: [{ rating: 'asc' }, { createdAt: 'desc' }, { id: 'desc' }],
@@ -118,14 +128,14 @@ describe('ReviewsAdminService', () => {
   it('listReviews rejects contradictory rating + sentiment/range filters with 400 (P3-01)', async () => {
     await expect(
       service.listReviews({
-        rating: 5,
-        sentiment: ReviewSentiment.NEGATIVE,
+        rating: [5],
+        sentiment: [ReviewSentiment.NEGATIVE],
       }),
     ).rejects.toThrow(BadRequestException);
 
     await expect(
       service.listReviews({
-        sentiment: ReviewSentiment.POSITIVE,
+        sentiment: [ReviewSentiment.POSITIVE],
         maxRating: 2,
       }),
     ).rejects.toThrow(BadRequestException);
@@ -133,8 +143,8 @@ describe('ReviewsAdminService', () => {
 
   it('listReviews intersects compatible filters and uses id tie-breaker on all sort modes (P3-01, P3-03)', async () => {
     await service.listReviews({
-      rating: 5,
-      sentiment: ReviewSentiment.POSITIVE,
+      rating: [5],
+      sentiment: [ReviewSentiment.POSITIVE],
       sortBy: AdminReviewSortBy.OLDEST,
     });
     expect(dbMock.workerReview.findMany).toHaveBeenLastCalledWith(
@@ -163,6 +173,50 @@ describe('ReviewsAdminService', () => {
     await expect(
       service.listReviews({ minRating: 4, maxRating: 2 }),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  it('combines multi-select filters with OR inside each filter and AND across filters', async () => {
+    await service.listReviews({
+      serviceId: [
+        '55555555-5555-4555-8555-555555555555',
+        '66666666-6666-4666-8666-666666666666',
+      ],
+      rating: [1, 5],
+      sentiment: [ReviewSentiment.NEGATIVE, ReviewSentiment.POSITIVE],
+      status: [AdminReviewStatus.PUBLISHED, AdminReviewStatus.FLAGGED],
+      workerUserId: '44444444-4444-4444-8444-444444444444',
+      customerUserId: '33333333-3333-4333-8333-333333333333',
+    });
+
+    expect(dbMock.workerReview.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          serviceId: {
+            in: [
+              '55555555-5555-4555-8555-555555555555',
+              '66666666-6666-4666-8666-666666666666',
+            ],
+          },
+          rating: { in: [1, 5] },
+          status: {
+            in: [AdminReviewStatus.PUBLISHED, AdminReviewStatus.FLAGGED],
+          },
+          workerUserId: '44444444-4444-4444-8444-444444444444',
+          customerUserId: '33333333-3333-4333-8333-333333333333',
+        }),
+      }),
+    );
+  });
+
+  it('returns service ID and name in review list items', async () => {
+    const result = await service.listReviews({});
+
+    expect(result.data[0]).toEqual(
+      expect.objectContaining({
+        serviceId: sampleReview.serviceId,
+        serviceName: sampleReview.serviceName,
+      }),
+    );
   });
 
   it('getReviewStats aggregates status, sentiment, and rating distribution', async () => {
@@ -212,6 +266,17 @@ describe('ReviewsAdminService', () => {
     );
   });
 
+  it('getReviewDetail includes service ID and name', async () => {
+    const result = await service.getReviewDetail(sampleReview.id);
+
+    expect(result.data).toEqual(
+      expect.objectContaining({
+        serviceId: sampleReview.serviceId,
+        serviceName: sampleReview.serviceName,
+      }),
+    );
+  });
+
   it('moderateReview hides false positive review, locks worker_profiles FOR UPDATE first, recalculates rating, and emits outbox event (P1-01)', async () => {
     const callOrder: string[] = [];
     txMock.$queryRaw.mockImplementation(async () => {
@@ -219,8 +284,14 @@ describe('ReviewsAdminService', () => {
       return [{ id: 'wp-1' }];
     });
     txMock.workerReview.findUnique
-      .mockResolvedValueOnce({ id: sampleReview.id, workerUserId: sampleReview.workerUserId })
-      .mockResolvedValueOnce({ ...sampleReview, status: AdminReviewStatus.FLAGGED });
+      .mockResolvedValueOnce({
+        id: sampleReview.id,
+        workerUserId: sampleReview.workerUserId,
+      })
+      .mockResolvedValueOnce({
+        ...sampleReview,
+        status: AdminReviewStatus.FLAGGED,
+      });
     txMock.workerReview.update.mockImplementation(async (args: any) => {
       callOrder.push('updateReview');
       return {
@@ -293,4 +364,3 @@ describe('ReviewsAdminService', () => {
     ).rejects.toThrow(NotFoundException);
   });
 });
-

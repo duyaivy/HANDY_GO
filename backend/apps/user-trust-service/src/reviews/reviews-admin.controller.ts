@@ -44,9 +44,12 @@ export class ReviewsAdminController {
   @ApiOperation({
     summary: 'Admin lấy danh sách đánh giá để kiểm duyệt',
     description:
-      'Hỗ trợ lọc theo cảm xúc (tiêu cực/tích cực/trung tính), trạng thái kiểm duyệt (published/hidden/flagged/removed), số sao, có media, đã chỉnh sửa và tìm kiếm.',
+      'Hỗ trợ chọn nhiều dịch vụ, cảm xúc, trạng thái và mức sao (các giá trị cùng bộ lọc xử lý theo OR; các bộ lọc khác nhau xử lý theo AND), kết hợp với người đánh giá, thợ, có media, đã chỉnh sửa và tìm kiếm.',
   })
-  @ApiResponse({ status: 200, description: 'Lấy danh sách đánh giá thành công' })
+  @ApiResponse({
+    status: 200,
+    description: 'Lấy danh sách đánh giá thành công',
+  })
   @ApiResponse({ status: 401, description: 'Chưa xác thực' })
   @ApiResponse({
     status: 403,
@@ -128,4 +131,3 @@ export class ReviewsAdminController {
     return this.reviewsAdminService.moderateReview(adminUser.userId, id, dto);
   }
 }
-
