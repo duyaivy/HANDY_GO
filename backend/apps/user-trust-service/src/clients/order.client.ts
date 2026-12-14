@@ -15,6 +15,7 @@ export interface InternalOrderDetail {
   customerUserId: string;
   workerUserId: string;
   serviceId: string;
+  serviceName?: string | null;
   agreedPrice: string;
   currency: string;
   completedAt: string | null;
@@ -97,4 +98,3 @@ export class OrderClient {
     return payload.data;
   }
 }
-
