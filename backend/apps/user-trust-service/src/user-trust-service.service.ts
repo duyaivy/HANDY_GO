@@ -69,7 +69,11 @@ export function isTransientEventError(error: any): boolean {
   ) {
     return true;
   }
-  if (error.code === 'P2028' || error.code === 'P2034' || error.code === 'P1001') {
+  if (
+    error.code === 'P2028' ||
+    error.code === 'P2034' ||
+    error.code === 'P1001'
+  ) {
     return true;
   }
   return false;
@@ -105,13 +109,13 @@ function isRegistrationPayloadMatch(
     // 2. Services: đối chiếu serviceId, title, description, experienceYears
     const existingServices = Array.isArray(existing.services)
       ? [...existing.services].sort((a: any, b: any) =>
-        String(a?.serviceId || '').localeCompare(String(b?.serviceId || '')),
-      )
+          String(a?.serviceId || '').localeCompare(String(b?.serviceId || '')),
+        )
       : [];
     const dtoServices = Array.isArray(dto.services)
       ? [...dto.services].sort((a: any, b: any) =>
-        String(a?.serviceId || '').localeCompare(String(b?.serviceId || '')),
-      )
+          String(a?.serviceId || '').localeCompare(String(b?.serviceId || '')),
+        )
       : [];
 
     if (existingServices.length !== dtoServices.length) {
@@ -122,7 +126,9 @@ function isRegistrationPayloadMatch(
       const e = existingServices[i];
       const d = dtoServices[i];
 
-      if (String(e?.serviceId || '').trim() !== String(d?.serviceId || '').trim()) {
+      if (
+        String(e?.serviceId || '').trim() !== String(d?.serviceId || '').trim()
+      ) {
         return false;
       }
 
@@ -152,7 +158,9 @@ function isRegistrationPayloadMatch(
     }
 
     // 3. Service Area: address, latitude, longitude, radiusKm
-    const existingAddr = (existing.serviceArea?.address || '').trim().toLowerCase();
+    const existingAddr = (existing.serviceArea?.address || '')
+      .trim()
+      .toLowerCase();
     const dtoAddr = (dto.serviceArea?.address || '').trim().toLowerCase();
     if (existingAddr !== dtoAddr) {
       return false;
@@ -185,13 +193,13 @@ function isRegistrationPayloadMatch(
     // 4. Evidence Files: url và fileType
     const existingEvidence = Array.isArray(existing.evidenceFiles)
       ? [...existing.evidenceFiles].sort((a: any, b: any) =>
-        String(a?.url || '').localeCompare(String(b?.url || '')),
-      )
+          String(a?.url || '').localeCompare(String(b?.url || '')),
+        )
       : [];
     const dtoEvidence = Array.isArray(dto.evidenceFiles)
       ? [...dto.evidenceFiles].sort((a: any, b: any) =>
-        String(a?.url || '').localeCompare(String(b?.url || '')),
-      )
+          String(a?.url || '').localeCompare(String(b?.url || '')),
+        )
       : [];
 
     if (existingEvidence.length !== dtoEvidence.length) {
@@ -204,8 +212,12 @@ function isRegistrationPayloadMatch(
       if (String(e?.url || '').trim() !== String(d?.url || '').trim()) {
         return false;
       }
-      const eType = String(e?.fileType || '').trim().toLowerCase();
-      const dType = String(d?.fileType || '').trim().toLowerCase();
+      const eType = String(e?.fileType || '')
+        .trim()
+        .toLowerCase();
+      const dType = String(d?.fileType || '')
+        .trim()
+        .toLowerCase();
       if (eType && dType && eType !== dType) {
         return false;
       }
@@ -261,7 +273,7 @@ export class UserTrustServiceService {
     private readonly configService?: ConfigService,
     @Optional()
     private readonly authClient?: AuthClient,
-  ) { }
+  ) {}
 
   async getDisplayNames(ids: string[]) {
     return this.db.user.findMany({
@@ -308,7 +320,9 @@ export class UserTrustServiceService {
       validRoles.includes(data.role);
 
     if (!isVersion3 && !isVersion2) {
-      this.logger.warn(`Ignoring unsupported or invalid user.registered event ${eventId}`);
+      this.logger.warn(
+        `Ignoring unsupported or invalid user.registered event ${eventId}`,
+      );
       return { processed: false, idempotent: false };
     }
 
@@ -355,14 +369,14 @@ export class UserTrustServiceService {
       const user = existingUser
         ? existingUser
         : await tx.user.create({
-          data: {
-            id: data.userId,
-            fullName: data.fullName,
-            status: 'active',
-            createdAt: now,
-            updatedAt: now,
-          },
-        });
+            data: {
+              id: data.userId,
+              fullName: data.fullName,
+              status: 'active',
+              createdAt: now,
+              updatedAt: now,
+            },
+          });
 
       if (isVersion3) {
         // Unified account: upsert both CustomerProfile and WorkerProfile in same transaction
@@ -785,14 +799,16 @@ export class UserTrustServiceService {
     }
 
     const hasProfileRole =
-      roles.includes(RegisterRole.CUSTOMER) || roles.includes(RegisterRole.WORKER);
+      roles.includes(RegisterRole.CUSTOMER) ||
+      roles.includes(RegisterRole.WORKER);
 
     return {
       exists: true,
       status: user.status,
       isProvisioned:
         (hasProfileRole || roles.includes(Role.ADMIN)) &&
-        (!roles.includes(RegisterRole.CUSTOMER) || Boolean(user.customerProfile)) &&
+        (!roles.includes(RegisterRole.CUSTOMER) ||
+          Boolean(user.customerProfile)) &&
         (!roles.includes(RegisterRole.WORKER) || Boolean(user.workerProfile)),
     };
   }
@@ -909,10 +925,12 @@ export class UserTrustServiceService {
           workerUserId: worker.userId,
           fullName: worker.user.fullName,
           avatarUrl: worker.user.avatarUrl ?? null,
-          averageRating: worker.ratingCount > 0 ? Number(worker.averageRating) : null,
+          averageRating:
+            worker.ratingCount > 0 ? Number(worker.averageRating) : null,
           ratingCount: worker.ratingCount ?? 0,
           completedOrderCount: worker.completedOrderCount ?? 0,
-          orderCountTotal: worker.orderCountTotal ?? worker.completedOrderCount ?? 0,
+          orderCountTotal:
+            worker.orderCountTotal ?? worker.completedOrderCount ?? 0,
           headline,
         },
       };
@@ -1224,11 +1242,11 @@ export class UserTrustServiceService {
       ],
       customerProfile: u.customerProfile
         ? {
-          id: u.customerProfile.id,
-          bio: u.customerProfile.bio,
-          createdAt: u.customerProfile.createdAt,
-          updatedAt: u.customerProfile.updatedAt,
-        }
+            id: u.customerProfile.id,
+            bio: u.customerProfile.bio,
+            createdAt: u.customerProfile.createdAt,
+            updatedAt: u.customerProfile.updatedAt,
+          }
         : null,
       workerProfile: u.workerProfile,
       bankAccounts: u.bankAccounts,
@@ -1269,10 +1287,7 @@ export class UserTrustServiceService {
     };
   }
 
-  async submitKyc(
-    userId: string,
-    dto?: SubmitKycDto,
-  ): Promise<unknown> {
+  async submitKyc(userId: string, dto?: SubmitKycDto): Promise<unknown> {
     const now = new Date();
     return this.db.$transaction(async (tx: any) => {
       let worker = await tx.workerProfile.findUnique({
@@ -1369,7 +1384,9 @@ export class UserTrustServiceService {
     };
   }
 
-  async handleKycPending(event: DomainEvent<any>): Promise<{ processed: boolean }> {
+  async handleKycPending(
+    event: DomainEvent<any>,
+  ): Promise<{ processed: boolean }> {
     const { eventId, producer } = event;
     const payload = (event as any).data || event;
     const eventType = 'kyc.pending';
@@ -1472,7 +1489,9 @@ export class UserTrustServiceService {
     return { processed: true };
   }
 
-  async handleKycSubmitted(event: DomainEvent<any>): Promise<{ processed: boolean }> {
+  async handleKycSubmitted(
+    event: DomainEvent<any>,
+  ): Promise<{ processed: boolean }> {
     const payload = (event as any).data || event;
     if (payload.ocr || payload.faceVerification) {
       return this.handleKycReviewing(event);
@@ -1576,7 +1595,9 @@ export class UserTrustServiceService {
     return { processed: true };
   }
 
-  async handleKycReviewing(event: DomainEvent<any>): Promise<{ processed: boolean }> {
+  async handleKycReviewing(
+    event: DomainEvent<any>,
+  ): Promise<{ processed: boolean }> {
     const { eventId, producer } = event;
     const payload = (event as any).data || event;
     const eventType = 'kyc.reviewing';
@@ -1649,7 +1670,9 @@ export class UserTrustServiceService {
       const maskedId = maskIdNumber(rawIdNumber) || 'CCCD';
       const frontRef = faceVerification.cropfromCCCD || ocr.image_url || '';
       const selfieRef = faceVerification.selfie_image || '';
-      const similarity = faceVerification.similarity ? Number(faceVerification.similarity) : null;
+      const similarity = faceVerification.similarity
+        ? Number(faceVerification.similarity)
+        : null;
 
       const activeCase = await tx.kycCase.findFirst({
         where: {
@@ -1702,7 +1725,9 @@ export class UserTrustServiceService {
     return { processed: true };
   }
 
-  async handleKycCompleted(event: DomainEvent<any>): Promise<{ processed: boolean }> {
+  async handleKycCompleted(
+    event: DomainEvent<any>,
+  ): Promise<{ processed: boolean }> {
     const { eventId, producer } = event;
     const payload = (event as any).data || event;
     const eventType = 'kyc.completed';
@@ -1741,7 +1766,9 @@ export class UserTrustServiceService {
       });
 
       if (!worker) {
-        this.logger.warn(`Worker profile not found for user ${userId} in ${eventType}`);
+        this.logger.warn(
+          `Worker profile not found for user ${userId} in ${eventType}`,
+        );
         return;
       }
 
@@ -1769,7 +1796,10 @@ export class UserTrustServiceService {
 
         // [P1] Chặn sự kiện kyc.completed đến muộn ghi đè quyết định KYC:
         // Cả hai trạng thái cuối (approved, rejected) đều không được cập nhật lại, và không đổi WorkerProfile!
-        if (targetCase.status === 'approved' || targetCase.status === 'rejected') {
+        if (
+          targetCase.status === 'approved' ||
+          targetCase.status === 'rejected'
+        ) {
           this.logger.log(
             `[${eventType}] KycCase ${targetCase.id} is already in final state '${targetCase.status}'. Skipping.`,
           );
@@ -1834,7 +1864,9 @@ export class UserTrustServiceService {
     return { processed: true };
   }
 
-  async handleKycFailed(event: DomainEvent<any>): Promise<{ processed: boolean }> {
+  async handleKycFailed(
+    event: DomainEvent<any>,
+  ): Promise<{ processed: boolean }> {
     const { eventId, producer } = event;
     const payload = (event as any).data || event;
     const eventType = 'kyc.failed';
@@ -1873,12 +1905,20 @@ export class UserTrustServiceService {
       });
 
       if (!worker) {
-        this.logger.warn(`Worker profile not found for user ${userId} in ${eventType}`);
+        this.logger.warn(
+          `Worker profile not found for user ${userId} in ${eventType}`,
+        );
         return;
       }
 
-      const reason = payload?.reason || payload?.note || payload?.message || 'Xác minh AI không thành công';
-      const similarity = payload?.similarity ? Number(payload.similarity) : null;
+      const reason =
+        payload?.reason ||
+        payload?.note ||
+        payload?.message ||
+        'Xác minh AI không thành công';
+      const similarity = payload?.similarity
+        ? Number(payload.similarity)
+        : null;
       let caseToUpdate: any = null;
 
       // 1. Nếu payload có kycCaseId cụ thể, kiểm tra đúng hồ sơ đó
@@ -1905,7 +1945,10 @@ export class UserTrustServiceService {
 
         // [P1] Nếu case đã ở trạng thái kết thúc (rejected hoặc approved), không cập nhật lại
         // và [P1] KHÔNG được chuyển trạng thái WorkerProfile (ví dụ: hồ sơ cũ rejected không được làm thợ đã verified bị rejected)!
-        if (targetCase.status === 'rejected' || targetCase.status === 'approved') {
+        if (
+          targetCase.status === 'rejected' ||
+          targetCase.status === 'approved'
+        ) {
           this.logger.log(
             `[${eventType}] KycCase ${targetCase.id} is already in final state '${targetCase.status}'. Skipping.`,
           );
@@ -1963,7 +2006,9 @@ export class UserTrustServiceService {
       });
     });
 
-    this.logger.log(`KYC failed processed for user ${userId}: ${payload?.reason || 'unspecified'}`);
+    this.logger.log(
+      `KYC failed processed for user ${userId}: ${payload?.reason || 'unspecified'}`,
+    );
     return { processed: true };
   }
 
@@ -2184,9 +2229,9 @@ export class UserTrustServiceService {
         const a =
           Math.sin(dLat / 2) * Math.sin(dLat / 2) +
           Math.cos(latitude * (Math.PI / 180)) *
-          Math.cos(areaLat * (Math.PI / 180)) *
-          Math.sin(dLon / 2) *
-          Math.sin(dLon / 2);
+            Math.cos(areaLat * (Math.PI / 180)) *
+            Math.sin(dLon / 2) *
+            Math.sin(dLon / 2);
         const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
         const dist = R * c;
 
@@ -2284,7 +2329,9 @@ export class UserTrustServiceService {
       const completionRate =
         orderCountTotal > 0
           ? Math.round((completedOrderCount / orderCountTotal) * 100)
-          : (completedOrderCount > 0 ? 100 : 0);
+          : completedOrderCount > 0
+            ? 100
+            : 0;
 
       return {
         workerId: w.userId,
@@ -2313,7 +2360,9 @@ export class UserTrustServiceService {
     let workerWhere: any;
     if (workerIdentifier === 'me') {
       if (!currentUserId) {
-        throw new BadRequestException('Bạn cần đăng nhập để xem hồ sơ của mình');
+        throw new BadRequestException(
+          'Bạn cần đăng nhập để xem hồ sơ của mình',
+        );
       }
       workerWhere = { userId: currentUserId };
     } else {
@@ -2323,7 +2372,9 @@ export class UserTrustServiceService {
         );
 
       if (!isUuid) {
-        throw new BadRequestException('Mã định danh thợ không đúng định dạng UUID');
+        throw new BadRequestException(
+          'Mã định danh thợ không đúng định dạng UUID',
+        );
       }
       workerWhere = {
         OR: [{ id: workerIdentifier }, { userId: workerIdentifier }],
@@ -2349,7 +2400,9 @@ export class UserTrustServiceService {
     });
 
     if (!worker || worker.user.status === 'deleted') {
-      throw new NotFoundException('Không tìm thấy thông tin thợ hoặc tài khoản đã bị xóa');
+      throw new NotFoundException(
+        'Không tìm thấy thông tin thợ hoặc tài khoản đã bị xóa',
+      );
     }
 
     // Lấy phân bố số sao (1-5 sao)
@@ -2413,7 +2466,8 @@ export class UserTrustServiceService {
       ? rawHeadline
       : (sanitizePublicText(rawHeadline) ?? rawHeadline);
 
-    const rawPhone = (await this.authClient?.getUserPhone(worker.userId)) ?? null;
+    const rawPhone =
+      (await this.authClient?.getUserPhone(worker.userId)) ?? null;
     const phone = isAdmin ? rawPhone : maskPhone(rawPhone);
     const rawBio = worker.user.customerProfile?.bio ?? null;
     const bio = isAdmin ? rawBio : sanitizePublicText(rawBio);
@@ -2444,7 +2498,9 @@ export class UserTrustServiceService {
           id: s.id,
           serviceId: s.serviceId,
           title: isAdmin ? s.title : sanitizePublicText(s.title),
-          description: isAdmin ? s.description : sanitizePublicText(s.description),
+          description: isAdmin
+            ? s.description
+            : sanitizePublicText(s.description),
           experienceYears: s.experienceYears ?? 0,
           isActive: s.isActive,
         })),
@@ -2493,7 +2549,9 @@ export class UserTrustServiceService {
     let workerWhere: any;
     if (workerIdentifier === 'me') {
       if (!currentUserId) {
-        throw new BadRequestException('Bạn cần đăng nhập để xem đánh giá của mình');
+        throw new BadRequestException(
+          'Bạn cần đăng nhập để xem đánh giá của mình',
+        );
       }
       workerWhere = { userId: currentUserId };
     } else {
@@ -2503,7 +2561,9 @@ export class UserTrustServiceService {
         );
 
       if (!isUuid) {
-        throw new BadRequestException('Mã định danh thợ không đúng định dạng UUID');
+        throw new BadRequestException(
+          'Mã định danh thợ không đúng định dạng UUID',
+        );
       }
       workerWhere = {
         OR: [{ id: workerIdentifier }, { userId: workerIdentifier }],
@@ -2547,7 +2607,10 @@ export class UserTrustServiceService {
       where.media = {
         some: {},
       };
-    } else if (query.hasMedia === false || (query.hasMedia as any) === 'false') {
+    } else if (
+      query.hasMedia === false ||
+      (query.hasMedia as any) === 'false'
+    ) {
       where.media = {
         none: {},
       };
@@ -2568,15 +2631,15 @@ export class UserTrustServiceService {
     const ratingGroups =
       typeof this.db.workerReview?.groupBy === 'function'
         ? (await this.db.workerReview.groupBy({
-          by: ['rating'],
-          where: {
-            workerUserId: worker.userId,
-            status: 'published',
-          },
-          _count: {
-            rating: true,
-          },
-        })) || []
+            by: ['rating'],
+            where: {
+              workerUserId: worker.userId,
+              status: 'published',
+            },
+            _count: {
+              rating: true,
+            },
+          })) || []
         : [];
 
     const ratingDistribution: Record<number, number> = {
@@ -2854,13 +2917,14 @@ export class UserTrustServiceService {
             };
           }
         }
-        const pendingRecord =
-          await this.db.workerServiceRegistration.findFirst({
+        const pendingRecord = await this.db.workerServiceRegistration.findFirst(
+          {
             where: {
               workerProfileId: workerProfile.id,
               status: 'pending',
             },
-          });
+          },
+        );
         if (pendingRecord) {
           if (!isRegistrationPayloadMatch(pendingRecord, dto)) {
             throw new ConflictException(
@@ -2988,7 +3052,8 @@ export class UserTrustServiceService {
 
       return {
         statusCode: HttpStatus.OK,
-        message: 'Cập nhật đơn đăng ký dịch vụ thành công, đang chờ Admin duyệt',
+        message:
+          'Cập nhật đơn đăng ký dịch vụ thành công, đang chờ Admin duyệt',
         data: updated,
       };
     }
@@ -3039,13 +3104,14 @@ export class UserTrustServiceService {
             };
           }
         }
-        const pendingRecord =
-          await this.db.workerServiceRegistration.findFirst({
+        const pendingRecord = await this.db.workerServiceRegistration.findFirst(
+          {
             where: {
               workerProfileId: workerProfile.id,
               status: 'pending',
             },
-          });
+          },
+        );
         if (pendingRecord) {
           if (!isRegistrationPayloadMatch(pendingRecord, dto)) {
             throw new ConflictException(
@@ -3098,7 +3164,10 @@ export class UserTrustServiceService {
   /**
    * Worker hủy đơn đăng ký dịch vụ đang chờ duyệt
    */
-  async cancelWorkerServiceRegistration(userId: string, registrationId: string) {
+  async cancelWorkerServiceRegistration(
+    userId: string,
+    registrationId: string,
+  ) {
     const workerProfile = await this.db.workerProfile.findUnique({
       where: { userId },
     });
@@ -3721,13 +3790,12 @@ export class UserTrustServiceService {
     if (!this.cloudinaryService) {
       throw new BadRequestException('Dịch vụ Cloudinary chưa sẵn sàng');
     }
-    const signature =
-      await this.cloudinaryService.createVideoUploadSignature({
-        fileName: dto.fileName || `evidence-${Date.now()}.mp4`,
-        fileSize: dto.fileSize,
-        mimeType: dto.mimeType,
-        checksumSha256: dto.checksumSha256,
-      });
+    const signature = await this.cloudinaryService.createVideoUploadSignature({
+      fileName: dto.fileName || `evidence-${Date.now()}.mp4`,
+      fileSize: dto.fileSize,
+      mimeType: dto.mimeType,
+      checksumSha256: dto.checksumSha256,
+    });
     return {
       statusCode: HttpStatus.OK,
       message: 'Khởi tạo chữ ký tải lên video thành công',
@@ -3743,13 +3811,15 @@ export class UserTrustServiceService {
    * 4. Bắt buộc video direct upload phải có chứng thực nguồn gốc (uploadReceipt hợp lệ).
    */
   private async validateReviewMedia(
-    mediaItems: Array<{
-      mediaType: string;
-      mediaUrl: string;
-      thumbnailUrl?: string;
-      uploadReceipt?: string;
-      thumbnailUploadReceipt?: string;
-    }> | undefined,
+    mediaItems:
+      | Array<{
+          mediaType: string;
+          mediaUrl: string;
+          thumbnailUrl?: string;
+          uploadReceipt?: string;
+          thumbnailUploadReceipt?: string;
+        }>
+      | undefined,
     currentUserId: string,
   ) {
     if (!mediaItems || mediaItems.length === 0) return;
@@ -3809,7 +3879,8 @@ export class UserTrustServiceService {
 
       // Trích xuất publicId từ URL (sau /upload/, bỏ qua version v123... nếu có)
       const uploadIdx = pathSegments.indexOf('upload');
-      const afterUpload = uploadIdx !== -1 ? pathSegments.slice(uploadIdx + 1) : [];
+      const afterUpload =
+        uploadIdx !== -1 ? pathSegments.slice(uploadIdx + 1) : [];
       const assetSegments =
         afterUpload.length > 0 && /^v\d+$/i.test(afterUpload[0])
           ? afterUpload.slice(1)
@@ -3817,9 +3888,15 @@ export class UserTrustServiceService {
       const publicIdWithExt = assetSegments.join('/');
       const publicId = publicIdWithExt.replace(/\.[^/.]+$/, '');
 
-      if (!this.cloudinaryService || !(await this.cloudinaryService.verifyReviewMedia({
-        publicId, ownerId: currentUserId, mediaType: type, uploadReceipt: item.uploadReceipt,
-      }))) {
+      if (
+        !this.cloudinaryService ||
+        !(await this.cloudinaryService.verifyReviewMedia({
+          publicId,
+          ownerId: currentUserId,
+          mediaType: type,
+          uploadReceipt: item.uploadReceipt,
+        }))
+      ) {
         throw new BadRequestException(
           item.uploadReceipt
             ? `Mã xác thực upload (uploadReceipt) của ${type} không hợp lệ hoặc không thuộc caller`
@@ -3855,14 +3932,29 @@ export class UserTrustServiceService {
         }
 
         const thumbAfterUpload = thumbSegments.slice(3);
-        const thumbKey = (/^v\d+$/.test(thumbAfterUpload[0] || '')
-          ? thumbAfterUpload.slice(1) : thumbAfterUpload).join('/').replace(/\.[^/.]+$/, '');
-        const derivedFromVideo = type === 'video' && thumbSegments[1] === 'video' && thumbKey === publicId;
-        const ownedImage = thumbSegments[1] === 'image' && await this.cloudinaryService.verifyReviewMedia({
-          publicId: thumbKey, ownerId: currentUserId, mediaType: 'image', uploadReceipt: item.thumbnailUploadReceipt,
-        });
+        const thumbKey = (
+          /^v\d+$/.test(thumbAfterUpload[0] || '')
+            ? thumbAfterUpload.slice(1)
+            : thumbAfterUpload
+        )
+          .join('/')
+          .replace(/\.[^/.]+$/, '');
+        const derivedFromVideo =
+          type === 'video' &&
+          thumbSegments[1] === 'video' &&
+          thumbKey === publicId;
+        const ownedImage =
+          thumbSegments[1] === 'image' &&
+          (await this.cloudinaryService.verifyReviewMedia({
+            publicId: thumbKey,
+            ownerId: currentUserId,
+            mediaType: 'image',
+            uploadReceipt: item.thumbnailUploadReceipt,
+          }));
         if (!derivedFromVideo && !ownedImage) {
-          throw new BadRequestException('Ảnh thu nhỏ (thumbnailUrl) không thuộc quyền sở hữu của người dùng');
+          throw new BadRequestException(
+            'Ảnh thu nhỏ (thumbnailUrl) không thuộc quyền sở hữu của người dùng',
+          );
         }
       }
     }
@@ -3904,10 +3996,14 @@ export class UserTrustServiceService {
 
     // 2. Xác thực đơn hàng thông qua OrderClient
     let workerUserId: string;
+    let serviceId: string | null = null;
+    let serviceName: string | null = null;
     if (this.orderClient) {
       const order = await this.orderClient.getOrder(orderId);
       if (order.customerUserId !== currentUserId) {
-        throw new ForbiddenException('Bạn không có quyền đánh giá đơn hàng này');
+        throw new ForbiddenException(
+          'Bạn không có quyền đánh giá đơn hàng này',
+        );
       }
 
       // Kiểm tra trạng thái tranh chấp / hủy đơn
@@ -3920,18 +4016,25 @@ export class UserTrustServiceService {
         throw new BadRequestException('Không thể đánh giá đơn hàng đã bị hủy');
       }
       if (order.status !== 'completed') {
-        throw new BadRequestException('Chỉ có thể đánh giá đơn hàng khi đã hoàn thành');
+        throw new BadRequestException(
+          'Chỉ có thể đánh giá đơn hàng khi đã hoàn thành',
+        );
       }
 
       // Kiểm tra trạng thái thanh toán hoàn tiền / tranh chấp
       if (order.paymentState === 'refunded') {
-        throw new BadRequestException('Không thể đánh giá đơn hàng đã được hoàn tiền');
+        throw new BadRequestException(
+          'Không thể đánh giá đơn hàng đã được hoàn tiền',
+        );
       }
       if (order.paymentState === 'disputed') {
         throw new BadRequestException(
           'Không thể đánh giá đơn hàng đang có khiếu nại về thanh toán',
         );
       }
+
+      serviceId = order.serviceId ?? null;
+      serviceName = order.serviceName?.trim() || null;
 
       // P2-HG-68: Giới hạn thời gian đánh giá (Review Window: bắt buộc completedAt hợp lệ, tối đa 14 ngày kể từ khi hoàn thành)
       if (!order.completedAt) {
@@ -3961,9 +4064,22 @@ export class UserTrustServiceService {
         );
       }
 
+      if (serviceId && !serviceName && this.catalogClient) {
+        try {
+          const catalogService = await this.catalogClient.getService(serviceId);
+          serviceName = catalogService.name?.trim() || null;
+        } catch {
+          this.logger.warn(
+            `Không lấy được tên dịch vụ từ Catalog cho review đơn ${orderId}; vẫn tiếp tục lưu đánh giá với serviceName null`,
+          );
+        }
+      }
+
       workerUserId = order.workerUserId;
     } else {
-      throw new ServiceUnavailableException('Order Service client chưa được cấu hình');
+      throw new ServiceUnavailableException(
+        'Order Service client chưa được cấu hình',
+      );
     }
 
     // 3. Kiểm tra thợ có tồn tại
@@ -4037,7 +4153,8 @@ export class UserTrustServiceService {
     }
 
     // 5. Chuẩn hóa đánh giá phụ (attitude, quality, speed)
-    const defaultSub = dto.rating >= 4 ? 'good' : dto.rating === 3 ? 'neutral' : 'bad';
+    const defaultSub =
+      dto.rating >= 4 ? 'good' : dto.rating === 3 ? 'neutral' : 'bad';
     const attitudeRating = dto.attitudeRating || defaultSub;
     const qualityRating = dto.qualityRating || defaultSub;
     const speedRating = dto.speedRating || defaultSub;
@@ -4071,6 +4188,8 @@ export class UserTrustServiceService {
           data: {
             id: reviewId,
             orderId,
+            serviceId,
+            serviceName,
             customerUserId: currentUserId,
             workerUserId: worker.userId,
             rating: dto.rating,
@@ -4084,12 +4203,12 @@ export class UserTrustServiceService {
             media:
               mediaItems.length > 0
                 ? {
-                  create: mediaItems.map((m) => ({
-                    mediaType: m.mediaType,
-                    mediaUrl: m.mediaUrl,
-                    thumbnailUrl: m.thumbnailUrl || null,
-                  })),
-                }
+                    create: mediaItems.map((m) => ({
+                      mediaType: m.mediaType,
+                      mediaUrl: m.mediaUrl,
+                      thumbnailUrl: m.thumbnailUrl || null,
+                    })),
+                  }
                 : undefined,
           },
           include: {
@@ -4207,7 +4326,9 @@ export class UserTrustServiceService {
     },
   ) {
     if (!idOrOrderId) {
-      throw new BadRequestException('Mã đánh giá hoặc đơn hàng không được để trống');
+      throw new BadRequestException(
+        'Mã đánh giá hoặc đơn hàng không được để trống',
+      );
     }
 
     const isUuid =
@@ -4238,7 +4359,9 @@ export class UserTrustServiceService {
     }
 
     if (review.isEdited) {
-      throw new BadRequestException('Đánh giá chỉ được phép chỉnh sửa 1 lần duy nhất');
+      throw new BadRequestException(
+        'Đánh giá chỉ được phép chỉnh sửa 1 lần duy nhất',
+      );
     }
 
     const editWindowHours = 48;
@@ -4258,11 +4381,16 @@ export class UserTrustServiceService {
     }
 
     // The authorized review establishes ownership only for exact persisted attachments.
-    const newMedia = dto.media?.filter((item) => !(review.media || []).some((existing) =>
-      existing.mediaType === item.mediaType.toLowerCase() &&
-      existing.mediaUrl === item.mediaUrl &&
-      (existing.thumbnailUrl || undefined) === (item.thumbnailUrl || undefined),
-    ));
+    const newMedia = dto.media?.filter(
+      (item) =>
+        !(review.media || []).some(
+          (existing) =>
+            existing.mediaType === item.mediaType.toLowerCase() &&
+            existing.mediaUrl === item.mediaUrl &&
+            (existing.thumbnailUrl || undefined) ===
+              (item.thumbnailUrl || undefined),
+        ),
+    );
     await this.validateReviewMedia(newMedia, currentUserId);
 
     let updatedMediaItems: Array<{
@@ -4287,10 +4415,7 @@ export class UserTrustServiceService {
         thumbnailUrl: m.thumbnailUrl,
       }));
 
-      const uploadedImages = [
-        ...(files?.images || []),
-        ...(files?.file || []),
-      ];
+      const uploadedImages = [...(files?.images || []), ...(files?.file || [])];
       if (uploadedImages.length > 0 && this.cloudinaryService) {
         for (const img of uploadedImages) {
           const res = await this.cloudinaryService.uploadImage(img);
@@ -4524,11 +4649,7 @@ export class UserTrustServiceService {
     if (caller.userId === review.workerUserId) return true;
     const roles = (caller.roles || []).map((r) => r.toLowerCase());
     if (roles.includes('admin')) return true;
-    if (
-      (caller.permissions || []).includes(
-        StandardPermissions.USER_MANAGE,
-      )
-    )
+    if ((caller.permissions || []).includes(StandardPermissions.USER_MANAGE))
       return true;
     return false;
   }

@@ -1,4 +1,7 @@
 import {
+  ArrayMaxSize,
+  ArrayNotEmpty,
+  IsArray,
   IsBoolean,
   IsIn,
   IsInt,
@@ -10,6 +13,7 @@ import {
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
+import { parseMultiSelectQuery } from '@app/common';
 import {
   ADMIN_REVIEW_SORT_BY_LIST,
   ADMIN_REVIEW_STATUS_LIST,
@@ -32,6 +36,13 @@ function parseOptionalBoolean(value: unknown): unknown {
     return false;
   }
   return value;
+}
+
+function parseRatingQuery(value: unknown): unknown {
+  const parsed = parseMultiSelectQuery(value);
+  return Array.isArray(parsed)
+    ? parsed.map((item) => (typeof item === 'string' ? Number(item) : item))
+    : parsed;
 }
 
 export class ListAdminReviewsDto {
@@ -61,40 +72,79 @@ export class ListAdminReviewsDto {
   limit?: number = ADMIN_REVIEWS_DEFAULT_LIMIT;
 
   @ApiPropertyOptional({
-    description: 'Lọc theo trạng thái kiểm duyệt của đánh giá',
+    description:
+      'Lọc theo một hoặc nhiều trạng thái kiểm duyệt (phân tách bằng dấu phẩy hoặc lặp query param)',
     enum: ADMIN_REVIEW_STATUS_LIST,
-    example: AdminReviewStatus.PUBLISHED,
+    isArray: true,
+    example: [AdminReviewStatus.PUBLISHED, AdminReviewStatus.HIDDEN],
   })
   @IsOptional()
+  @Transform(({ value }) => parseMultiSelectQuery(value))
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(ADMIN_REVIEW_STATUS_LIST.length)
   @IsIn(ADMIN_REVIEW_STATUS_LIST, {
-    message: `status phải là một trong: ${ADMIN_REVIEW_STATUS_LIST.join(', ')}`,
+    each: true,
+    message: `status phải là một hoặc nhiều giá trị trong: ${ADMIN_REVIEW_STATUS_LIST.join(', ')}`,
   })
-  status?: AdminReviewStatus;
+  status?: AdminReviewStatus[];
 
   @ApiPropertyOptional({
     description:
-      'Lọc theo nhóm cảm xúc: negative (1-2 sao), neutral (3 sao), positive (4-5 sao)',
+      'Lọc theo một hoặc nhiều nhóm cảm xúc (phân tách bằng dấu phẩy hoặc lặp query param)',
     enum: REVIEW_SENTIMENT_LIST,
-    example: ReviewSentiment.NEGATIVE,
+    isArray: true,
+    example: [ReviewSentiment.NEGATIVE, ReviewSentiment.POSITIVE],
   })
   @IsOptional()
+  @Transform(({ value }) => parseMultiSelectQuery(value))
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(REVIEW_SENTIMENT_LIST.length)
   @IsIn(REVIEW_SENTIMENT_LIST, {
-    message: `sentiment phải là một trong: ${REVIEW_SENTIMENT_LIST.join(', ')}`,
+    each: true,
+    message: `sentiment phải là một hoặc nhiều giá trị trong: ${REVIEW_SENTIMENT_LIST.join(', ')}`,
   })
-  sentiment?: ReviewSentiment;
+  sentiment?: ReviewSentiment[];
 
   @ApiPropertyOptional({
-    description: 'Lọc chính xác theo số sao (1-5)',
+    description:
+      'Lọc theo một hoặc nhiều mức sao chính xác (1-5; phân tách bằng dấu phẩy hoặc lặp query param)',
     minimum: MIN_RATING_STAR,
     maximum: MAX_RATING_STAR,
-    example: 1,
+    isArray: true,
+    example: [1, 5],
   })
   @IsOptional()
-  @Type(() => Number)
-  @IsInt({ message: 'rating phải là số nguyên' })
-  @Min(MIN_RATING_STAR, { message: `rating tối thiểu là ${MIN_RATING_STAR}` })
-  @Max(MAX_RATING_STAR, { message: `rating tối đa là ${MAX_RATING_STAR}` })
-  rating?: number;
+  @Transform(({ value }) => parseRatingQuery(value))
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(MAX_RATING_STAR)
+  @IsInt({ each: true, message: 'rating phải là số nguyên' })
+  @Min(MIN_RATING_STAR, {
+    each: true,
+    message: `rating tối thiểu là ${MIN_RATING_STAR}`,
+  })
+  @Max(MAX_RATING_STAR, {
+    each: true,
+    message: `rating tối đa là ${MAX_RATING_STAR}`,
+  })
+  rating?: number[];
+
+  @ApiPropertyOptional({
+    description:
+      'Lọc theo một hoặc nhiều dịch vụ (UUID v4; phân tách bằng dấu phẩy hoặc lặp query param)',
+    type: String,
+    isArray: true,
+    format: 'uuid',
+  })
+  @IsOptional()
+  @Transform(({ value }) => parseMultiSelectQuery(value))
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(50)
+  @IsUUID('4', { each: true, message: 'serviceId phải là UUID v4 hợp lệ' })
+  serviceId?: string[];
 
   @ApiPropertyOptional({
     description: 'Lọc số sao tối thiểu (1-5)',
@@ -104,7 +154,9 @@ export class ListAdminReviewsDto {
   @IsOptional()
   @Type(() => Number)
   @IsInt({ message: 'minRating phải là số nguyên' })
-  @Min(MIN_RATING_STAR, { message: `minRating tối thiểu là ${MIN_RATING_STAR}` })
+  @Min(MIN_RATING_STAR, {
+    message: `minRating tối thiểu là ${MIN_RATING_STAR}`,
+  })
   @Max(MAX_RATING_STAR, { message: `minRating tối đa là ${MAX_RATING_STAR}` })
   minRating?: number;
 
@@ -116,7 +168,9 @@ export class ListAdminReviewsDto {
   @IsOptional()
   @Type(() => Number)
   @IsInt({ message: 'maxRating phải là số nguyên' })
-  @Min(MIN_RATING_STAR, { message: `maxRating tối thiểu là ${MIN_RATING_STAR}` })
+  @Min(MIN_RATING_STAR, {
+    message: `maxRating tối thiểu là ${MIN_RATING_STAR}`,
+  })
   @Max(MAX_RATING_STAR, { message: `maxRating tối đa là ${MAX_RATING_STAR}` })
   maxRating?: number;
 
@@ -188,4 +242,3 @@ export class ListAdminReviewsDto {
   })
   sortBy?: AdminReviewSortBy = AdminReviewSortBy.NEWEST;
 }
-
