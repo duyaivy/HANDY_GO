@@ -111,7 +111,10 @@ describe('UserTrustServiceService', () => {
     };
 
     catalogClientMock = {
-      getService: vi.fn(),
+      getService: vi.fn().mockResolvedValue({
+        id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        name: 'Sửa chữa điện',
+      }),
       getServices: vi.fn(),
     };
 
@@ -120,7 +123,10 @@ describe('UserTrustServiceService', () => {
     };
     authClientMock = { getUserPhone: vi.fn().mockResolvedValue(null) };
 
-    const verifier = new CloudinaryService({} as any, { cloudinaryApiSecret: 'test-secret' } as any);
+    const verifier = new CloudinaryService(
+      {} as any,
+      { cloudinaryApiSecret: 'test-secret' } as any,
+    );
     cloudinaryMock = {
       verifyReviewMedia: verifier.verifyReviewMedia.bind(verifier),
       uploadImage: vi.fn(),
@@ -284,14 +290,21 @@ describe('UserTrustServiceService', () => {
       const result = await service.handleUserRegistered({
         ...event,
         eventId: 'evt-worker',
-        data: { ...event.data, userId: 'user-worker', role: RegisterRole.WORKER },
+        data: {
+          ...event.data,
+          userId: 'user-worker',
+          role: RegisterRole.WORKER,
+        },
       });
 
       expect(result.processed).toBe(true);
       expect(dbMock.workerProfile.upsert).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { userId: 'user-worker' },
-          create: expect.objectContaining({ userId: 'user-worker', status: 'draft' }),
+          create: expect.objectContaining({
+            userId: 'user-worker',
+            status: 'draft',
+          }),
         }),
       );
       expect(dbMock.customerProfile.upsert).not.toHaveBeenCalled();
@@ -384,19 +397,27 @@ describe('UserTrustServiceService', () => {
         completedOrderCount: currentCompleted,
         orderCountTotal: currentTotal,
       }));
-      dbMock.workerOrderContribution.findUnique.mockImplementation(async () => contributionRecord);
-      dbMock.workerOrderContribution.upsert.mockImplementation(async ({ create, update }: any) => {
-        if (!contributionRecord) {
-          contributionRecord = { ...create };
-        } else {
-          contributionRecord = { ...contributionRecord, ...update };
-        }
-        return contributionRecord;
-      });
+      dbMock.workerOrderContribution.findUnique.mockImplementation(
+        async () => contributionRecord,
+      );
+      dbMock.workerOrderContribution.upsert.mockImplementation(
+        async ({ create, update }: any) => {
+          if (!contributionRecord) {
+            contributionRecord = { ...create };
+          } else {
+            contributionRecord = { ...contributionRecord, ...update };
+          }
+          return contributionRecord;
+        },
+      );
       dbMock.workerProfile.update.mockImplementation(async ({ data }: any) => {
         currentCompleted = data.completedOrderCount ?? currentCompleted;
         currentTotal = data.orderCountTotal ?? currentTotal;
-        return { id: 'wp-1', completedOrderCount: currentCompleted, orderCountTotal: currentTotal };
+        return {
+          id: 'wp-1',
+          completedOrderCount: currentCompleted,
+          orderCountTotal: currentTotal,
+        };
       });
 
       // 1. order.completed arrives FIRST
@@ -434,19 +455,27 @@ describe('UserTrustServiceService', () => {
         completedOrderCount: currentCompleted,
         orderCountTotal: currentTotal,
       }));
-      dbMock.workerOrderContribution.findUnique.mockImplementation(async () => contributionRecord);
-      dbMock.workerOrderContribution.upsert.mockImplementation(async ({ create, update }: any) => {
-        if (!contributionRecord) {
-          contributionRecord = { ...create };
-        } else {
-          contributionRecord = { ...contributionRecord, ...update };
-        }
-        return contributionRecord;
-      });
+      dbMock.workerOrderContribution.findUnique.mockImplementation(
+        async () => contributionRecord,
+      );
+      dbMock.workerOrderContribution.upsert.mockImplementation(
+        async ({ create, update }: any) => {
+          if (!contributionRecord) {
+            contributionRecord = { ...create };
+          } else {
+            contributionRecord = { ...contributionRecord, ...update };
+          }
+          return contributionRecord;
+        },
+      );
       dbMock.workerProfile.update.mockImplementation(async ({ data }: any) => {
         currentCompleted = data.completedOrderCount ?? currentCompleted;
         currentTotal = data.orderCountTotal ?? currentTotal;
-        return { id: 'wp-1', completedOrderCount: currentCompleted, orderCountTotal: currentTotal };
+        return {
+          id: 'wp-1',
+          completedOrderCount: currentCompleted,
+          orderCountTotal: currentTotal,
+        };
       });
 
       // 1. order.created arrives FIRST
@@ -480,7 +509,10 @@ describe('UserTrustServiceService', () => {
     });
 
     it('is idempotent and skips if event is already in eventInbox', async () => {
-      dbMock.eventInbox.findUnique.mockResolvedValue({ id: 'evt-order-completed-1', processedAt: new Date() });
+      dbMock.eventInbox.findUnique.mockResolvedValue({
+        id: 'evt-order-completed-1',
+        processedAt: new Date(),
+      });
 
       const result = await service.handleOrderCompleted(event);
 
@@ -569,7 +601,10 @@ describe('UserTrustServiceService', () => {
     });
 
     it('is idempotent on duplicate order.created event', async () => {
-      dbMock.eventInbox.findUnique.mockResolvedValue({ id: 'evt-order-created-1', processedAt: new Date() });
+      dbMock.eventInbox.findUnique.mockResolvedValue({
+        id: 'evt-order-created-1',
+        processedAt: new Date(),
+      });
 
       const result = await service.handleOrderCreated(event);
 
@@ -587,7 +622,9 @@ describe('UserTrustServiceService', () => {
         customerProfile: { id: 'prof-001' },
       });
 
-      const result = await service.getUserAuthStatus('user-001', [RegisterRole.CUSTOMER]);
+      const result = await service.getUserAuthStatus('user-001', [
+        RegisterRole.CUSTOMER,
+      ]);
       expect(result).toEqual({
         exists: true,
         status: 'active',
@@ -598,7 +635,9 @@ describe('UserTrustServiceService', () => {
     it('should return exists: false when user is not found', async () => {
       dbMock.user.findUnique.mockResolvedValue(null);
 
-      const result = await service.getUserAuthStatus('non-existent', [RegisterRole.CUSTOMER]);
+      const result = await service.getUserAuthStatus('non-existent', [
+        RegisterRole.CUSTOMER,
+      ]);
       expect(result).toEqual({
         exists: false,
         status: 'none',
@@ -614,12 +653,16 @@ describe('UserTrustServiceService', () => {
         workerProfile: { status: 'draft' },
       });
 
-      expect(await service.getUserAuthStatus('user-worker', [RegisterRole.WORKER])).toEqual({
+      expect(
+        await service.getUserAuthStatus('user-worker', [RegisterRole.WORKER]),
+      ).toEqual({
         exists: true,
         status: 'active',
         isProvisioned: true,
       });
-      expect(await service.getUserAuthStatus('user-worker', [RegisterRole.CUSTOMER])).toEqual({
+      expect(
+        await service.getUserAuthStatus('user-worker', [RegisterRole.CUSTOMER]),
+      ).toEqual({
         exists: true,
         status: 'active',
         isProvisioned: false,
@@ -634,7 +677,9 @@ describe('UserTrustServiceService', () => {
         workerProfile: null,
       });
 
-      expect(await service.getUserAuthStatus('user-admin', [Role.ADMIN])).toEqual({
+      expect(
+        await service.getUserAuthStatus('user-admin', [Role.ADMIN]),
+      ).toEqual({
         exists: true,
         status: 'active',
         isProvisioned: true,
@@ -715,11 +760,9 @@ describe('UserTrustServiceService', () => {
         customerProfile: { bio: null },
       });
 
-      const result: any = await service.getProfile(
-        'user-001',
-        'user-001',
-        [StandardPermissions.PROFILE_READ],
-      );
+      const result: any = await service.getProfile('user-001', 'user-001', [
+        StandardPermissions.PROFILE_READ,
+      ]);
 
       expect(result.statusCode).toBe(200);
       expect(result.data.id).toBe('user-001');
@@ -729,7 +772,9 @@ describe('UserTrustServiceService', () => {
 
     it('should forbid reading other user profile without user:read permission', async () => {
       await expect(
-        service.getProfile('user-001', 'user-002', [StandardPermissions.PROFILE_READ]),
+        service.getProfile('user-001', 'user-002', [
+          StandardPermissions.PROFILE_READ,
+        ]),
       ).rejects.toThrow(ForbiddenException);
     });
 
@@ -751,7 +796,9 @@ describe('UserTrustServiceService', () => {
       dbMock.user.findUnique.mockResolvedValue(null);
 
       await expect(
-        service.getProfile('user-001', 'user-001', [StandardPermissions.PROFILE_READ]),
+        service.getProfile('user-001', 'user-001', [
+          StandardPermissions.PROFILE_READ,
+        ]),
       ).rejects.toThrow(NotFoundException);
     });
   });
@@ -806,9 +853,9 @@ describe('UserTrustServiceService', () => {
       dbMock.workerProfile.findUnique.mockResolvedValue(null);
       dbMock.user.findUnique.mockResolvedValue(null);
 
-      await expect(service.getWorkerOrderSummary('non-existent')).rejects.toThrow(
-        NotFoundException,
-      );
+      await expect(
+        service.getWorkerOrderSummary('non-existent'),
+      ).rejects.toThrow(NotFoundException);
     });
 
     it('sanitizes contact info in headline for non-admin callers while preserving for Admin', async () => {
@@ -824,19 +871,32 @@ describe('UserTrustServiceService', () => {
           avatarUrl: null,
           status: 'active',
         },
-        serviceOfferings: [{ title: 'Sửa điện 0912345678 hoặc tho@gmail.com qua Zalo' }],
+        serviceOfferings: [
+          { title: 'Sửa điện 0912345678 hoặc tho@gmail.com qua Zalo' },
+        ],
       });
 
-      const customerSummary: any = await service.getWorkerOrderSummary('worker-103', [Role.CUSTOMER]);
+      const customerSummary: any = await service.getWorkerOrderSummary(
+        'worker-103',
+        [Role.CUSTOMER],
+      );
       expect(customerSummary.data.headline).not.toContain('0912345678');
       expect(customerSummary.data.headline).not.toContain('tho@gmail.com');
       expect(customerSummary.data.headline).not.toMatch(/\bzalo\b/i);
 
-      const workerSummary: any = await service.getWorkerOrderSummary('worker-103', [Role.WORKER]);
+      const workerSummary: any = await service.getWorkerOrderSummary(
+        'worker-103',
+        [Role.WORKER],
+      );
       expect(workerSummary.data.headline).not.toContain('0912345678');
 
-      const adminSummary: any = await service.getWorkerOrderSummary('worker-103', [Role.ADMIN]);
-      expect(adminSummary.data.headline).toBe('Sửa điện 0912345678 hoặc tho@gmail.com qua Zalo');
+      const adminSummary: any = await service.getWorkerOrderSummary(
+        'worker-103',
+        [Role.ADMIN],
+      );
+      expect(adminSummary.data.headline).toBe(
+        'Sửa điện 0912345678 hoặc tho@gmail.com qua Zalo',
+      );
     });
   });
 
@@ -849,7 +909,11 @@ describe('UserTrustServiceService', () => {
           fullName: 'Nguyen Van A',
           avatarUrl: null,
           status: 'active',
-          customerProfile: { id: 'cp-1', bio: 'Customer bio', createdAt: new Date() },
+          customerProfile: {
+            id: 'cp-1',
+            bio: 'Customer bio',
+            createdAt: new Date(),
+          },
           workerProfile: null,
           bankAccounts: [],
           createdAt: new Date(),
@@ -1001,7 +1065,10 @@ describe('UserTrustServiceService', () => {
 
     it('should update avatarUrl and bio in customerProfile', async () => {
       dbMock.user.findUnique.mockResolvedValue({ id: 'user-001' });
-      dbMock.customerProfile.upsert.mockResolvedValue({ id: 'cp-1', bio: 'Thợ lành nghề' });
+      dbMock.customerProfile.upsert.mockResolvedValue({
+        id: 'cp-1',
+        bio: 'Thợ lành nghề',
+      });
       dbMock.user.update.mockResolvedValue({
         id: 'user-001',
         fullName: 'Nguyen Van A',
@@ -1012,7 +1079,10 @@ describe('UserTrustServiceService', () => {
       const result: any = await service.updateProfile(
         'user-001',
         'user-001',
-        { avatarUrl: 'https://cloudinary.com/avatar.jpg', bio: 'Thợ lành nghề' },
+        {
+          avatarUrl: 'https://cloudinary.com/avatar.jpg',
+          bio: 'Thợ lành nghề',
+        },
         [StandardPermissions.PROFILE_UPDATE],
       );
 
@@ -1039,7 +1109,10 @@ describe('UserTrustServiceService', () => {
         avatarUrl: 'https://cloudinary.com/uploaded.jpg',
       });
 
-      const fakeFile = { buffer: Buffer.from('img'), mimetype: 'image/jpeg' } as any;
+      const fakeFile = {
+        buffer: Buffer.from('img'),
+        mimetype: 'image/jpeg',
+      } as any;
       const result: any = await service.uploadAvatar('user-001', fakeFile);
 
       expect(result.statusCode).toBe(200);
@@ -1071,9 +1144,15 @@ describe('UserTrustServiceService', () => {
       expect(addResult.statusCode).toBe(201);
       expect(addResult.data.isDefault).toBe(true);
 
-      dbMock.userBankAccount.findFirst.mockResolvedValue({ id: 'bank-2', userId: 'user-001' });
+      dbMock.userBankAccount.findFirst.mockResolvedValue({
+        id: 'bank-2',
+        userId: 'user-001',
+      });
       dbMock.userBankAccount.delete.mockResolvedValue({ id: 'bank-2' });
-      const delResult: any = await service.deleteBankAccount('user-001', 'bank-2');
+      const delResult: any = await service.deleteBankAccount(
+        'user-001',
+        'bank-2',
+      );
       expect(delResult.statusCode).toBe(200);
     });
 
@@ -1132,17 +1211,17 @@ describe('UserTrustServiceService', () => {
     const validUserId = '00000000-0000-0000-0000-000000000002';
 
     it('should throw BadRequestException if worker identifier is not UUID', async () => {
-      await expect(service.getWorkerPublicProfile('invalid-uuid')).rejects.toThrow(
-        'Mã định danh thợ không đúng định dạng UUID',
-      );
+      await expect(
+        service.getWorkerPublicProfile('invalid-uuid'),
+      ).rejects.toThrow('Mã định danh thợ không đúng định dạng UUID');
     });
 
     it('should throw NotFoundException if worker not found', async () => {
       dbMock.workerProfile.findFirst.mockResolvedValue(null);
 
-      await expect(service.getWorkerPublicProfile(validWorkerId)).rejects.toThrow(
-        NotFoundException,
-      );
+      await expect(
+        service.getWorkerPublicProfile(validWorkerId),
+      ).rejects.toThrow(NotFoundException);
     });
 
     it('should return complete public worker profile with bio, stats, distribution, services, and reviews', async () => {
@@ -1210,14 +1289,20 @@ describe('UserTrustServiceService', () => {
       ]);
 
       authClientMock.getUserPhone.mockResolvedValue('+84912345678');
-      const result: any = await service.getWorkerPublicProfile(validWorkerId, 'cust-1', [Role.CUSTOMER]);
+      const result: any = await service.getWorkerPublicProfile(
+        validWorkerId,
+        'cust-1',
+        [Role.CUSTOMER],
+      );
 
       expect(result.statusCode).toBe(200);
       expect(authClientMock.getUserPhone).toHaveBeenCalledWith(validUserId);
       expect(result.data.phone).toBe('09***78');
       expect(result.data.id).toBe(validWorkerId);
       expect(result.data.fullName).toBe('Trần Thợ Lành Nghề');
-      expect(result.data.bio).toBe('Thợ điện nước 10 năm kinh nghiệm, tận tâm, chu đáo.');
+      expect(result.data.bio).toBe(
+        'Thợ điện nước 10 năm kinh nghiệm, tận tâm, chu đáo.',
+      );
       expect(result.data.headline).toBe('Sửa điện nước dân dụng');
       expect(result.data.isVerified).toBe(true);
       expect(result.data.stats.averageRating).toBe(4.85);
@@ -1231,7 +1316,9 @@ describe('UserTrustServiceService', () => {
       expect(result.data.services).toHaveLength(1);
       expect(result.data.services[0].title).toBe('Sửa điện nước dân dụng');
       expect(result.data.recentReviews).toHaveLength(1);
-      expect(result.data.recentReviews[0].customer.fullName).toBe('Lê Khách Hàng');
+      expect(result.data.recentReviews[0].customer.fullName).toBe(
+        'Lê Khách Hàng',
+      );
     });
 
     it('should mask worker phone for Worker role and unauthenticated/unknown roles', async () => {
@@ -1260,10 +1347,15 @@ describe('UserTrustServiceService', () => {
       dbMock.workerReview.findMany.mockResolvedValue([]);
       authClientMock.getUserPhone.mockResolvedValue('+84912345678');
 
-      const workerResult: any = await service.getWorkerPublicProfile(validWorkerId, 'worker-2', [Role.WORKER]);
+      const workerResult: any = await service.getWorkerPublicProfile(
+        validWorkerId,
+        'worker-2',
+        [Role.WORKER],
+      );
       expect(workerResult.data.phone).toBe('09***78');
 
-      const defaultResult: any = await service.getWorkerPublicProfile(validWorkerId);
+      const defaultResult: any =
+        await service.getWorkerPublicProfile(validWorkerId);
       expect(defaultResult.data.phone).toBe('09***78');
     });
 
@@ -1293,7 +1385,11 @@ describe('UserTrustServiceService', () => {
       dbMock.workerReview.findMany.mockResolvedValue([]);
       authClientMock.getUserPhone.mockResolvedValue('+84912345678');
 
-      const adminResult: any = await service.getWorkerPublicProfile(validWorkerId, 'admin-1', [Role.ADMIN]);
+      const adminResult: any = await service.getWorkerPublicProfile(
+        validWorkerId,
+        'admin-1',
+        [Role.ADMIN],
+      );
       expect(adminResult.data.phone).toBe('+84912345678');
     });
 
@@ -1313,7 +1409,9 @@ describe('UserTrustServiceService', () => {
           fullName: 'Trần Thợ Lành Nghề',
           avatarUrl: null,
           status: 'active',
-          customerProfile: { bio: 'Liên hệ 0912345678 hoặc tho@gmail.com qua Zalo' },
+          customerProfile: {
+            bio: 'Liên hệ 0912345678 hoặc tho@gmail.com qua Zalo',
+          },
         },
         serviceOfferings: [
           {
@@ -1332,35 +1430,64 @@ describe('UserTrustServiceService', () => {
       dbMock.workerReview.findMany.mockResolvedValue([]);
       authClientMock.getUserPhone.mockResolvedValue('+84912345678');
 
-      const customerRes: any = await service.getWorkerPublicProfile(validWorkerId, 'cust-1', [Role.CUSTOMER]);
+      const customerRes: any = await service.getWorkerPublicProfile(
+        validWorkerId,
+        'cust-1',
+        [Role.CUSTOMER],
+      );
       expect(customerRes.data.bio).not.toContain('0912345678');
       expect(customerRes.data.bio).not.toContain('tho@gmail.com');
       expect(customerRes.data.headline).not.toContain('0912345678');
       expect(customerRes.data.services[0].title).not.toContain('0912345678');
-      expect(customerRes.data.services[0].description).not.toContain('+84912345678');
-      expect(customerRes.data.services[0].description).not.toContain('nguyenvan@gmail.com');
+      expect(customerRes.data.services[0].description).not.toContain(
+        '+84912345678',
+      );
+      expect(customerRes.data.services[0].description).not.toContain(
+        'nguyenvan@gmail.com',
+      );
 
-      const adminRes: any = await service.getWorkerPublicProfile(validWorkerId, 'admin-1', [Role.ADMIN]);
-      expect(adminRes.data.bio).toBe('Liên hệ 0912345678 hoặc tho@gmail.com qua Zalo');
+      const adminRes: any = await service.getWorkerPublicProfile(
+        validWorkerId,
+        'admin-1',
+        [Role.ADMIN],
+      );
+      expect(adminRes.data.bio).toBe(
+        'Liên hệ 0912345678 hoặc tho@gmail.com qua Zalo',
+      );
       expect(adminRes.data.headline).toBe('Sửa điện 0912345678');
-      expect(adminRes.data.services[0].description).toBe('Gọi +84912345678 hoặc mail nguyenvan@gmail.com');
+      expect(adminRes.data.services[0].description).toBe(
+        'Gọi +84912345678 hoặc mail nguyenvan@gmail.com',
+      );
     });
 
     it('should reject phone/email/off-platform contact info when updating bio or submitting worker service registration', async () => {
       dbMock.user.findUnique.mockResolvedValue({ id: 'user-1' });
 
       await expect(
-        service.updateProfile('user-1', 'user-1', { bio: 'Gọi 0912345678 để đặt lịch' }),
+        service.updateProfile('user-1', 'user-1', {
+          bio: 'Gọi 0912345678 để đặt lịch',
+        }),
       ).rejects.toThrow(BadRequestException);
 
       await expect(
-        service.updateProfile('user-1', 'user-1', { bio: 'Mail: nguyenvan@gmail.com' }),
+        service.updateProfile('user-1', 'user-1', {
+          bio: 'Mail: nguyenvan@gmail.com',
+        }),
       ).rejects.toThrow(BadRequestException);
 
-      dbMock.workerProfile.findUnique.mockResolvedValue({ id: 'wp-1', userId: 'user-1' });
+      dbMock.workerProfile.findUnique.mockResolvedValue({
+        id: 'wp-1',
+        userId: 'user-1',
+      });
       dbMock.workerServiceRegistration.findFirst.mockResolvedValue(null);
       catalogClientMock.getServices.mockResolvedValue([
-        { id: '00000000-0000-0000-0000-000000000010', categoryId: 'cat-1', isActive: true, categoryIsActive: true, name: 'Sửa điện' },
+        {
+          id: '00000000-0000-0000-0000-000000000010',
+          categoryId: 'cat-1',
+          isActive: true,
+          categoryIsActive: true,
+          name: 'Sửa điện',
+        },
       ]);
 
       await expect(
@@ -1374,8 +1501,18 @@ describe('UserTrustServiceService', () => {
               experienceYears: 3,
             },
           ],
-          serviceArea: { address: 'Đà Nẵng', latitude: 16.05, longitude: 108.2, radiusKm: 10 },
-          evidenceFiles: [{ url: 'https://res.cloudinary.com/demo/image/upload/a.jpg', fileType: 'image' }],
+          serviceArea: {
+            address: 'Đà Nẵng',
+            latitude: 16.05,
+            longitude: 108.2,
+            radiusKm: 10,
+          },
+          evidenceFiles: [
+            {
+              url: 'https://res.cloudinary.com/demo/image/upload/a.jpg',
+              fileType: 'image',
+            },
+          ],
         }),
       ).rejects.toThrow(BadRequestException);
     });
@@ -1488,6 +1625,7 @@ describe('UserTrustServiceService', () => {
     const customerUserId = '00000000-0000-4000-8000-000000000001';
     const workerUserId = '00000000-0000-4000-8000-000000000002';
     const orderId = 'a0000000-0000-4000-8000-000000000001';
+    const serviceId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
     it('rejects createReview if orderId is missing', async () => {
       await expect(
@@ -1502,7 +1640,10 @@ describe('UserTrustServiceService', () => {
     });
 
     it('rejects createReview if order was already reviewed (ConflictException)', async () => {
-      dbMock.workerReview.findUnique.mockResolvedValue({ id: 'rev-existing', orderId });
+      dbMock.workerReview.findUnique.mockResolvedValue({
+        id: 'rev-existing',
+        orderId,
+      });
 
       await expect(
         service.createReview(customerUserId, { rating: 5, orderId }),
@@ -1543,6 +1684,7 @@ describe('UserTrustServiceService', () => {
         orderId,
         customerUserId,
         workerUserId,
+        serviceId,
         status: 'completed',
         completedAt: new Date().toISOString(),
       });
@@ -1559,6 +1701,8 @@ describe('UserTrustServiceService', () => {
         orderId,
         customerUserId,
         workerUserId,
+        serviceId,
+        serviceName: 'Tên dịch vụ theo đơn',
         status: 'completed',
         completedAt: new Date().toISOString(),
       });
@@ -1580,7 +1724,11 @@ describe('UserTrustServiceService', () => {
         comment: 'Dịch vụ rất tốt!',
         status: 'published',
         createdAt: new Date(),
-        customer: { id: customerUserId, fullName: 'Khách Hàng', avatarUrl: null },
+        customer: {
+          id: customerUserId,
+          fullName: 'Khách Hàng',
+          avatarUrl: null,
+        },
         worker: { id: workerUserId, fullName: 'Thợ Giỏi', avatarUrl: null },
         media: [
           {
@@ -1607,8 +1755,12 @@ describe('UserTrustServiceService', () => {
         media: [
           {
             mediaType: 'image' as const,
-            mediaUrl: 'https://res.cloudinary.com/handygo/image/upload/img1.jpg',
-            uploadReceipt: crypto.createHmac('sha256', 'test-secret').update(`${customerUserId}:image:img1`).digest('hex'),
+            mediaUrl:
+              'https://res.cloudinary.com/handygo/image/upload/img1.jpg',
+            uploadReceipt: crypto
+              .createHmac('sha256', 'test-secret')
+              .update(`${customerUserId}:image:img1`)
+              .digest('hex'),
           },
         ],
       };
@@ -1620,6 +1772,15 @@ describe('UserTrustServiceService', () => {
       expect(result.data.rating).toBe(5);
       expect(result.data.media).toHaveLength(1);
       expect(dbMock.workerReview.create).toHaveBeenCalled();
+      expect(dbMock.workerReview.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            serviceId,
+            serviceName: 'Tên dịch vụ theo đơn',
+          }),
+        }),
+      );
+      expect(catalogClientMock.getService).not.toHaveBeenCalled();
       expect(dbMock.workerProfile.updateMany).toHaveBeenCalledWith({
         where: { userId: workerUserId },
         data: {
@@ -1636,12 +1797,66 @@ describe('UserTrustServiceService', () => {
       );
     });
 
+    it('saves an eligible review if Catalog fails to resolve the service name', async () => {
+      dbMock.workerReview.findUnique.mockResolvedValue(null);
+      orderClientMock.getOrder.mockResolvedValue({
+        orderId,
+        customerUserId,
+        workerUserId,
+        serviceId,
+        status: 'completed',
+        completedAt: new Date().toISOString(),
+      });
+      catalogClientMock.getService.mockRejectedValue(
+        new ServiceUnavailableException('Catalog unavailable'),
+      );
+      dbMock.workerProfile.findFirst.mockResolvedValue({
+        id: 'wp-1',
+        userId: workerUserId,
+        user: { id: workerUserId, fullName: 'Thợ Giỏi', avatarUrl: null },
+      });
+      dbMock.workerReview.create.mockImplementation(({ data }: any) => ({
+        id: 'rev-catalog-unavailable',
+        ...data,
+        customer: {
+          id: customerUserId,
+          fullName: 'Khách Hàng',
+          avatarUrl: null,
+        },
+        worker: { id: workerUserId, fullName: 'Thợ Giỏi', avatarUrl: null },
+        media: [],
+      }));
+      dbMock.workerReview.aggregate.mockResolvedValue({
+        _avg: { rating: 5 },
+        _count: { rating: 1 },
+      });
+      dbMock.workerProfile.updateMany.mockResolvedValue({ count: 1 });
+      dbMock.outboxEvent.create.mockResolvedValue({ id: 'evt-1' });
+
+      const result = await service.createReview(
+        customerUserId,
+        { rating: 5 },
+        orderId,
+      );
+
+      expect(result.statusCode).toBe(201);
+      expect(dbMock.workerReview.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            serviceId,
+            serviceName: null,
+          }),
+        }),
+      );
+    });
+
     it('uploads multipart image files and appends them to review media', async () => {
       dbMock.workerReview.findUnique.mockResolvedValue(null);
       orderClientMock.getOrder.mockResolvedValue({
         orderId,
         customerUserId,
         workerUserId,
+        serviceId,
         status: 'completed',
         completedAt: new Date().toISOString(),
       });
@@ -1658,7 +1873,11 @@ describe('UserTrustServiceService', () => {
       dbMock.workerReview.create.mockImplementation(({ data }: any) => ({
         id: 'rev-upload',
         ...data,
-        customer: { id: customerUserId, fullName: 'Khách Hàng', avatarUrl: null },
+        customer: {
+          id: customerUserId,
+          fullName: 'Khách Hàng',
+          avatarUrl: null,
+        },
         worker: { id: workerUserId, fullName: 'Thợ Giỏi', avatarUrl: null },
         media: [
           {
@@ -1739,7 +1958,9 @@ describe('UserTrustServiceService', () => {
         media: [],
       });
 
-      const result = await service.getReviewById('b0000000-0000-4000-8000-000000000001');
+      const result = await service.getReviewById(
+        'b0000000-0000-4000-8000-000000000001',
+      );
       expect(result.statusCode).toBe(200);
       expect(result.data.id).toBe('rev-1');
     });
@@ -1816,7 +2037,10 @@ describe('UserTrustServiceService', () => {
         status: 'pending',
       });
 
-      const res = await service.submitWorkerServiceRegistration(workerUserId, validDto);
+      const res = await service.submitWorkerServiceRegistration(
+        workerUserId,
+        validDto,
+      );
 
       expect(res.statusCode).toBe(201);
       expect(dbMock.workerServiceRegistration.create).toHaveBeenCalled();
@@ -1887,15 +2111,32 @@ describe('UserTrustServiceService', () => {
       dbMock.workerServiceRegistration.findMany.mockResolvedValue([
         { id: 'reg-1', status: 'pending', rejectionReason: null },
         { id: 'reg-2', status: 'approved', rejectionReason: null },
-        { id: 'reg-3', status: 'rejected', rejectionReason: 'Ảnh mờ không rõ thiết bị' },
-        { id: 'reg-4', status: 'rejected', rejectionReason: '[Thợ chủ động hủy yêu cầu]' },
-        { id: 'reg-5', status: 'rejected', rejectionReason: 'Admin từ chối do dịch vụ bị hủy từ phía quản trị' },
+        {
+          id: 'reg-3',
+          status: 'rejected',
+          rejectionReason: 'Ảnh mờ không rõ thiết bị',
+        },
+        {
+          id: 'reg-4',
+          status: 'rejected',
+          rejectionReason: '[Thợ chủ động hủy yêu cầu]',
+        },
+        {
+          id: 'reg-5',
+          status: 'rejected',
+          rejectionReason: 'Admin từ chối do dịch vụ bị hủy từ phía quản trị',
+        },
       ]);
 
       const res = await service.getMyServiceRegistrations(workerUserId);
       expect(res.statusCode).toBe(200);
       expect(res.data).toHaveLength(4);
-      expect(res.data.map((r: any) => r.id)).toEqual(['reg-1', 'reg-2', 'reg-3', 'reg-5']);
+      expect(res.data.map((r: any) => r.id)).toEqual([
+        'reg-1',
+        'reg-2',
+        'reg-3',
+        'reg-5',
+      ]);
       expect(res.data.find((r: any) => r.id === 'reg-4')).toBeUndefined();
     });
 
@@ -1921,7 +2162,9 @@ describe('UserTrustServiceService', () => {
             rejectionReason: '[Thợ chủ động hủy yêu cầu]',
           });
 
-        dbMock.workerServiceRegistration.updateMany.mockResolvedValue({ count: 1 });
+        dbMock.workerServiceRegistration.updateMany.mockResolvedValue({
+          count: 1,
+        });
 
         const res = await service.cancelWorkerServiceRegistration(
           workerUserId,
@@ -1930,7 +2173,9 @@ describe('UserTrustServiceService', () => {
 
         expect(res.statusCode).toBe(200);
         expect(res.message).toBe('Hủy đơn đăng ký dịch vụ thành công');
-        expect(dbMock.workerServiceRegistration.updateMany).toHaveBeenCalledWith({
+        expect(
+          dbMock.workerServiceRegistration.updateMany,
+        ).toHaveBeenCalledWith({
           where: {
             id: 'reg-to-cancel',
             workerProfileId,
@@ -1957,10 +2202,15 @@ describe('UserTrustServiceService', () => {
           status: 'pending',
         });
 
-        dbMock.workerServiceRegistration.updateMany.mockResolvedValue({ count: 0 });
+        dbMock.workerServiceRegistration.updateMany.mockResolvedValue({
+          count: 0,
+        });
 
         await expect(
-          service.cancelWorkerServiceRegistration(workerUserId, 'reg-to-cancel'),
+          service.cancelWorkerServiceRegistration(
+            workerUserId,
+            'reg-to-cancel',
+          ),
         ).rejects.toThrow(ConflictException);
       });
 
@@ -1994,7 +2244,10 @@ describe('UserTrustServiceService', () => {
         });
 
         await expect(
-          service.cancelWorkerServiceRegistration(workerUserId, 'reg-other-worker'),
+          service.cancelWorkerServiceRegistration(
+            workerUserId,
+            'reg-other-worker',
+          ),
         ).rejects.toThrow('Không tìm thấy đơn đăng ký dịch vụ của bạn');
       });
     });
@@ -2101,7 +2354,11 @@ describe('UserTrustServiceService', () => {
         status: 'pending',
         version: 1,
         services: [
-          { serviceId, serviceName: 'Vệ sinh máy lạnh', title: 'Vệ sinh máy lạnh' },
+          {
+            serviceId,
+            serviceName: 'Vệ sinh máy lạnh',
+            title: 'Vệ sinh máy lạnh',
+          },
         ],
         serviceArea: {
           address: 'Quận Cẩm Lệ',
@@ -2114,7 +2371,9 @@ describe('UserTrustServiceService', () => {
         },
       });
 
-      dbMock.workerServiceRegistration.updateMany.mockResolvedValue({ count: 1 });
+      dbMock.workerServiceRegistration.updateMany.mockResolvedValue({
+        count: 1,
+      });
       dbMock.workerServiceOffering.upsert.mockResolvedValue({});
       dbMock.workerServiceArea.updateMany.mockResolvedValue({ count: 1 });
       dbMock.workerServiceArea.create.mockResolvedValue({});
@@ -2146,7 +2405,9 @@ describe('UserTrustServiceService', () => {
         },
       });
 
-      dbMock.workerServiceRegistration.updateMany.mockResolvedValue({ count: 1 });
+      dbMock.workerServiceRegistration.updateMany.mockResolvedValue({
+        count: 1,
+      });
       dbMock.workerServiceOffering.upsert.mockResolvedValue({});
 
       await service.reviewServiceRegistration('admin-1', 'reg-1', {
@@ -2166,7 +2427,9 @@ describe('UserTrustServiceService', () => {
         workerProfile: { status: 'draft' },
       });
 
-      dbMock.workerServiceRegistration.updateMany.mockResolvedValue({ count: 1 });
+      dbMock.workerServiceRegistration.updateMany.mockResolvedValue({
+        count: 1,
+      });
 
       const res = await service.reviewServiceRegistration('admin-1', 'reg-1', {
         decision: 'rejected',
@@ -2207,7 +2470,9 @@ describe('UserTrustServiceService', () => {
         workerProfile: { status: 'draft' },
       });
 
-      dbMock.workerServiceRegistration.updateMany.mockResolvedValue({ count: 0 });
+      dbMock.workerServiceRegistration.updateMany.mockResolvedValue({
+        count: 0,
+      });
 
       await expect(
         service.reviewServiceRegistration('admin-1', 'reg-1', {
@@ -2296,7 +2561,9 @@ describe('UserTrustServiceService', () => {
           },
         ]);
 
-        dbMock.workerServiceRegistration.updateMany.mockResolvedValue({ count: 1 });
+        dbMock.workerServiceRegistration.updateMany.mockResolvedValue({
+          count: 1,
+        });
 
         const res = await service.updateWorkerServiceRegistration(
           workerUserId,
@@ -2305,7 +2572,9 @@ describe('UserTrustServiceService', () => {
         );
 
         expect(res.statusCode).toBe(200);
-        expect(dbMock.workerServiceRegistration.updateMany).toHaveBeenCalledWith({
+        expect(
+          dbMock.workerServiceRegistration.updateMany,
+        ).toHaveBeenCalledWith({
           where: {
             id: 'reg-pending',
             workerProfileId,
@@ -2342,7 +2611,9 @@ describe('UserTrustServiceService', () => {
           },
         ]);
 
-        dbMock.workerServiceRegistration.updateMany.mockResolvedValue({ count: 0 });
+        dbMock.workerServiceRegistration.updateMany.mockResolvedValue({
+          count: 0,
+        });
 
         await expect(
           service.updateWorkerServiceRegistration(
@@ -2402,7 +2673,9 @@ describe('UserTrustServiceService', () => {
             validDto,
             'key-from-reg-A',
           ),
-        ).rejects.toThrow('Idempotency-Key đã được liên kết với một đơn đăng ký khác');
+        ).rejects.toThrow(
+          'Idempotency-Key đã được liên kết với một đơn đăng ký khác',
+        );
       });
 
       it('throws NotFoundException if registrationId does not exist even when idempotencyKey matches another record (P1-03)', async () => {
@@ -2520,7 +2793,9 @@ describe('UserTrustServiceService', () => {
           ],
         };
 
-        dbMock.workerServiceRegistration.findUnique.mockResolvedValue(matchingRecord);
+        dbMock.workerServiceRegistration.findUnique.mockResolvedValue(
+          matchingRecord,
+        );
 
         const res = await service.updateWorkerServiceRegistration(
           workerUserId,
@@ -2532,7 +2807,9 @@ describe('UserTrustServiceService', () => {
         expect(res.statusCode).toBe(200);
         expect(res.message).toContain('Idempotent');
         expect(res.data.id).toBe('reg-pending');
-        expect(dbMock.workerServiceRegistration.updateMany).not.toHaveBeenCalled();
+        expect(
+          dbMock.workerServiceRegistration.updateMany,
+        ).not.toHaveBeenCalled();
       });
     });
 
@@ -2906,19 +3183,27 @@ describe('UserTrustServiceService', () => {
             },
           });
 
-        dbMock.workerServiceRegistration.updateMany.mockResolvedValue({ count: 1 });
+        dbMock.workerServiceRegistration.updateMany.mockResolvedValue({
+          count: 1,
+        });
         dbMock.workerServiceOffering.upsert.mockResolvedValue({});
         dbMock.workerServiceArea.updateMany.mockResolvedValue({ count: 1 });
         dbMock.workerServiceArea.create.mockResolvedValue({});
 
-        const res = await service.reviewServiceRegistration(adminUserId, regId, {
-          decision: 'approved',
-          expectedVersion: 1,
-        });
+        const res = await service.reviewServiceRegistration(
+          adminUserId,
+          regId,
+          {
+            decision: 'approved',
+            expectedVersion: 1,
+          },
+        );
 
         expect(res.statusCode).toBe(200);
         expect(res.data.status).toBe('approved');
-        expect(dbMock.workerServiceRegistration.updateMany).toHaveBeenCalledWith({
+        expect(
+          dbMock.workerServiceRegistration.updateMany,
+        ).toHaveBeenCalledWith({
           where: {
             id: regId,
             status: 'pending',
@@ -2958,17 +3243,25 @@ describe('UserTrustServiceService', () => {
           workerProfile: { id: workerProfileId },
         });
 
-        dbMock.workerServiceRegistration.updateMany.mockResolvedValue({ count: 1 });
-
-        const res = await service.reviewServiceRegistration(adminUserId, regId, {
-          decision: 'rejected',
-          reason: 'Hồ sơ chưa đạt tiêu chuẩn kinh nghiệm',
-          expectedVersion: 2,
+        dbMock.workerServiceRegistration.updateMany.mockResolvedValue({
+          count: 1,
         });
+
+        const res = await service.reviewServiceRegistration(
+          adminUserId,
+          regId,
+          {
+            decision: 'rejected',
+            reason: 'Hồ sơ chưa đạt tiêu chuẩn kinh nghiệm',
+            expectedVersion: 2,
+          },
+        );
 
         expect(res.statusCode).toBe(200);
         expect(res.data.status).toBe('rejected');
-        expect(dbMock.workerServiceRegistration.updateMany).toHaveBeenCalledWith({
+        expect(
+          dbMock.workerServiceRegistration.updateMany,
+        ).toHaveBeenCalledWith({
           where: {
             id: regId,
             status: 'pending',
@@ -3018,9 +3311,13 @@ describe('UserTrustServiceService', () => {
             services: [{ serviceId }],
           });
 
-        dbMock.workerServiceRegistration.updateMany.mockResolvedValue({ count: 1 });
+        dbMock.workerServiceRegistration.updateMany.mockResolvedValue({
+          count: 1,
+        });
         dbMock.workerServiceOffering.upsert.mockResolvedValue({});
-        dbMock.outboxEvent.create.mockRejectedValueOnce(new Error('Outbox database write error'));
+        dbMock.outboxEvent.create.mockRejectedValueOnce(
+          new Error('Outbox database write error'),
+        );
 
         await expect(
           service.reviewServiceRegistration(adminUserId, regId, {
@@ -3092,7 +3389,9 @@ describe('UserTrustServiceService', () => {
           workerProfile: { id: workerProfileId },
         });
 
-        dbMock.workerServiceRegistration.updateMany.mockResolvedValue({ count: 0 });
+        dbMock.workerServiceRegistration.updateMany.mockResolvedValue({
+          count: 0,
+        });
 
         await expect(
           service.reviewServiceRegistration(adminUserId, regId, {
@@ -3114,7 +3413,9 @@ describe('UserTrustServiceService', () => {
           workerProfile: { id: workerProfileId },
         });
 
-        dbMock.workerServiceRegistration.updateMany.mockResolvedValue({ count: 0 });
+        dbMock.workerServiceRegistration.updateMany.mockResolvedValue({
+          count: 0,
+        });
 
         await expect(
           service.reviewServiceRegistration(adminUserId, regId, {
@@ -3186,16 +3487,24 @@ describe('UserTrustServiceService', () => {
             workerProfile: { id: workerProfileId },
           });
 
-        dbMock.workerServiceRegistration.updateMany.mockResolvedValue({ count: 1 });
-
-        // Approve with matching expectedVersion 1 -> 200 OK
-        const resApprove = await service.reviewServiceRegistration(adminUserId, regId, {
-          decision: 'approved',
-          expectedVersion: 1,
+        dbMock.workerServiceRegistration.updateMany.mockResolvedValue({
+          count: 1,
         });
 
+        // Approve with matching expectedVersion 1 -> 200 OK
+        const resApprove = await service.reviewServiceRegistration(
+          adminUserId,
+          regId,
+          {
+            decision: 'approved',
+            expectedVersion: 1,
+          },
+        );
+
         expect(resApprove.statusCode).toBe(200);
-        expect(dbMock.workerServiceRegistration.updateMany).toHaveBeenCalledWith(
+        expect(
+          dbMock.workerServiceRegistration.updateMany,
+        ).toHaveBeenCalledWith(
           expect.objectContaining({
             where: {
               id: regId,
@@ -3206,14 +3515,20 @@ describe('UserTrustServiceService', () => {
         );
 
         // Reject with matching expectedVersion 1 -> 200 OK
-        const resReject = await service.reviewServiceRegistration(adminUserId, regId, {
-          decision: 'rejected',
-          reason: 'Lý do hợp lệ',
-          expectedVersion: 1,
-        });
+        const resReject = await service.reviewServiceRegistration(
+          adminUserId,
+          regId,
+          {
+            decision: 'rejected',
+            reason: 'Lý do hợp lệ',
+            expectedVersion: 1,
+          },
+        );
 
         expect(resReject.statusCode).toBe(200);
-        expect(dbMock.workerServiceRegistration.updateMany).toHaveBeenCalledWith(
+        expect(
+          dbMock.workerServiceRegistration.updateMany,
+        ).toHaveBeenCalledWith(
           expect.objectContaining({
             where: {
               id: regId,
@@ -3254,15 +3569,23 @@ describe('UserTrustServiceService', () => {
           .mockResolvedValueOnce({ count: 1 })
           .mockResolvedValueOnce({ count: 0 });
 
-        const admin1Promise = service.reviewServiceRegistration(adminUserId, regId, {
-          decision: 'approved',
-          expectedVersion: 1,
-        });
-        const admin2Promise = service.reviewServiceRegistration('admin-user-2', regId, {
-          decision: 'rejected',
-          reason: 'Trùng lặp',
-          expectedVersion: 1,
-        });
+        const admin1Promise = service.reviewServiceRegistration(
+          adminUserId,
+          regId,
+          {
+            decision: 'approved',
+            expectedVersion: 1,
+          },
+        );
+        const admin2Promise = service.reviewServiceRegistration(
+          'admin-user-2',
+          regId,
+          {
+            decision: 'rejected',
+            reason: 'Trùng lặp',
+            expectedVersion: 1,
+          },
+        );
 
         const res1 = await admin1Promise;
         expect(res1.statusCode).toBe(200);
@@ -3351,7 +3674,9 @@ describe('UserTrustServiceService', () => {
     });
 
     it('should throw NotFoundException if offering not found or belongs to another worker', async () => {
-      dbMock.workerProfile.findUnique.mockResolvedValue({ id: workerProfileId });
+      dbMock.workerProfile.findUnique.mockResolvedValue({
+        id: workerProfileId,
+      });
       dbMock.workerServiceOffering.findUnique.mockResolvedValue({
         id: offeringId,
         workerProfileId: 'other-worker-id',
@@ -3363,7 +3688,9 @@ describe('UserTrustServiceService', () => {
     });
 
     it('should update offering isActive to specified value', async () => {
-      dbMock.workerProfile.findUnique.mockResolvedValue({ id: workerProfileId });
+      dbMock.workerProfile.findUnique.mockResolvedValue({
+        id: workerProfileId,
+      });
       dbMock.workerServiceOffering.findUnique.mockResolvedValue({
         id: offeringId,
         workerProfileId,
@@ -3377,7 +3704,11 @@ describe('UserTrustServiceService', () => {
         updatedAt: new Date(),
       });
 
-      const res: any = await service.updateServiceOffering(userId, offeringId, false);
+      const res: any = await service.updateServiceOffering(
+        userId,
+        offeringId,
+        false,
+      );
 
       expect(res.statusCode).toBe(200);
       expect(res.data.isActive).toBe(false);
@@ -3390,7 +3721,9 @@ describe('UserTrustServiceService', () => {
     });
 
     it('should toggle offering isActive if no boolean provided', async () => {
-      dbMock.workerProfile.findUnique.mockResolvedValue({ id: workerProfileId });
+      dbMock.workerProfile.findUnique.mockResolvedValue({
+        id: workerProfileId,
+      });
       dbMock.workerServiceOffering.findUnique.mockResolvedValue({
         id: offeringId,
         workerProfileId,
@@ -3425,8 +3758,16 @@ describe('UserTrustServiceService', () => {
 
     describe('handleKycCompleted', () => {
       it('[P1] blocks late kyc.completed from overriding already rejected KYC case', async () => {
-        dbMock.workerProfile.findUnique.mockResolvedValue({ id: workerId, userId, status: 'rejected' });
-        dbMock.kycCase.findUnique.mockResolvedValue({ id: caseId, workerProfileId: workerId, status: 'rejected' });
+        dbMock.workerProfile.findUnique.mockResolvedValue({
+          id: workerId,
+          userId,
+          status: 'rejected',
+        });
+        dbMock.kycCase.findUnique.mockResolvedValue({
+          id: caseId,
+          workerProfileId: workerId,
+          status: 'rejected',
+        });
 
         const event = {
           eventId: 'evt-completed-late',
@@ -3445,8 +3786,16 @@ describe('UserTrustServiceService', () => {
       });
 
       it('[P1] skips late kyc.completed if case is already approved', async () => {
-        dbMock.workerProfile.findUnique.mockResolvedValue({ id: workerId, userId, status: 'verified' });
-        dbMock.kycCase.findUnique.mockResolvedValue({ id: caseId, workerProfileId: workerId, status: 'approved' });
+        dbMock.workerProfile.findUnique.mockResolvedValue({
+          id: workerId,
+          userId,
+          status: 'verified',
+        });
+        dbMock.kycCase.findUnique.mockResolvedValue({
+          id: caseId,
+          workerProfileId: workerId,
+          status: 'approved',
+        });
 
         const event = {
           eventId: 'evt-completed-dup',
@@ -3463,7 +3812,11 @@ describe('UserTrustServiceService', () => {
       });
 
       it('[P2] does NOT fallback to active case when kycCaseId is specified but not found', async () => {
-        dbMock.workerProfile.findUnique.mockResolvedValue({ id: workerId, userId, status: 'under_review' });
+        dbMock.workerProfile.findUnique.mockResolvedValue({
+          id: workerId,
+          userId,
+          status: 'under_review',
+        });
         dbMock.kycCase.findUnique.mockResolvedValue(null);
 
         const event = {
@@ -3483,8 +3836,15 @@ describe('UserTrustServiceService', () => {
       });
 
       it('ignores kyc.completed if kycCase belongs to another worker', async () => {
-        dbMock.workerProfile.findUnique.mockResolvedValue({ id: workerId, userId });
-        dbMock.kycCase.findUnique.mockResolvedValue({ id: caseId, workerProfileId: 'other-worker', status: 'reviewing' });
+        dbMock.workerProfile.findUnique.mockResolvedValue({
+          id: workerId,
+          userId,
+        });
+        dbMock.kycCase.findUnique.mockResolvedValue({
+          id: caseId,
+          workerProfileId: 'other-worker',
+          status: 'reviewing',
+        });
 
         const event = {
           eventId: 'evt-completed-wrong-worker',
@@ -3501,8 +3861,17 @@ describe('UserTrustServiceService', () => {
       });
 
       it('successfully processes kyc.completed for reviewing case and marks worker verified', async () => {
-        dbMock.workerProfile.findUnique.mockResolvedValue({ id: workerId, userId, status: 'under_review' });
-        dbMock.kycCase.findUnique.mockResolvedValue({ id: caseId, workerProfileId: workerId, status: 'reviewing', version: 1 });
+        dbMock.workerProfile.findUnique.mockResolvedValue({
+          id: workerId,
+          userId,
+          status: 'under_review',
+        });
+        dbMock.kycCase.findUnique.mockResolvedValue({
+          id: caseId,
+          workerProfileId: workerId,
+          status: 'reviewing',
+          version: 1,
+        });
         dbMock.kycCase.updateMany.mockResolvedValue({ count: 1 });
 
         const event = {
@@ -3537,8 +3906,17 @@ describe('UserTrustServiceService', () => {
       });
 
       it('[P1] aborts worker profile transition if kycCase was concurrently finalized or reviewed by Admin during handleKycCompleted (count 0)', async () => {
-        dbMock.workerProfile.findUnique.mockResolvedValue({ id: workerId, userId, status: 'under_review' });
-        dbMock.kycCase.findUnique.mockResolvedValue({ id: caseId, workerProfileId: workerId, status: 'reviewing', version: 1 });
+        dbMock.workerProfile.findUnique.mockResolvedValue({
+          id: workerId,
+          userId,
+          status: 'under_review',
+        });
+        dbMock.kycCase.findUnique.mockResolvedValue({
+          id: caseId,
+          workerProfileId: workerId,
+          status: 'reviewing',
+          version: 1,
+        });
         // Admin reviewed the case in parallel, so conditional update with version: 1 returns count 0
         dbMock.kycCase.updateMany.mockResolvedValue({ count: 0 });
 
@@ -3561,9 +3939,17 @@ describe('UserTrustServiceService', () => {
     describe('handleKycFailed', () => {
       it('[P1] blocks old rejected case event from mutating already verified worker (old vs new case)', async () => {
         // Worker was approved on a newer KYC case and is verified
-        dbMock.workerProfile.findUnique.mockResolvedValue({ id: workerId, userId, status: 'verified' });
+        dbMock.workerProfile.findUnique.mockResolvedValue({
+          id: workerId,
+          userId,
+          status: 'verified',
+        });
         // Event arrives with new eventId for an older case that was rejected
-        dbMock.kycCase.findUnique.mockResolvedValue({ id: oldCaseId, workerProfileId: workerId, status: 'rejected' });
+        dbMock.kycCase.findUnique.mockResolvedValue({
+          id: oldCaseId,
+          workerProfileId: workerId,
+          status: 'rejected',
+        });
 
         const event = {
           eventId: 'evt-failed-retry-new-event-id',
@@ -3583,8 +3969,16 @@ describe('UserTrustServiceService', () => {
       });
 
       it('[P1] blocks kyc.failed from mutating case and worker when case is already approved', async () => {
-        dbMock.workerProfile.findUnique.mockResolvedValue({ id: workerId, userId, status: 'verified' });
-        dbMock.kycCase.findUnique.mockResolvedValue({ id: caseId, workerProfileId: workerId, status: 'approved' });
+        dbMock.workerProfile.findUnique.mockResolvedValue({
+          id: workerId,
+          userId,
+          status: 'verified',
+        });
+        dbMock.kycCase.findUnique.mockResolvedValue({
+          id: caseId,
+          workerProfileId: workerId,
+          status: 'approved',
+        });
 
         const event = {
           eventId: 'evt-failed-late',
@@ -3602,7 +3996,11 @@ describe('UserTrustServiceService', () => {
       });
 
       it('[P2] does NOT fallback to active case when kycCaseId is specified but not found', async () => {
-        dbMock.workerProfile.findUnique.mockResolvedValue({ id: workerId, userId, status: 'under_review' });
+        dbMock.workerProfile.findUnique.mockResolvedValue({
+          id: workerId,
+          userId,
+          status: 'under_review',
+        });
         dbMock.kycCase.findUnique.mockResolvedValue(null);
 
         const event = {
@@ -3623,8 +4021,16 @@ describe('UserTrustServiceService', () => {
       });
 
       it('ignores kyc.failed if kycCase belongs to another worker', async () => {
-        dbMock.workerProfile.findUnique.mockResolvedValue({ id: workerId, userId, status: 'under_review' });
-        dbMock.kycCase.findUnique.mockResolvedValue({ id: caseId, workerProfileId: 'other-worker', status: 'reviewing' });
+        dbMock.workerProfile.findUnique.mockResolvedValue({
+          id: workerId,
+          userId,
+          status: 'under_review',
+        });
+        dbMock.kycCase.findUnique.mockResolvedValue({
+          id: caseId,
+          workerProfileId: 'other-worker',
+          status: 'reviewing',
+        });
 
         const event = {
           eventId: 'evt-failed-wrong-worker',
@@ -3642,8 +4048,16 @@ describe('UserTrustServiceService', () => {
       });
 
       it('should NOT create duplicate kycCase when target case is already rejected (after admin review)', async () => {
-        dbMock.workerProfile.findUnique.mockResolvedValue({ id: workerId, userId, status: 'rejected' });
-        dbMock.kycCase.findUnique.mockResolvedValue({ id: caseId, workerProfileId: workerId, status: 'rejected' });
+        dbMock.workerProfile.findUnique.mockResolvedValue({
+          id: workerId,
+          userId,
+          status: 'rejected',
+        });
+        dbMock.kycCase.findUnique.mockResolvedValue({
+          id: caseId,
+          workerProfileId: workerId,
+          status: 'rejected',
+        });
 
         const event = {
           eventId: 'evt-1',
@@ -3662,7 +4076,11 @@ describe('UserTrustServiceService', () => {
       });
 
       it('should NOT create a new kycCase when no active case is found for legacy event', async () => {
-        dbMock.workerProfile.findUnique.mockResolvedValue({ id: workerId, userId, status: 'rejected' });
+        dbMock.workerProfile.findUnique.mockResolvedValue({
+          id: workerId,
+          userId,
+          status: 'rejected',
+        });
         dbMock.kycCase.findFirst.mockResolvedValue(null);
 
         const event = {
@@ -3680,7 +4098,11 @@ describe('UserTrustServiceService', () => {
       });
 
       it('should update active kycCase and workerProfile when transitioning from reviewing', async () => {
-        dbMock.workerProfile.findUnique.mockResolvedValue({ id: workerId, userId, status: 'under_review' });
+        dbMock.workerProfile.findUnique.mockResolvedValue({
+          id: workerId,
+          userId,
+          status: 'under_review',
+        });
         dbMock.kycCase.findUnique.mockResolvedValue({
           id: caseId,
           workerProfileId: workerId,
@@ -3727,7 +4149,11 @@ describe('UserTrustServiceService', () => {
       });
 
       it('[P1] aborts worker profile transition if kycCase was concurrently finalized or reviewed by Admin during handleKycFailed (count 0)', async () => {
-        dbMock.workerProfile.findUnique.mockResolvedValue({ id: workerId, userId, status: 'verified' });
+        dbMock.workerProfile.findUnique.mockResolvedValue({
+          id: workerId,
+          userId,
+          status: 'verified',
+        });
         dbMock.kycCase.findUnique.mockResolvedValue({
           id: caseId,
           workerProfileId: workerId,
@@ -3795,7 +4221,12 @@ describe('UserTrustServiceService', () => {
         dbMock.kycCase.updateMany.mockResolvedValue({ count: 0 });
 
         await expect(
-          service.reviewKycCase('admin-2', caseId, 'rejected', 'Từ chối đồng thời'),
+          service.reviewKycCase(
+            'admin-2',
+            caseId,
+            'rejected',
+            'Từ chối đồng thời',
+          ),
         ).rejects.toThrow(ConflictException);
 
         expect(dbMock.kycCase.updateMany).toHaveBeenCalledWith(
@@ -3831,7 +4262,12 @@ describe('UserTrustServiceService', () => {
           status: 'verified',
         });
 
-        const res = await service.reviewKycCase('admin-1', caseId, 'approved', 'Duyệt thành công');
+        const res = await service.reviewKycCase(
+          'admin-1',
+          caseId,
+          'approved',
+          'Duyệt thành công',
+        );
         expect(res.statusCode).toBe(200);
         expect(dbMock.kycCase.updateMany).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -3860,9 +4296,16 @@ describe('UserTrustServiceService', () => {
 
 describe('minimal chat participant names', () => {
   it('selects only public names for unique IDs', async () => {
-    const findMany = vi.fn().mockResolvedValue([{id: 'u', fullName: 'Khách An', avatarUrl: null}]);
-    const service = new UserTrustServiceService({user: {findMany}} as any);
-    expect(await service.getDisplayNames(['u', 'u'])).toEqual([{id: 'u', fullName: 'Khách An', avatarUrl: null}]);
-    expect(findMany).toHaveBeenCalledWith({where: {id: {in: ['u']}}, select: {id: true, fullName: true, avatarUrl: true}});
+    const findMany = vi
+      .fn()
+      .mockResolvedValue([{ id: 'u', fullName: 'Khách An', avatarUrl: null }]);
+    const service = new UserTrustServiceService({ user: { findMany } } as any);
+    expect(await service.getDisplayNames(['u', 'u'])).toEqual([
+      { id: 'u', fullName: 'Khách An', avatarUrl: null },
+    ]);
+    expect(findMany).toHaveBeenCalledWith({
+      where: { id: { in: ['u'] } },
+      select: { id: true, fullName: true, avatarUrl: true },
+    });
   });
 });
