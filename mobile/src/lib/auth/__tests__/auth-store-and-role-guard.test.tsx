@@ -1,3 +1,4 @@
+import type { AuthUser } from '@/services/auth/auth-api';
 import * as React from 'react';
 import { Text } from 'react-native';
 import { useChatReadStore } from '@/features/chat/chat-read-store';
@@ -6,9 +7,10 @@ import { queryClient } from '@/lib/api/query-client';
 import { cleanup, render, screen } from '@/lib/test-utils';
 import { ApiError } from '@/services/api/api-error';
 import { AuthApi } from '@/services/auth/auth-api';
+import { setNotificationLogoutHook } from '@/services/notifications/logout-hook';
 import { expireOfflineReadAccess, useAuthStore } from '@/stores/use-auth-store';
 import { RoleGuard } from '../role-guard';
-import { getToken, removeToken, setToken } from '../utils';
+import { getSessionVersion, getToken, removeToken, setToken } from '../utils';
 
 const mockReplace = jest.fn();
 
@@ -28,6 +30,7 @@ afterEach(async () => {
   queryClient.clear();
   cleanup();
   jest.clearAllMocks();
+  setNotificationLogoutHook(undefined);
   await removeToken();
   useAuthStore.setState({
     user: null,
@@ -142,7 +145,7 @@ describe('secure Token Storage & Auth Store', () => {
     expect(useAuthStore.getState().hydrationError).toBeNull();
   });
 
-  it('clears session on logout', async () => {
+  it('clears the session and revokes the token rotated during notification cleanup', async () => {
     queryClient.setQueryData(walletQueryKeys.me(), { balance: '50000' });
     queryClient.setQueryData(walletQueryKeys.topupDetail('topup-1'), { status: 'completed' });
     await setToken({ access: 'access', refresh: 'refresh' });
@@ -157,7 +160,10 @@ describe('secure Token Storage & Auth Store', () => {
         permissions: [],
       },
     });
-    jest.spyOn(AuthApi, 'logout').mockResolvedValue({
+    setNotificationLogoutHook(async () => {
+      await setToken({ access: 'rotated-access', refresh: 'rotated-refresh' }, getSessionVersion());
+    });
+    const revoke = jest.spyOn(AuthApi, 'logout').mockResolvedValue({
       statusCode: 200,
       message: 'Logged out',
       data: undefined as any,
@@ -165,12 +171,44 @@ describe('secure Token Storage & Auth Store', () => {
 
     await useAuthStore.getState().logout();
 
+    expect(revoke).toHaveBeenCalledWith('rotated-refresh');
     expect(useAuthStore.getState().isAuthenticated).toBe(false);
     expect(useAuthStore.getState().user).toBeNull();
     expect(useChatReadStore.getState().scope).toBeNull();
     expect(getToken()).toBeNull();
     expect(queryClient.getQueryData(walletQueryKeys.me())).toBeUndefined();
     expect(queryClient.getQueryData(walletQueryKeys.topupDetail('topup-1'))).toBeUndefined();
+  });
+
+  it('does not revoke or remove a new login after notification cleanup', async () => {
+    await setToken({ access: 'old-access', refresh: 'old-refresh' });
+    const user: AuthUser = { id: 'same-user', phone: '', email: '', roles: ['Customer'], permissions: [] };
+    useAuthStore.getState().setUser(user);
+    let finishCleanup!: () => void;
+    setNotificationLogoutHook(() => new Promise((resolve) => {
+      finishCleanup = resolve;
+    }));
+    const revoke = jest.spyOn(AuthApi, 'logout');
+    jest.spyOn(AuthApi, 'login').mockResolvedValueOnce({
+      statusCode: 200,
+      message: 'OK',
+      data: {
+        user,
+        accessToken: 'new-access',
+        refreshToken: 'new-refresh',
+        expiresIn: 300,
+      },
+    });
+    jest.spyOn(AuthApi, 'getMyProfile').mockRejectedValueOnce(new Error('Profile unavailable'));
+
+    const logout = useAuthStore.getState().logout();
+    await useAuthStore.getState().login({ phone: '0912345678', password: 'Password123' });
+    finishCleanup();
+    await logout;
+
+    expect(revoke).not.toHaveBeenCalled();
+    expect(getToken()?.refresh).toBe('new-refresh');
+    expect(useAuthStore.getState().isAuthenticated).toBe(true);
   });
 
   it('does not store tokens in RAM if SecureStore write fails', async () => {
