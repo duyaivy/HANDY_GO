@@ -10,6 +10,7 @@ import {
   AdminReviewSortBy,
   AdminReviewStatus,
   ModerationReasonType,
+  REVIEW_MODERATION_IDEMPOTENCY_TTL_MS,
   REVIEW_MODERATED_EVENT_TYPE,
   ReviewSentiment,
 } from './reviews.constants.js';
@@ -73,6 +74,7 @@ describe('ReviewsAdminService', () => {
         findUnique: vi.fn().mockResolvedValue(null),
         create: vi.fn().mockResolvedValue({}),
         update: vi.fn().mockResolvedValue({}),
+        deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
       },
       workerProfile: {
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
@@ -103,6 +105,7 @@ describe('ReviewsAdminService', () => {
       },
       reviewModerationRequest: {
         findUnique: vi.fn().mockResolvedValue(null),
+        deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
       },
       $transaction: vi.fn(async (cb: (tx: any) => Promise<any>) => cb(txMock)),
     };
@@ -390,6 +393,14 @@ describe('ReviewsAdminService', () => {
     );
     const storedRequest =
       txMock.reviewModerationRequest.create.mock.calls[0][0].data;
+    expect(storedRequest).toMatchObject({
+      idempotencyKey: 'retry-key-1',
+      reviewId: sampleReview.id,
+      expiresAt: expect.any(Date),
+    });
+    expect(storedRequest.expiresAt.getTime()).toBeGreaterThanOrEqual(
+      Date.now() + REVIEW_MODERATION_IDEMPOTENCY_TTL_MS - 1000,
+    );
     expect(txMock.reviewModerationRequest.update).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { idempotencyKey: 'retry-key-1' },
@@ -400,6 +411,7 @@ describe('ReviewsAdminService', () => {
     );
     txMock.reviewModerationRequest.findUnique.mockResolvedValue({
       ...storedRequest,
+      expiresAt: new Date(Date.now() + REVIEW_MODERATION_IDEMPOTENCY_TTL_MS),
       response: JSON.parse(JSON.stringify(firstResponse)),
     });
     txMock.workerReview.update.mockClear();
@@ -415,6 +427,52 @@ describe('ReviewsAdminService', () => {
     expect(replay).toEqual(JSON.parse(JSON.stringify(firstResponse)));
     expect(txMock.workerReview.update).not.toHaveBeenCalled();
     expect(txMock.outboxEvent.create).not.toHaveBeenCalled();
+  });
+
+  it('does not replay a response after the 24-hour idempotency window expires', async () => {
+    txMock.reviewModerationRequest.findUnique.mockResolvedValueOnce({
+      requestHash: 'expired-hash',
+      expiresAt: new Date(Date.now() - 1),
+      response: { previous: true },
+    });
+
+    await service.moderateReview(
+      'admin-1',
+      sampleReview.id,
+      { status: AdminReviewStatus.HIDDEN },
+      'expired-key',
+    );
+
+    expect(txMock.reviewModerationRequest.deleteMany).toHaveBeenCalledWith({
+      where: {
+        idempotencyKey: 'expired-key',
+        expiresAt: { lte: expect.any(Date) },
+      },
+    });
+    expect(txMock.reviewModerationRequest.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        idempotencyKey: 'expired-key',
+        expiresAt: expect.any(Date),
+      }),
+    });
+    expect(txMock.workerReview.update).toHaveBeenCalledTimes(1);
+    expect(txMock.outboxEvent.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('deletes only expired replay records during cleanup', async () => {
+    dbMock.reviewModerationRequest.deleteMany.mockResolvedValueOnce({
+      count: 3,
+    });
+
+    await expect(
+      service.cleanupExpiredModerationRequests(
+        new Date('2026-12-17T00:00:00Z'),
+      ),
+    ).resolves.toBe(3);
+
+    expect(dbMock.reviewModerationRequest.deleteMany).toHaveBeenCalledWith({
+      where: { expiresAt: { lte: new Date('2026-12-17T00:00:00Z') } },
+    });
   });
 
   it('rejects reusing a key for another moderation request', async () => {

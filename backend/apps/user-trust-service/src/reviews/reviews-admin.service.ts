@@ -4,7 +4,10 @@ import {
   HttpStatus,
   InternalServerErrorException,
   Injectable,
+  Logger,
   NotFoundException,
+  type OnModuleDestroy,
+  type OnModuleInit,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/user-trust-client';
@@ -24,16 +27,65 @@ import {
   NEGATIVE_MAX_RATING,
   NEUTRAL_RATING,
   POSITIVE_MIN_RATING,
+  REVIEW_MODERATION_IDEMPOTENCY_CLEANUP_INTERVAL_MS,
+  REVIEW_MODERATION_IDEMPOTENCY_TTL_MS,
   REVIEW_MODERATED_EVENT_TYPE,
   ReviewSentiment,
 } from './reviews.constants.js';
 
 @Injectable()
-export class ReviewsAdminService {
+export class ReviewsAdminService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(ReviewsAdminService.name);
+  private cleanupTimer: NodeJS.Timeout | null = null;
+  private isCleaningExpiredRequests = false;
+
   constructor(
     private readonly db: UserTrustPrismaService,
     private readonly sentimentAnalyzer: ReviewSentimentAnalyzerService,
   ) {}
+
+  onModuleInit(): void {
+    void this.cleanupExpiredModerationRequests().catch((error: unknown) => {
+      this.logger.error(
+        'Initial cleanup of expired review moderation requests failed',
+        error instanceof Error ? error.stack : undefined,
+      );
+    });
+    this.cleanupTimer = setInterval(() => {
+      void this.cleanupExpiredModerationRequests().catch((error: unknown) => {
+        this.logger.error(
+          'Cleanup of expired review moderation requests failed',
+          error instanceof Error ? error.stack : undefined,
+        );
+      });
+    }, REVIEW_MODERATION_IDEMPOTENCY_CLEANUP_INTERVAL_MS);
+    this.cleanupTimer.unref?.();
+  }
+
+  onModuleDestroy(): void {
+    if (this.cleanupTimer) {
+      clearInterval(this.cleanupTimer);
+      this.cleanupTimer = null;
+    }
+  }
+
+  async cleanupExpiredModerationRequests(now = new Date()): Promise<number> {
+    if (this.isCleaningExpiredRequests) return 0;
+    this.isCleaningExpiredRequests = true;
+    try {
+      const result = await this.db.reviewModerationRequest.deleteMany({
+        where: { expiresAt: { lte: now } },
+      });
+      if (result.count > 0) {
+        this.logger.log(
+          `Deleted ${result.count} expired review moderation idempotency records`,
+        );
+      }
+      return result.count;
+    } finally {
+      this.isCleaningExpiredRequests = false;
+    }
+  }
 
   /**
    * Phân tích cảm xúc câu chữ (rule-based) cho một cặp rating + comment bất kỳ.
@@ -274,11 +326,26 @@ export class ReviewsAdminService {
           const previousRequest = await tx.reviewModerationRequest.findUnique({
             where: { idempotencyKey },
           });
-          if (previousRequest) {
+          if (previousRequest && previousRequest.expiresAt > now) {
             return this.replayModerationRequest(previousRequest, requestHash);
           }
+          if (previousRequest) {
+            await tx.reviewModerationRequest.deleteMany({
+              where: {
+                idempotencyKey,
+                expiresAt: { lte: now },
+              },
+            });
+          }
           await tx.reviewModerationRequest.create({
-            data: { idempotencyKey, requestHash },
+            data: {
+              idempotencyKey,
+              reviewId,
+              requestHash,
+              expiresAt: new Date(
+                now.getTime() + REVIEW_MODERATION_IDEMPOTENCY_TTL_MS,
+              ),
+            },
           });
         }
 
@@ -395,7 +462,7 @@ export class ReviewsAdminService {
           await this.db.reviewModerationRequest.findUnique({
             where: { idempotencyKey },
           });
-        if (previousRequest && requestHash) {
+        if (previousRequest && previousRequest.expiresAt > now && requestHash) {
           return this.replayModerationRequest(previousRequest, requestHash);
         }
       }

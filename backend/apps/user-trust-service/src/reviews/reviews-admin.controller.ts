@@ -117,12 +117,12 @@ export class ReviewsAdminController {
     name: 'Idempotency-Key',
     required: false,
     description:
-      'Khóa chống xử lý kiểm duyệt trùng khi client retry sau timeout hoặc lỗi mạng (tối đa 128 ký tự)',
+      'Khóa chống xử lý trùng khi retry trong 24 giờ sau timeout/lỗi mạng (tối đa 128 ký tự); dữ liệu hết hạn được dọn mỗi 15 phút',
   })
   @ApiOperation({
     summary: 'Admin kiểm duyệt đánh giá (ẩn, cắm cờ, gỡ bỏ hoặc khôi phục)',
     description:
-      'Dùng để xử lý đánh giá tiêu cực sai sự thật, đánh giá tích cực sai sự thật (seeding/buff sao) hoặc khôi phục đánh giá hợp lệ. Tự động tính lại điểm trung bình của thợ. Hỗ trợ Idempotency-Key để retry an toàn.',
+      'Dùng để xử lý đánh giá tiêu cực sai sự thật, đánh giá tích cực sai sự thật (seeding/buff sao) hoặc khôi phục đánh giá hợp lệ. Tự động tính lại điểm trung bình của thợ. Hỗ trợ Idempotency-Key để retry an toàn trong 24 giờ; dữ liệu hết hạn được dọn mỗi 15 phút.',
   })
   @ApiParam({ name: 'id', description: 'ID đánh giá (UUID v4)' })
   @ApiResponse({ status: 200, description: 'Kiểm duyệt đánh giá thành công' })

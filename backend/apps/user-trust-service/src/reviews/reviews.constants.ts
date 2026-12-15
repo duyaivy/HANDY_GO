@@ -59,4 +59,5 @@ export const NEUTRAL_RATING = 3;
 export const POSITIVE_MIN_RATING = 4;
 
 export const REVIEW_MODERATED_EVENT_TYPE = 'review.moderated';
-
+export const REVIEW_MODERATION_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+export const REVIEW_MODERATION_IDEMPOTENCY_CLEANUP_INTERVAL_MS = 15 * 60 * 1000;
