@@ -21,7 +21,7 @@ export default function CustomerLayout() {
       allowedRoles={['Customer']}
       allowGuest={allowGuest}
       allowOfflineBooking={allowOfflineBooking}
-      offlineOrderRole={canReadOrders ? 'Customer' : undefined}
+      offlineReadRole={canReadOrders || path === RouteNames.CUSTOMER_CHAT ? 'Customer' : undefined}
       requireCustomerMode={path === RouteNames.CUSTOMER_BOOKING || path.startsWith(`${RouteNames.CUSTOMER_BOOKING}/`)}
     >
       <Stack>

@@ -9,7 +9,7 @@ export default function WorkerLayout() {
   const canReadOrders = path === RouteNames.WORKER_JOBS || path === RouteNames.WORKER_HISTORY
     || /^\/worker\/jobs\/[^/]+$/.test(path);
   return (
-    <RoleGuard allowedRoles={['Worker']} allowGuest={allowGuest} offlineOrderRole={canReadOrders ? 'Worker' : undefined}>
+    <RoleGuard allowedRoles={['Worker']} allowGuest={allowGuest} offlineReadRole={canReadOrders || path === RouteNames.WORKER_CHAT ? 'Worker' : undefined}>
       <Stack screenOptions={{ headerShown: false }}>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="profile/detail" options={{ headerShown: false }} />

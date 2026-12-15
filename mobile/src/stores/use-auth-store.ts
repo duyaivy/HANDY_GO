@@ -2,6 +2,7 @@ import type { AuthSessionData, AuthUser, LoginPayload, VerifyOtpPayload } from '
 import * as SecureStore from 'expo-secure-store';
 import { create } from 'zustand';
 import { StorageKeys } from '@/constants/storage-keys';
+import { setChatReadAccount } from '@/features/chat/chat-read-store';
 import { chatSocket } from '@/features/chat/chat-socket';
 import { setOrderReadAccount } from '@/features/orders/stores/order-read-store';
 import { setBookingDraftAccount } from '@/features/orders/stores/use-booking-draft-store';
@@ -134,6 +135,7 @@ let hydration: Promise<void> | undefined;
 let privateAccountId: string | null = null;
 let bookingRemoval: Promise<void> | undefined;
 let orderReadRemoval: Promise<void> | undefined;
+let chatReadRemoval: Promise<void> | undefined;
 let offlineExpiry: ReturnType<typeof setTimeout> | undefined;
 
 const sessionVerificationKey = 'handy_go_booking_verification';
@@ -201,6 +203,7 @@ function clearPrivateSession() {
   clearTimeout(offlineExpiry);
   bookingRemoval = setBookingDraftAccount(null, privateAccountId) ?? bookingRemoval;
   orderReadRemoval = setOrderReadAccount(null, null, privateAccountId) ?? orderReadRemoval;
+  chatReadRemoval = setChatReadAccount(null, privateAccountId) ?? chatReadRemoval;
   privateAccountId = null;
   try {
     SecureStore.setItem(sessionVerificationKey, '', sessionVerificationOptions);
@@ -403,7 +406,7 @@ const _useAuthStore = create<AuthState>((set, get) => ({
     await notifications;
     const revoke = tokens?.refresh ? AuthApi.logout(tokens.refresh).catch(() => {}) : undefined;
     const tokenRemoval = attempt === authAttempt ? removeToken() : undefined;
-    await Promise.all([revoke, tokenRemoval, bookingRemoval, orderReadRemoval]);
+    await Promise.all([revoke, tokenRemoval, bookingRemoval, orderReadRemoval, chatReadRemoval]);
     if (attempt === authAttempt) {
       set({ isLoading: false });
     }
@@ -508,6 +511,7 @@ _useAuthStore.subscribe((state) => {
     readable && mode ? mode === 'Customer' ? 'customer' : 'worker' : null,
     endedUserId,
   );
+  setChatReadAccount(readable ? userId ?? null : null, endedUserId);
 });
 
 export async function verifyBookingCustomer() {

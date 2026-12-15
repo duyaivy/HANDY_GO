@@ -33,3 +33,15 @@ Người dùng đã xác minh tài khoản có thể mở hộp thư và đọc 
 - [ ] Logout, chuyển tài khoản hoặc server thu hồi quyền đọc không làm lộ cache của hội thoại cũ. Giới hạn lưu trữ không xóa bản nháp hoặc bản ghi outbox của Phase 05.
 
 Test tham chiếu gồm [useChat](../../src/features/chat/__tests__/use-chat.test.tsx), [merge message cache](../../src/features/chat/__tests__/message-cache.test.ts), [hộp thư](../../src/features/chat/__tests__/conversation-list-screen.test.tsx) và [chat lifecycle](../../src/features/chat/__tests__/chat-lifecycle.test.tsx).
+
+## Cấu hình triển khai
+
+- Hộp thư lưu trang đầu tối đa 30 hội thoại. Kho giữ tối đa 50 tin đã xác nhận cho mỗi cửa sổ lịch sử và tối đa 30 cửa sổ. Nội dung xem trước đến từ tin gần nhất đã tải. Khi chưa tải lịch sử, hộp thư hiện trạng thái tin chưa đọc hoặc trạng thái hội thoại.
+- SQLite dùng SQLCipher và khóa riêng theo môi trường API và tài khoản. Khóa nằm trong SecureStore. Tệp SQLite nằm trong thư mục dữ liệu riêng đã được cấu hình loại khỏi bản sao lưu hệ điều hành. Quyền đọc offline dùng cửa sổ xác minh 24 giờ hiện có. Khi nhận xác nhận thu hồi quyền, app xóa bản sao hội thoại.
+- Hình ảnh và video cần kết nối để lấy URL. Read receipt chỉ gửi khi hội thoại đang hiển thị và phiên đã xác minh online. Bản ghi đang gửi qua lần khởi động lại thuộc Phase 05.
+- Cần bản build Android hoặc iOS mới có SQLCipher để nghiệm thu trên thiết bị. Các ca tắt tiến trình, chế độ máy bay, kết nối lại giữa hai thiết bị và kiểm tra bản sao lưu cần được chạy trên bản build đó. [Cấu hình SQLCipher của Expo SDK 54](https://github.com/expo/expo/blob/sdk-54/docs/pages/versions/v54.0.0/sdk/sqlite.mdx#sqlcipher)
+
+## Kiểm tra đã chạy
+
+- TypeScript, ESLint và toàn bộ 1.285 test Jest của mobile đã qua. Bộ test chat và xác thực đã chạy lại sau các kiểm tra bổ sung về hết hạn phiên.
+- Bản debug Android arm64 đã build và Metro đã xuất bundle Android. Kiểm tra SQLCipher độc lập đã xác nhận tệp mã hóa, truy vấn cần khóa, tiến trình bị dừng giữa giao dịch giữ nguyên mốc đã commit và bản sao hội thoại có thể được xóa.
