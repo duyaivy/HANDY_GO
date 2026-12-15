@@ -10,6 +10,7 @@ CREATE TABLE "user_trust_service"."review_moderation_requests" (
     FOREIGN KEY ("review_id")
     REFERENCES "user_trust_service"."worker_reviews"("id")
     ON DELETE CASCADE
+    ON UPDATE CASCADE
 );
 
 CREATE INDEX "review_moderation_requests_expires_at_idx"
