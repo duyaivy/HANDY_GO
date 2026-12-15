@@ -111,9 +111,61 @@ export default function ReviewDetailModal({ id, onClose }: { id: string; onClose
           className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 [scrollbar-color:#CBD5E1_transparent] [scrollbar-width:thin] sm:px-7 sm:py-5"
         >
           {detail.isPending && (
-            <div role="status" aria-label="Đang tải chi tiết" className="space-y-3">
-              <Skeleton className="h-24 w-full rounded-xl" />
-              <Skeleton className="h-24 w-full rounded-xl" />
+            <div role="status" aria-label="Đang tải chi tiết" className="space-y-4">
+              <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <Skeleton className="h-4 w-28 rounded-md" />
+                  <Skeleton className="h-6 w-24 rounded-full" />
+                </div>
+                <div className="grid gap-3 border-t border-slate-100 pt-3 sm:grid-cols-2 sm:gap-6">
+                  {[0, 1].map((item) => (
+                    <div key={item} className="flex items-center gap-3">
+                      <Skeleton className="size-9 shrink-0 rounded-full" />
+                      <div className="space-y-1.5">
+                        <Skeleton className="h-3 w-16 rounded-md" />
+                        <Skeleton className="h-4 w-28 rounded-md" />
+                        <Skeleton className="h-3 w-24 rounded-md" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="grid grid-cols-1 gap-3 border-t border-slate-100 pt-3 sm:grid-cols-2">
+                  {[0, 1, 2, 3].map((item) => (
+                    <div key={item} className="space-y-1.5">
+                      <Skeleton className="h-3 w-24 rounded-md" />
+                      <Skeleton className="h-4 w-32 rounded-md" />
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+                <Skeleton className="h-4 w-32 rounded-md" />
+                <Skeleton className="h-4 w-28 rounded-md" />
+                <div className="grid gap-2 rounded-lg bg-slate-50 p-3 sm:grid-cols-3">
+                  {[0, 1, 2].map((item) => (
+                    <div key={item} className="space-y-1.5">
+                      <Skeleton className="h-3 w-24 rounded-md" />
+                      <Skeleton className="h-4 w-16 rounded-md" />
+                    </div>
+                  ))}
+                </div>
+                <Skeleton className="h-4 w-full rounded-md" />
+                <Skeleton className="h-4 w-4/5 rounded-md" />
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-white p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <Skeleton className="h-4 w-32 rounded-md" />
+                  <Skeleton className="h-9 w-36 rounded-lg" />
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                <Skeleton className="h-4 w-36 rounded-md" />
+                <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {[0, 1, 2, 3].map((item) => (
+                    <Skeleton key={item} className="h-10 w-full rounded-lg" />
+                  ))}
+                </div>
+              </div>
             </div>
           )}
           {detail.error && !awaitingVerification && (

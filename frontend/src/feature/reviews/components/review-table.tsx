@@ -18,8 +18,87 @@ function ReviewTime({ value }: { value: string }) {
   );
 }
 
+const SKELETON_ROWS = 5;
 const columnClass = "min-w-0 md:px-3 md:first:pl-5 md:last:pr-5";
 const cellClass = `${columnClass} align-middle md:py-4`;
+
+function ReviewSkeletonRows({
+  isHistory,
+  hasAction,
+}: {
+  isHistory: boolean;
+  hasAction: boolean;
+}) {
+  return Array.from({ length: SKELETON_ROWS }, (_, index) => (
+    <tr
+      key={`review-skeleton-${index}`}
+      aria-hidden="true"
+      className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2.5 p-4 md:table-row md:p-0"
+    >
+      {isHistory ? (
+        <>
+          <td className={cellClass}>
+            <Skeleton className="h-4 w-20 max-w-full rounded-md" />
+          </td>
+          <td className={`${cellClass} col-span-2 md:col-span-1`}>
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Skeleton className="size-9 shrink-0 rounded-full" />
+              <Skeleton className="h-4 w-24 max-w-full rounded-md" />
+            </div>
+          </td>
+        </>
+      ) : (
+        <>
+          <td className={cellClass}>
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Skeleton className="size-9 shrink-0 rounded-full" />
+              <Skeleton className="h-4 w-24 max-w-full rounded-md" />
+            </div>
+          </td>
+          <td className={cellClass}>
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Skeleton className="size-9 shrink-0 rounded-full" />
+              <Skeleton className="h-4 w-24 max-w-full rounded-md" />
+            </div>
+          </td>
+        </>
+      )}
+
+      <td className={`${cellClass} col-span-2 md:col-span-1`}>
+        <Skeleton className="h-4 w-24 max-w-full rounded-md" />
+      </td>
+
+      <td className={`${cellClass} col-span-2 md:col-span-1`}>
+        <div className="space-y-2">
+          <Skeleton className="h-4 w-28 max-w-full rounded-md" />
+          <Skeleton className="h-3.5 w-full max-w-[220px] rounded-md" />
+        </div>
+      </td>
+
+      <td className={cellClass}>
+        <div className="space-y-1.5">
+          <Skeleton className="h-4 w-20 max-w-full rounded-md" />
+          <Skeleton className="h-3 w-12 max-w-full rounded-md" />
+        </div>
+      </td>
+
+      <td className={cellClass}>
+        <div className="space-y-1.5">
+          <Skeleton className="h-7 w-24 max-w-full rounded-full" />
+          <Skeleton className="h-3 w-28 max-w-full rounded-md" />
+        </div>
+      </td>
+
+      {hasAction && (
+        <td className="text-right align-middle md:px-3 md:py-4 md:text-center">
+          <div className="flex justify-end md:justify-center">
+            <Skeleton className="size-9 rounded-lg" />
+          </div>
+        </td>
+      )}
+    </tr>
+  ));
+}
 
 interface Props {
   rows: ReviewItem[];
@@ -86,15 +165,7 @@ export default function ReviewTable({ rows, loading, updating, changingResults, 
         </thead>
         <tbody className="block divide-y divide-slate-100 text-[13px] md:table-row-group lg:text-[14px]">
           {loading ? (
-            Array.from({ length: 5 }, (_, row) => (
-              <tr key={row} aria-hidden="true" className="grid grid-cols-2 gap-3 p-4 md:table-row md:p-0">
-                {headings.map((heading, index) => (
-                  <td key={heading} className={cellClass}>
-                    <Skeleton className={index < 3 ? "h-8 w-4/5 rounded-md" : "h-5 w-4/5 rounded-full"} />
-                  </td>
-                ))}
-              </tr>
-            ))
+            <ReviewSkeletonRows isHistory={isHistory} hasAction={Boolean(onOpen)} />
           ) : rows.length === 0 ? (
             <tr className="block md:table-row">
               <td colSpan={headings.length} className="block md:table-cell">
