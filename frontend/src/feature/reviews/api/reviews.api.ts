@@ -35,7 +35,7 @@ async function withReviewTimeout<T>(
 const reviewsApi = {
   async list(query: ReviewQuery, signal: AbortSignal) {
     const { payload } = await http.get<PaginationResponse<ReviewItem> & { statusCode: number }>(
-      `${path}?${queryString.stringify(query)}`, { ...options, signal },
+      `${path}?${queryString.stringify(query, { arrayFormat: "none" })}`, { ...options, signal },
     );
     return payload;
   },

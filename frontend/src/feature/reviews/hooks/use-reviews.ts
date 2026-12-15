@@ -1,8 +1,9 @@
 
-import { keepPreviousData, queryOptions, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, keepPreviousData, queryOptions, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useAuthUser } from "@/feature/auth/component/auth-session";
 import { HttpError } from "@/shared/api/http";
+import serviceApiRequest from "@/feature/services/api/service.api";
 import reviewsApi from "../api/reviews.api";
 import { expectedModerationNote, getReviewError, moderationFields, reviewRevision } from "../review-utils";
 import type { ModerateReviewInput, ReviewModerationDraft, ReviewQuery } from "../types";
@@ -10,6 +11,20 @@ import type { ModerateReviewInput, ReviewModerationDraft, ReviewQuery } from "..
 const reviewKey = ["admin-reviews"] as const;
 const detailKey = (id: string) => [...reviewKey, "detail", id] as const;
 const moderationKey = [...reviewKey, "moderate"] as const;
+
+export function useReviewServices() {
+  return useInfiniteQuery({
+    queryKey: ["services", "review-options"],
+    initialPageParam: 1,
+    queryFn: async ({ pageParam }) => {
+      const response = await serviceApiRequest.list({ page: String(pageParam), limit: "100" });
+      return response.payload.data;
+    },
+    getNextPageParam: ({ meta }) => meta.page < meta.totalPages ? meta.page + 1 : undefined,
+    staleTime: 60_000,
+    retry: false,
+  });
+}
 
 export function useReviewListQuery(query: ReviewQuery, enabled: boolean) {
   return useQuery({

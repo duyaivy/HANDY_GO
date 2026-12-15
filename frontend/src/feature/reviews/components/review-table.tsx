@@ -1,22 +1,42 @@
-
-import { ImageIcon, Inbox, LoaderCircle, Video } from "lucide-react";
+import { Eye, Inbox, LoaderCircle } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { formatReviewDate } from "../review-utils";
 import type { ReviewItem } from "../types";
-import { ReviewRating, ReviewStatusBadge } from "./review-ui";
+import { CopyUuidValue, ReviewAvatar, ReviewRating, ReviewStatusBadge } from "./review-ui";
 
-const headings = ["Khách hàng / Thợ", "Đánh giá", "Ngày đánh giá", "Trạng thái"];
-const cellClass = "px-3 py-3 first:pl-4 last:pr-4 sm:px-4 sm:py-4 sm:first:pl-5 sm:last:pr-5";
+const dateFormat = new Intl.DateTimeFormat("vi-VN", { day: "2-digit", month: "2-digit", year: "numeric" });
+const timeFormat = new Intl.DateTimeFormat("vi-VN", { hour: "2-digit", minute: "2-digit" });
+
+function ReviewTime({ value }: { value: string }) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return (
+    <time dateTime={value}>
+      {dateFormat.format(date)}{" "}
+      <span className="text-[12px] text-slate-500 md:block">{timeFormat.format(date)}</span>
+    </time>
+  );
+}
+
+const columnClass = "min-w-0 md:px-3 md:first:pl-5 md:last:pr-5";
+const cellClass = `${columnClass} align-middle md:py-4`;
 
 interface Props {
   rows: ReviewItem[];
   loading: boolean;
   updating: boolean;
   changingResults: boolean;
-  onOpen: (id: string) => void;
+  historyRole?: "customer" | "worker";
+  onOpen?: (id: string) => void;
 }
 
-export default function ReviewTable({ rows, loading, updating, changingResults, onOpen }: Props) {
+export default function ReviewTable({ rows, loading, updating, changingResults, historyRole, onOpen }: Props) {
+  const isHistory = Boolean(historyRole);
+  const partnerHeading = historyRole === "customer" ? "Thợ" : "Khách hàng";
+  const headings = isHistory
+    ? ["Mã đơn hàng", partnerHeading, "Dịch vụ", "Đánh giá", "Ngày đánh giá", "Trạng thái"]
+    : ["Khách hàng", "Thợ", "Dịch vụ", "Đánh giá", "Ngày đánh giá", "Trạng thái", ...(onOpen ? ["Thao tác"] : [])];
+
   return (
     <div className="w-full overflow-x-auto overscroll-x-contain border-t border-slate-100 [scrollbar-color:#CBD5E1_transparent] [scrollbar-width:thin]">
       {changingResults && (
@@ -24,59 +44,174 @@ export default function ReviewTable({ rows, loading, updating, changingResults, 
           <LoaderCircle aria-hidden="true" className="size-3.5 motion-safe:animate-spin" /> Đang tải kết quả mới…
         </p>
       )}
-      <table aria-label="Danh sách đánh giá" aria-busy={loading || updating || changingResults} className="w-full min-w-[580px] table-fixed border-collapse text-left xl:min-w-0">
-        <colgroup>
-          <col className="w-[26%]" /><col className="w-[36%]" /><col className="w-[21%]" /><col className="w-[17%]" />
+      <table
+        aria-label="Danh sách đánh giá"
+        aria-busy={loading || updating || changingResults}
+        className={`block w-full border-collapse text-left md:table md:table-fixed ${isHistory ? "md:min-w-[780px]" : "md:min-w-[980px]"}`}
+      >
+        <colgroup className="hidden md:table-column-group">
+          {isHistory ? (
+            <>
+              <col className="w-[14%]" />
+              <col className="w-[19%]" />
+              <col className="w-[15%]" />
+              <col />
+              <col className="w-[13%]" />
+              <col className="w-[16%]" />
+            </>
+          ) : (
+            <>
+              <col className="w-[16%]" />
+              <col className="w-[16%]" />
+              <col className="w-[14%]" />
+              <col />
+              <col className="w-[12%]" />
+              <col className="w-[15%]" />
+              {onOpen && <col className="w-[76px]" />}
+            </>
+          )}
         </colgroup>
-        <thead className="border-b border-slate-100 bg-slate-50/70 text-[12px] font-semibold text-[#0F172A] lg:text-[13px]">
+        <thead className="sr-only md:not-sr-only border-b border-slate-100 bg-slate-50/70 text-[12px] font-semibold text-[#0F172A] lg:text-[13px]">
           <tr>
-            {headings.map((heading) => <th key={heading} scope="col" className={`${cellClass} whitespace-nowrap`}>{heading}</th>)}
+            {headings.map((heading) => (
+              <th
+                key={heading}
+                scope="col"
+                className={`whitespace-nowrap py-3.5 font-semibold ${heading === "Thao tác" ? "px-3 text-center" : columnClass}`}
+              >
+                {heading}
+              </th>
+            ))}
           </tr>
         </thead>
-        <tbody className="divide-y divide-slate-100 text-[13px] lg:text-[14px]">
+        <tbody className="block divide-y divide-slate-100 text-[13px] md:table-row-group lg:text-[14px]">
           {loading ? (
             Array.from({ length: 5 }, (_, row) => (
-              <tr key={row} aria-hidden="true">
+              <tr key={row} aria-hidden="true" className="grid grid-cols-2 gap-3 p-4 md:table-row md:p-0">
                 {headings.map((heading, index) => (
-                  <td key={heading} className={cellClass}><Skeleton className={index < 2 ? "h-8 w-4/5 rounded-md" : "h-5 w-4/5 rounded-full"} /></td>
+                  <td key={heading} className={cellClass}>
+                    <Skeleton className={index < 3 ? "h-8 w-4/5 rounded-md" : "h-5 w-4/5 rounded-full"} />
+                  </td>
                 ))}
               </tr>
             ))
           ) : rows.length === 0 ? (
-            <tr>
-              <td colSpan={headings.length}>
+            <tr className="block md:table-row">
+              <td colSpan={headings.length} className="block md:table-cell">
                 <div className="flex flex-col items-center justify-center gap-3 px-6 py-12 text-center">
                   <Inbox aria-hidden="true" size={30} strokeWidth={1.5} className="text-slate-400" />
                   <p className="text-[14px] text-slate-500">Không tìm thấy đánh giá nào</p>
                 </div>
               </td>
             </tr>
-          ) : rows.map((review) => (
-            <tr key={review.id} onClick={(event) => {
-              if (changingResults) return;
-              event.currentTarget.querySelector("button")?.focus();
-              onOpen(review.id);
-            }} className={changingResults ? "opacity-60" : "cursor-pointer transition-colors hover:bg-orange-50/40 focus-within:bg-orange-50/40"}>
-              <td className={cellClass}>
-                <button type="button" aria-haspopup="dialog" disabled={changingResults} className="block max-w-full cursor-pointer truncate rounded text-left font-medium text-[#0F172A] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FF5E14] disabled:cursor-default">
-                  <span className="sr-only">Xem đánh giá của </span>{review.customer?.fullName || "Khách hàng chưa cập nhật"}
-                </button>
-                <p className="mt-0.5 truncate text-[12px] text-[#64748B]">Thợ: {review.worker?.fullName || "Chưa cập nhật"}</p>
-              </td>
-              <td className={cellClass}>
-                <div className="flex items-center gap-2">
+          ) : rows.map((review) => {
+            const serviceLabel = review.serviceName?.trim() || "Chưa có thông tin dịch vụ";
+            const moderationText = review.moderatedByUserId ? "Đã từng kiểm duyệt" : "Chưa từng kiểm duyệt";
+            const partner = historyRole === "customer" ? review.worker : review.customer;
+            const partnerFallback = historyRole === "customer" ? "Thợ chưa cập nhật" : "Khách hàng chưa cập nhật";
+
+            return (
+              <tr
+                key={review.id}
+                onClick={(event) => {
+                  if (!onOpen || changingResults) return;
+                  event.currentTarget.querySelector("button")?.focus();
+                  onOpen(review.id);
+                }}
+                className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2.5 p-4 md:table-row md:p-0 ${
+                  changingResults
+                    ? "opacity-60"
+                    : !onOpen
+                      ? ""
+                      : "cursor-pointer transition-colors hover:bg-slate-50/60 focus-within:bg-slate-50/60"
+                }`}
+              >
+                {isHistory ? (
+                  <>
+                    <td className={cellClass}>
+                      <p className="text-[11px] font-medium text-slate-400 md:hidden">Mã đơn hàng</p>
+                      <CopyUuidValue value={review.orderId} label="Sao chép mã đơn hàng" />
+                    </td>
+                    <td className={`${cellClass} col-span-2 md:col-span-1`}>
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <ReviewAvatar person={partner} />
+                        <div className="min-w-0">
+                          <p className="text-[11px] text-slate-400 md:hidden">{partnerHeading}</p>
+                          <span className="block wrap-anywhere font-medium text-[#0F172A]">
+                            {partner?.fullName || partnerFallback}
+                          </span>
+                        </div>
+                      </div>
+                    </td>
+                  </>
+                ) : (
+                  <>
+                    <td className={cellClass}>
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <ReviewAvatar person={review.customer} />
+                        <div className="min-w-0">
+                          <p className="text-[11px] text-slate-400 md:hidden">Khách hàng</p>
+                          <span className="block wrap-anywhere font-medium text-[#0F172A]">
+                            {review.customer?.fullName || "Khách hàng chưa cập nhật"}
+                          </span>
+                        </div>
+                      </div>
+                    </td>
+                    <td className={cellClass}>
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <ReviewAvatar person={review.worker} />
+                        <div className="min-w-0">
+                          <p className="text-[11px] text-slate-400 md:hidden">Thợ</p>
+                          <span className="block wrap-anywhere font-medium text-[#0F172A]">
+                            {review.worker?.fullName || "Thợ chưa cập nhật"}
+                          </span>
+                        </div>
+                      </div>
+                    </td>
+                  </>
+                )}
+
+                <td className={`${cellClass} col-span-2 md:col-span-1`}>
+                  <span className="text-[11px] text-slate-400 md:hidden">Dịch vụ: </span>
+                  <span className="wrap-anywhere text-[13px] text-slate-700">{serviceLabel}</span>
+                </td>
+
+                <td className={`${cellClass} col-span-2 md:col-span-1`}>
                   <ReviewRating rating={review.rating} />
-                  {review.media.some((file) => file.mediaType.toLowerCase() === "image") && <ImageIcon aria-label="Có ảnh đính kèm" className="size-3.5 text-slate-400" />}
-                  {review.media.some((file) => file.mediaType.toLowerCase() === "video") && <Video aria-label="Có video đính kèm" className="size-3.5 text-slate-400" />}
-                </div>
-                <p className="mt-0.5 line-clamp-2 wrap-anywhere text-[12px] text-slate-600">{review.comment || "Không có nhận xét"}</p>
-              </td>
-              <td className={`${cellClass} text-[12px] text-slate-600 tabular-nums sm:text-[13px]`}>
-                <time dateTime={review.createdAt}>{formatReviewDate(review.createdAt)}</time>
-              </td>
-              <td className={cellClass}><ReviewStatusBadge status={review.status} /></td>
-            </tr>
-          ))}
+                  <p className={`mt-1 ${isHistory ? "line-clamp-3" : "line-clamp-2"} wrap-anywhere text-[13px] leading-5 text-slate-600`}>
+                    {review.comment || "Không có nhận xét"}
+                  </p>
+                </td>
+
+                <td className={`${cellClass} text-[12px] text-slate-600 tabular-nums sm:text-[13px]`}>
+                  <ReviewTime value={review.createdAt} />
+                </td>
+
+                <td className={cellClass}>
+                  <div className="flex flex-col items-start gap-1">
+                    <ReviewStatusBadge status={review.status} />
+                    <span className="text-[11px] text-slate-500">{moderationText}</span>
+                  </div>
+                </td>
+
+                {onOpen && (
+                  <td className="text-right align-middle md:px-3 md:py-4 md:text-center">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-lg"
+                      aria-label={`Xem đánh giá của ${review.customer?.fullName || "khách hàng"}`}
+                      aria-haspopup="dialog"
+                      disabled={changingResults}
+                      className="cursor-pointer text-slate-500 hover:bg-orange-50 hover:text-[#FF5E14] focus-visible:ring-orange-200"
+                    >
+                      <Eye aria-hidden="true" className="size-4" />
+                    </Button>
+                  </td>
+                )}
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

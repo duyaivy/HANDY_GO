@@ -1,48 +1,11 @@
-
 "use client";
 
-import { useEffect, useState } from "react";
-import { useReviewListQuery } from "../hooks/use-reviews";
-import { getReviewError } from "../review-utils";
-import type { ReviewFilters } from "../types";
+import { useState } from "react";
 import ReviewDetailModal from "./review-detail-modal";
-import ReviewFilterPanel from "./review-filters";
-import ReviewPagination from "./review-pagination";
-import ReviewTable from "./review-table";
-import { ReviewError } from "./review-ui";
-
-const defaultFilters: ReviewFilters = { sortBy: "newest" };
-const pageSize = 10;
+import ReviewList from "./review-list";
 
 export default function ReviewManagement() {
-  const [filters, setFilters] = useState<ReviewFilters>(defaultFilters);
-  const [search, setSearch] = useState("");
-  const [searchTerm, setSearchTerm] = useState("");
-  const [page, setPage] = useState(1);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const trimmedSearch = search.trim();
-  const isDebouncing = trimmedSearch !== searchTerm;
-
-  useEffect(() => {
-    if (!isDebouncing) return;
-    const timer = window.setTimeout(() => setSearchTerm(trimmedSearch), 300);
-    return () => window.clearTimeout(timer);
-  }, [trimmedSearch, isDebouncing]);
-
-  const list = useReviewListQuery({ ...filters, page, limit: pageSize, search: searchTerm || undefined }, !isDebouncing);
-  const meta = list.data?.meta;
-  const lastPage = Math.max(1, meta?.totalPages ?? 1);
-  const outOfRange = !isDebouncing && !list.isPlaceholderData && list.isSuccess && meta?.page === page && page > lastPage;
-  const changingResults = isDebouncing || list.isPlaceholderData || outOfRange;
-  if (outOfRange) setPage(lastPage);
-
-  function reset() {
-    setFilters(defaultFilters);
-    setSearch("");
-    setSearchTerm("");
-    setPage(1);
-  }
-
   return (
     <div className="w-full min-w-0 space-y-4 font-['Inter',sans-serif] leading-[1.6] text-[#0F172A] antialiased">
       <header>
@@ -50,18 +13,7 @@ export default function ReviewManagement() {
         <p className="mt-1 text-[14px] text-[#64748B]">Theo dõi và kiểm duyệt đánh giá của khách hàng về chất lượng dịch vụ.</p>
       </header>
 
-      <section className="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-        <ReviewFilterPanel filters={filters} search={search} onReset={reset} onSearch={(value) => {
-          setSearch(value);
-          if (value.trim() !== trimmedSearch) setPage(1);
-        }} onChange={(change) => {
-          setFilters((previous) => ({ ...previous, ...change }));
-          setPage(1);
-        }} />
-        {list.error && <ReviewError message={getReviewError(list.error, "Không thể tải danh sách đánh giá.")} onRetry={() => void list.refetch()} />}
-        {(!list.error || list.data) && <ReviewTable rows={list.data?.data ?? []} loading={list.isPending || outOfRange} updating={list.isFetching} changingResults={changingResults} onOpen={setSelectedId} />}
-        {meta && !outOfRange && <ReviewPagination meta={meta} pending={changingResults} onPage={setPage} />}
-      </section>
+      <ReviewList onOpen={setSelectedId} />
       {selectedId && <ReviewDetailModal key={selectedId} id={selectedId} onClose={() => setSelectedId(null)} />}
     </div>
   );

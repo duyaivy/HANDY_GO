@@ -21,14 +21,14 @@ function Attachment({ file, number }: { file: ReviewMedia; number: number }) {
     return <p className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-[13px] text-slate-500">Không thể tải {video ? "video" : "ảnh"} đính kèm.</p>;
   }
   if (video) {
-    return <video src={url} poster={safeUrl(file.thumbnailUrl)} controls playsInline preload="metadata" aria-label={`Video đính kèm ${number}`} onError={() => setFailed(true)} className="max-h-72 w-full rounded-xl bg-slate-950" />;
+    return <video src={url} poster={safeUrl(file.thumbnailUrl)} controls playsInline preload="metadata" aria-label={`Video đính kèm ${number}`} onError={() => setFailed(true)} className="h-32 w-full rounded-xl bg-slate-950" />;
   }
 
   return (
     <a href={url} target="_blank" rel="noopener noreferrer" aria-label={`Mở ảnh đính kèm ${number} ở thẻ mới`} className="block overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
       {/* Review attachments can contain remote URLs and are displayed at their original aspect ratio. */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src={url} alt={`Ảnh đính kèm ${number}`} loading="lazy" onError={() => setFailed(true)} className="h-44 w-full object-contain" />
+      <img src={url} alt={`Ảnh đính kèm ${number}`} loading="lazy" onError={() => setFailed(true)} className="h-32 w-full object-contain" />
     </a>
   );
 }

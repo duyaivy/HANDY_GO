@@ -1,10 +1,10 @@
-
 import { useState, type FormEvent } from "react";
 import { AlertTriangle } from "lucide-react";
+import { Textarea } from "@/components/ui/textarea";
 import { useReviewModeration } from "../hooks/use-reviews";
 import { getReviewError, MODERATION_REASONS, reviewRevision } from "../review-utils";
 import type { ModerationReason, ReviewItem, ReviewModerationDraft, ReviewStatus } from "../types";
-import { fieldClass, primaryButtonClass, ReviewSelect } from "./review-ui";
+import { primaryButtonClass, ReviewSelect } from "./review-ui";
 
 const statusOptions = {
   published: "Công khai / Khôi phục",
@@ -60,7 +60,7 @@ export default function ReviewModerationForm({ review, moderation, unavailable }
   }
 
   return (
-    <form onSubmit={handleSubmit} noValidate className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+    <form onSubmit={handleSubmit} noValidate className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
       <h3 className="text-[14px] font-semibold text-slate-900">Kiểm duyệt đánh giá</h3>
       {unverified ? (
         <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[13px] text-amber-900">
@@ -68,14 +68,14 @@ export default function ReviewModerationForm({ review, moderation, unavailable }
           {unverified.result === "failed" && <p>Không thể kiểm tra kết quả. Hãy thử lại khi kết nối ổn định.</p>}
           {unverified.result === "unchanged" && <p>Yêu cầu trước vẫn có thể đang xử lý. Hãy kiểm tra lại sau.</p>}
           {unverified.result === "different" && <p>Dữ liệu hiện tại chưa khớp với yêu cầu đã gửi.</p>}
-          <button type="button" disabled={checking} onClick={moderation.verify} className="font-semibold underline disabled:opacity-50">
+          <button type="button" disabled={checking} onClick={moderation.verify} className="cursor-pointer font-semibold underline disabled:opacity-50">
             {checking ? "Đang kiểm tra kết quả…" : "Kiểm tra lại kết quả"}
           </button>
         </div>
       ) : changed ? (
         <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[13px] text-amber-900">
           <p role="status">Đánh giá đã thay đổi trong lúc bạn nhập. Hãy xem lại chi tiết trước khi xác nhận.</p>
-          <button type="button" disabled={disabled} onClick={() => setBaseline(revision)} className="font-semibold underline disabled:opacity-50">
+          <button type="button" disabled={disabled} onClick={() => setBaseline(revision)} className="cursor-pointer font-semibold underline disabled:opacity-50">
             Tôi đã kiểm tra đánh giá mới
           </button>
         </div>
@@ -83,31 +83,64 @@ export default function ReviewModerationForm({ review, moderation, unavailable }
         <p role="status" className="text-[13px] text-emerald-700">Trạng thái yêu cầu đã được ghi nhận.</p>
       )}
       {unavailable && !unverified && <p role="status" className="text-[13px] text-slate-500">Cần tải chi tiết mới nhất để kiểm duyệt.</p>}
-      <ReviewSelect label="Trạng thái mới" value={status} disabled={disabled} onChange={(event) => {
-        const selected = event.target.value as ReviewStatus | "";
-        moderation.resetError();
-        setBaseline((previous) => previous ?? revision);
-        setDraft((previous) => ({ ...previous, status: selected }));
-      }}>
-        <option value="">Chọn trạng thái</option>
-        {(Object.keys(statusOptions) as ReviewStatus[]).map((value) => (
-          <option key={value} value={value}>
-            {statusOptions[value]}{value === review?.status ? " (hiện tại)" : ""}
-          </option>
-        ))}
-      </ReviewSelect>
+      <fieldset disabled={disabled} className="space-y-2">
+        <legend className="text-[12px] font-medium text-slate-600">Trạng thái mới</legend>
+        <div role="radiogroup" aria-label="Trạng thái mới" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {(Object.keys(statusOptions) as ReviewStatus[]).map((value) => {
+            const selected = status === value;
+            return (
+              <label
+                key={value}
+                className={`flex items-center gap-2.5 rounded-lg border bg-white px-3 py-2 text-[13px] transition-colors ${
+                  disabled
+                    ? "cursor-not-allowed border-slate-200 text-slate-400 opacity-60"
+                    : selected
+                      ? "cursor-pointer border-[#FF5E14] bg-orange-50/40 font-medium text-slate-900"
+                      : "cursor-pointer border-slate-200 text-slate-700 hover:border-slate-300"
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="review-status"
+                  value={value}
+                  checked={selected}
+                  onChange={() => {
+                    moderation.resetError();
+                    setBaseline((previous) => previous ?? revision);
+                    setDraft((previous) => ({ ...previous, status: value }));
+                  }}
+                  className="size-4 shrink-0 cursor-pointer accent-[#FF5E14] disabled:cursor-not-allowed"
+                />
+                <span>
+                  {statusOptions[value]}
+                  {value === review?.status ? " (hiện tại)" : ""}
+                </span>
+              </label>
+            );
+          })}
+        </div>
+      </fieldset>
       {status && (
         <>
-          <ReviewSelect label="Phân loại lý do (tùy chọn)" value={reasonType} disabled={disabled} onChange={(event) => {
-            const selected = event.target.value as ModerationReason | "";
-            setDraft((previous) => ({ ...previous, reasonType: selected }));
-          }}>
+          <ReviewSelect
+            label="Phân loại lý do (tùy chọn)"
+            value={reasonType}
+            disabled={disabled}
+            onChange={(event) => {
+              const selected = event.target.value as ModerationReason | "";
+              setDraft((previous) => ({ ...previous, reasonType: selected }));
+            }}
+          >
             <option value="">Chọn lý do</option>
-            {Object.entries(MODERATION_REASONS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            {Object.entries(MODERATION_REASONS).map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
           </ReviewSelect>
           <div>
-            <label htmlFor="review-moderation-note" className="mb-1 block text-[12px] font-medium text-slate-600">Ghi chú kiểm duyệt</label>
-            <textarea
+            <label htmlFor="review-moderation-note" className="mb-1 block text-[12px] font-medium text-slate-600">
+              Ghi chú kiểm duyệt
+            </label>
+            <Textarea
               id="review-moderation-note"
               rows={3}
               maxLength={noteLimit}
@@ -121,11 +154,13 @@ export default function ReviewModerationForm({ review, moderation, unavailable }
                 setDraft((previous) => ({ ...previous, note: value }));
               }}
               placeholder={noteRequired ? "Nhập ghi chú bắt buộc" : "Ghi chú (tùy chọn)"}
-              className={`${fieldClass} block min-h-20 resize-y py-2`}
+              className="min-h-20 resize-y rounded-xl border-slate-200 bg-white px-3 py-2 text-[13px] text-[#0F172A] placeholder:text-slate-400 focus-visible:border-[#FF5E14] focus-visible:ring-1 focus-visible:ring-[#FF5E14] md:text-[13px]"
             />
             <div className="mt-1 flex justify-between gap-2 text-[12px]">
               {noteError && <p id="review-note-error" className="text-red-600">{noteError}</p>}
-              <p id="review-note-count" className="ml-auto shrink-0 text-slate-500">{note.length.toLocaleString("vi-VN")} / 1.000</p>
+              <p id="review-note-count" className="ml-auto shrink-0 text-slate-500">
+                {note.length.toLocaleString("vi-VN")} / 1.000
+              </p>
             </div>
           </div>
           {status === "removed" && (
@@ -141,7 +176,7 @@ export default function ReviewModerationForm({ review, moderation, unavailable }
       )}
       <div className="flex justify-end">
         <button type="submit" className={primaryButtonClass} disabled={disabled || changed || !status || Boolean(noteError)}>
-          {moderation.pending ? "Đang kiểm duyệt…" : "Xác nhận"}
+          {moderation.pending ? "Đang kiểm duyệt…" : "Lưu kiểm duyệt"}
         </button>
       </div>
     </form>

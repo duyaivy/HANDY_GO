@@ -10,11 +10,9 @@ export type SuspiciousFlag =
   | "rating_text_mismatch" | "possible_seeding" | "contains_contact_or_link" | "gibberish_or_spam";
 
 export interface ReviewFilters {
-  status?: ReviewStatus;
-  rating?: number;
-  sentiment?: ReviewSentiment;
-  hasMedia?: boolean;
-  isEdited?: boolean;
+  status?: ReviewStatus[];
+  rating?: number[];
+  serviceId?: string[];
   isModerated?: boolean;
   sortBy: ReviewSort;
 }
@@ -23,6 +21,8 @@ export interface ReviewQuery extends ReviewFilters {
   page: number;
   limit: number;
   search?: string;
+  customerUserId?: string;
+  workerUserId?: string;
 }
 
 export interface ReviewAnalysis {
@@ -55,6 +55,8 @@ export interface ReviewMedia {
 export interface ReviewItem {
   id: string;
   orderId: string;
+  serviceId?: string | null;
+  serviceName?: string | null;
   customerUserId: string;
   workerUserId: string;
   customer: ReviewPerson | null;

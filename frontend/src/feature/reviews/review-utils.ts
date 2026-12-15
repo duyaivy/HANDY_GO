@@ -42,6 +42,17 @@ const dateTime = new Intl.DateTimeFormat("vi-VN", {
   timeStyle: "short",
 });
 
+export const SORT_OPTIONS = {
+  newest: { label: "Mới nhất", trigger: "↓ Mới nhất" },
+  oldest: { label: "Cũ nhất", trigger: "↑ Cũ nhất" },
+  highest_rating: { label: "Sao cao nhất", trigger: "↓ Sao cao nhất" },
+  lowest_rating: { label: "Sao thấp nhất", trigger: "↑ Sao thấp nhất" },
+} as const;
+
+export function shortUuid(value: string) {
+  return value.length > 12 ? `${value.slice(0, 8)}…` : value;
+}
+
 export function formatReviewDate(value: string) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : dateTime.format(date);
@@ -73,6 +84,7 @@ export function splitModerationNote(note: string | null) {
 
 export function reviewRevision(review: ReviewItem) {
   return JSON.stringify([
+    review.serviceId, review.serviceName, review.customerUserId, review.workerUserId,
     review.updatedAt, review.status, review.rating, review.comment, review.isEdited, review.editedAt,
     review.attitudeRating, review.qualityRating, review.speedRating,
     review.moderatedByUserId, review.moderationNote,

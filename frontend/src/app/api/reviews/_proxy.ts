@@ -2,7 +2,7 @@
 import { cookies } from "next/headers";
 
 const queryKeys = [
-  "page", "limit", "search", "status", "rating", "sentiment",
+  "serviceId", "customerUserId", "workerUserId", "page", "limit", "search", "status", "rating", "sentiment",
   "hasMedia", "isEdited", "isModerated", "sortBy",
 ];
 
@@ -49,8 +49,9 @@ export async function proxyReview(
     const url = new URL(`${endpoint.replace(/\/+$/, "")}/admin/reviews${path}`);
     if (!path) {
       for (const key of queryKeys) {
-        const value = incoming.searchParams.get(key);
-        if (value !== null) url.searchParams.set(key, value);
+        for (const value of incoming.searchParams.getAll(key)) {
+          url.searchParams.append(key, value);
+        }
       }
     }
     const result = await fetch(url, {

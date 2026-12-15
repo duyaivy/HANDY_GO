@@ -13,7 +13,7 @@ const id = "00000000-0000-4000-8000-000000000001";
 const detailPath = `/api/reviews/${id}`;
 const imageUrl = "https://res.cloudinary.com/handy/image/upload/review.jpg";
 const review = {
-  id, orderId: "order-1", customerUserId: "customer-1", workerUserId: "worker-1",
+  id, serviceName: "Sửa điện", serviceId: "s1", orderId: "order-1", customerUserId: "customer-1", workerUserId: "worker-1",
   customer: { id: "customer-1", fullName: "Khách Hàng", avatarUrl: null },
   worker: { id: "worker-1", fullName: "Thợ Sửa", avatarUrl: null },
   rating: 5, comment: "Thợ đến trễ", sentiment: "positive", status: "published",
@@ -49,6 +49,7 @@ const ok = (data: unknown) => Response.json({ statusCode: 200, data });
 const error = (status: number) => Response.json({ message: "Lỗi từ Backend" }, { status });
 
 beforeEach(() => {
+  vi.stubEnv("NEXT_PUBLIC_API_ENDPOINT", "http://localhost/api/v1");
   current = { ...review };
   detailError = analysisError = listError = 0;
   empty = false;
@@ -57,6 +58,9 @@ beforeEach(() => {
   patchFailure = undefined;
   requests.mockReset().mockImplementation(async (input, init) => {
     const url = new URL(String(input), "http://localhost");
+    if (url.pathname.endsWith("/services")) return ok({
+      data: [{ id: "s1", name: "Sửa điện" }, { id: "s2", name: "Sửa nước" }], meta: { page: 1, totalPages: 1 },
+    });
     if (url.pathname === "/api/reviews/analyze") return analysisError ? error(analysisError) : ok(analysis);
     if (url.pathname === detailPath) return detailReply ?? (detailError ? error(detailError) : ok({ ...current, workerProfile: null }));
     if (url.pathname === `${detailPath}/moderate`) {
@@ -70,10 +74,11 @@ beforeEach(() => {
     if (listError) return error(listError);
     if (url.searchParams.has("status") && filteredReply) return filteredReply;
     const page = Number(url.searchParams.get("page"));
+    const limit = Number(url.searchParams.get("limit"));
     return Response.json({
       statusCode: 200,
       data: empty ? [] : [current],
-      meta: { total: empty ? 0 : 27, page, limit: 10, totalPages: empty ? 0 : 3 },
+      meta: { total: empty ? 0 : 27, page, limit, totalPages: empty ? 0 : Math.ceil(27 / limit) },
     });
   });
   vi.stubGlobal("fetch", requests);
@@ -83,6 +88,7 @@ afterEach(() => {
   onlineManager.setOnline(true);
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 function mount(client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } })) {
@@ -109,13 +115,20 @@ function select(label: string, value: string) {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
 
+async function choose(label: string, ...options: string[]) {
+  const trigger = screen.getByRole("button", { name: label });
+  await userEvent.click(trigger);
+  for (const name of options) fireEvent.click(await screen.findByRole("checkbox", { name }));
+  await userEvent.keyboard("{Escape}");
+}
+
 async function enterDraft(dialog: ReturnType<typeof within>, status = "flagged", note = "  Ghi chú đang nhập  ") {
-  const select = await dialog.findByLabelText("Trạng thái mới");
+  const select = await dialog.findByLabelText(/Đánh dấu nghi vấn/);
   await waitFor(() => expect(select).toBeEnabled());
-  fireEvent.change(select, { target: { value: status } });
+  fireEvent.click(dialog.getByDisplayValue(status));
   fireEvent.change(dialog.getByLabelText("Phân loại lý do (tùy chọn)"), { target: { value: "spam_seeding" } });
   fireEvent.change(dialog.getByLabelText("Ghi chú kiểm duyệt"), { target: { value: note } });
-  return dialog.getByRole("button", { name: "Xác nhận" });
+  return dialog.getByRole("button", { name: "Lưu kiểm duyệt" });
 }
 
 const countPatch = () => requests.mock.calls.filter(([, options]) => options?.method === "PATCH").length;
@@ -127,15 +140,48 @@ function deferredReply() {
 }
 
 describe("Quản lý đánh giá", () => {
-  it("hiển thị đúng bốn cột và ô tìm kiếm trên trang danh sách", async () => {
+  it.each([
+    ["Xem đánh giá đã viết", "customerUserId", "customer-1"],
+    ["Xem đánh giá đã nhận", "workerUserId", "worker-1"],
+  ])("giữ bản nháp khi %s", async (action, key, userId) => {
+    mount();
+    await screen.findByText("Thợ đến trễ");
+    fireEvent.click(screen.getByLabelText("Trang sau"));
+    await waitFor(() => expect(screen.getByLabelText("Trang 2")).toHaveAttribute("aria-current"));
+    const dialog = await openReview();
+    await enterDraft(dialog);
+    fireEvent.click(dialog.getByText(action));
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    const historyTable = await dialog.findByRole("table");
+    const expectedPartner = key === "customerUserId" ? "Thợ" : "Khách hàng";
+    expect(within(historyTable).getAllByRole("columnheader").map((item) => item.textContent))
+      .toEqual(["Mã đơn hàng", expectedPartner, "Dịch vụ", "Đánh giá", "Ngày đánh giá", "Trạng thái"]);
+    await dialog.findByRole("row", { name: new RegExp(key === "customerUserId" ? "Thợ Sửa" : "Khách Hàng") });
+    expect(latestListQuery()).toMatchObject({ [key]: userId, page: "1" });
+    fireEvent.click(dialog.getByLabelText("Trang sau"));
+    await waitFor(() => expect(latestListQuery().page).toBe("2"));
+    await choose("Số sao", "4 sao");
+    expect(latestListQuery()).toMatchObject({ [key]: userId, page: "1", rating: "4" });
+    fireEvent.click(dialog.getByText("Quay lại chi tiết"));
+    expect(dialog.getByLabelText("Ghi chú kiểm duyệt")).toHaveValue("  Ghi chú đang nhập  ");
+    expect(dialog.getByDisplayValue("flagged")).toBeChecked();
+    fireEvent.click(dialog.getByText("Đóng"));
+    expect(screen.getByLabelText("Trang 2")).toHaveAttribute("aria-current");
+  });
+
+  it("hiển thị đúng bảy cột, nút sắp xếp mặc định và ô tìm kiếm trên trang danh sách", async () => {
     mount();
     const table = await screen.findByRole("table");
     expect(within(table).getAllByRole("columnheader").map((item) => item.textContent))
-      .toEqual(["Khách hàng / Thợ", "Đánh giá", "Ngày đánh giá", "Trạng thái"]);
+      .toEqual(["Khách hàng", "Thợ", "Dịch vụ", "Đánh giá", "Ngày đánh giá", "Trạng thái", "Thao tác"]);
     expect(await screen.findByText("Thợ đến trễ")).toBeVisible();
+    expect(screen.getByText("Sửa điện")).toBeVisible();
     expect(screen.getByText("Thợ Sửa", { exact: false })).toBeVisible();
+    expect(within(table).getByText("Chưa từng kiểm duyệt")).toBeVisible();
+    expect(screen.getByRole("button", { name: "↓ Mới nhất" })).toBeVisible();
     expect(screen.getByRole("searchbox", { name: "Tìm kiếm" })).toBeVisible();
-    expect(screen.getByText("Hiển thị 1–10 trong 27 đánh giá")).toBeVisible();
+    expect(screen.getByText("· Tổng 27 đánh giá")).toBeVisible();
+    expect(screen.getByLabelText("Số dòng/trang")).toHaveValue("10");
     expect(screen.queryByRole("region", { name: "Thống kê đánh giá" })).not.toBeInTheDocument();
   });
 
@@ -144,27 +190,31 @@ describe("Quản lý đánh giá", () => {
     await screen.findByText("Thợ đến trễ");
     fireEvent.click(screen.getByRole("button", { name: "Trang sau" }));
     await waitFor(() => expect(latestListQuery().page).toBe("2"));
-    select("Trạng thái", "flagged");
-    select("Số sao", "5");
-    select("Cảm xúc theo số sao", "positive");
-    select("Sắp xếp", "highest_rating");
-    fireEvent.click(screen.getByText("Bộ lọc mở rộng"));
-    select("Đính kèm", "false");
-    select("Đã chỉnh sửa", "true");
-    select("Đã kiểm duyệt", "false");
-    await waitFor(() => expect(latestListQuery()).toEqual({
-      page: "1", limit: "10", status: "flagged", rating: "5", sentiment: "positive",
-      sortBy: "highest_rating", hasMedia: "false", isEdited: "true", isModerated: "false",
-    }));
+    await waitFor(() => expect(screen.getByLabelText("Số dòng/trang")).toBeEnabled());
+    select("Số dòng/trang", "50");
+    select("Kiểm duyệt", "false");
+    await choose("Dịch vụ", "Sửa điện", "Sửa nước");
+    await choose("Số sao", "5 sao", "3 sao");
+    await choose("Trạng thái", "Nghi vấn", "Đã ẩn");
+    fireEvent.click(screen.getByRole("button", { name: "↓ Mới nhất" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Sao cao nhất" }));
+    const params = new URL(String(requests.mock.calls.at(-1)?.[0]), "http://localhost").searchParams;
+    expect(params.getAll("serviceId")).toEqual(["s1", "s2"]);
+    expect(params.getAll("status")).toEqual(["flagged", "hidden"]);
+    expect(params.getAll("rating")).toEqual(["5", "3"]);
+    expect(latestListQuery()).toMatchObject({ page: "1", limit: "50", isModerated: "false", sortBy: "highest_rating" });
+    expect(screen.getByRole("button", { name: "↓ Sao cao nhất" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Xóa 3 sao" }));
+    expect(latestListQuery().rating).toBe("5");
     fireEvent.click(screen.getByRole("button", { name: "Đặt lại bộ lọc" }));
-    await waitFor(() => expect(latestListQuery()).toEqual({ page: "1", limit: "10", sortBy: "newest" }));
+    await waitFor(() => expect(latestListQuery()).toEqual({ page: "1", limit: "50", sortBy: "newest" }));
   });
 
   it("hiển thị danh sách trống và khóa phân trang khi không có kết quả", async () => {
     empty = true;
     mount();
     expect(await screen.findByText("Không tìm thấy đánh giá nào")).toBeVisible();
-    expect(screen.getByText("0 đánh giá")).toBeVisible();
+    expect(screen.getByText("· Tổng 0 đánh giá")).toBeVisible();
     expect(screen.getByRole("button", { name: "Trang sau" })).toBeDisabled();
   });
 
@@ -173,11 +223,11 @@ describe("Quản lý đánh giá", () => {
     const row = await screen.findByRole("row", { name: /Khách Hàng/ });
     const deferred = deferredReply();
     filteredReply = deferred.promise;
-    select("Trạng thái", "published");
+    await choose("Trạng thái", "Công khai");
     const button = within(row).getByRole("button");
     expect(button).toBeDisabled();
     fireEvent.click(row);
-    await userEvent.keyboard("{Enter}");
+    fireEvent.keyDown(button, { key: "Enter" });
     expect(screen.queryByRole("dialog")).toBeNull();
     deferred.finish(Response.json({ data: [current], meta: { total: 1, page: 1, limit: 10, totalPages: 1 } }));
     await waitFor(() => expect(button).toBeEnabled());
@@ -188,7 +238,7 @@ describe("Quản lý đánh giá", () => {
 
     const failing = deferredReply();
     filteredReply = failing.promise;
-    select("Trạng thái", "flagged");
+    await choose("Trạng thái", "Nghi vấn");
     failing.finish(error(503));
     expect(await screen.findByText("Lỗi từ Backend")).toBeVisible();
     expect(screen.queryByRole("row", { name: /Khách Hàng/ })).toBeNull();
@@ -197,17 +247,17 @@ describe("Quản lý đánh giá", () => {
   it("khóa chi tiết cache khi mở lại, kể cả fetch lỗi hoặc bị tạm dừng khi offline", async () => {
     const { client } = mount();
     const first = await openReview();
-    const firstStatus = await first.findByLabelText("Trạng thái mới");
+    const firstStatus = await first.findByLabelText("Đánh dấu nghi vấn");
     await waitFor(() => expect(firstStatus).toBeEnabled());
     fireEvent.click(first.getByRole("button", { name: "Đóng chi tiết" }));
 
     const deferred = deferredReply();
     detailReply = deferred.promise;
     const second = await openReview();
-    expect(second.getByLabelText("Trạng thái mới")).toBeDisabled();
+    expect(second.getByLabelText("Đánh dấu nghi vấn")).toBeDisabled();
     deferred.finish(error(503));
     expect(await second.findByRole("button", { name: "Thử lại" })).toBeEnabled();
-    expect(second.getByLabelText("Trạng thái mới")).toBeDisabled();
+    expect(second.getByLabelText("Đánh dấu nghi vấn")).toBeDisabled();
     fireEvent.click(second.getByRole("button", { name: "Đóng chi tiết" }));
 
     await act(async () => {
@@ -216,9 +266,9 @@ describe("Quản lý đánh giá", () => {
     });
     detailReply = undefined;
     const offline = await openReview();
-    expect(offline.getByLabelText("Trạng thái mới")).toBeDisabled();
+    expect(offline.getByLabelText("Đánh dấu nghi vấn")).toBeDisabled();
     await act(async () => onlineManager.setOnline(true));
-    await waitFor(() => expect(offline.getByLabelText("Trạng thái mới")).toBeEnabled());
+    await waitFor(() => expect(offline.getByLabelText("Đánh dấu nghi vấn")).toBeEnabled());
   });
 
   it("giữ bản nháp qua refetch và yêu cầu xem lại nếu Backend trả nội dung mới", async () => {
@@ -231,7 +281,7 @@ describe("Quản lý đánh giá", () => {
     await act(async () => { await client.invalidateQueries(); });
     expect(await dialog.findByText("Khách vừa sửa nhận xét")).toBeVisible();
     expect(confirm).toBeDisabled();
-    expect(dialog.getByLabelText("Trạng thái mới")).toHaveValue("flagged");
+    expect(dialog.getByLabelText("Đánh dấu nghi vấn")).toBeChecked();
     expect(dialog.getByLabelText("Phân loại lý do (tùy chọn)")).toHaveValue("spam_seeding");
     expect(dialog.getByLabelText("Ghi chú kiểm duyệt")).toHaveValue("  Ghi chú đang nhập  ");
     fireEvent.click(dialog.getByRole("button", { name: "Tôi đã kiểm tra đánh giá mới" }));
@@ -274,17 +324,34 @@ describe("Quản lý đánh giá", () => {
     expect(latestListQuery()).toMatchObject({ page: "1", search: "thợ sửa" });
   });
 
-  it("mở chi tiết bằng bàn phím và hiển thị ảnh, video cùng trạng thái lỗi media", async () => {
+  it("mở chi tiết bằng bàn phím, rút gọn UUID đơn hàng để sao chép và mặc định thu gọn lịch sử kiểm duyệt", async () => {
+    const fullOrderId = "550e8400-e29b-41d4-a716-446655440000";
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    current = { ...current, orderId: fullOrderId };
     mount();
     const dialog = await openReview(true);
     expect(await dialog.findByText("Thợ đến trễ")).toBeVisible();
-    expect(dialog.getByText("Công khai")).toBeVisible();
-    expect(dialog.getByText("order-1")).toBeVisible();
+    expect(dialog.getAllByText("Công khai").length).toBeGreaterThan(0);
+    expect(dialog.getByText("550e8400…")).toBeVisible();
+    fireEvent.click(dialog.getByRole("button", { name: `Sao chép mã đơn hàng ${fullOrderId}` }));
+    expect(writeText).toHaveBeenCalledWith(fullOrderId);
     expect(dialog.getByText("Đã chỉnh sửa")).toBeVisible();
+    const details = dialog.getByText("Kiểm duyệt gần nhất").closest("details");
+    expect(details).not.toHaveAttribute("open");
     expect(dialog.getByRole("img", { name: "Ảnh đính kèm 1" })).toHaveAttribute("src", imageUrl);
     expect(dialog.getByLabelText("Video đính kèm 2")).toHaveAttribute("controls");
     fireEvent.error(dialog.getByRole("img", { name: "Ảnh đính kèm 1" }));
     expect(dialog.getByText("Không thể tải ảnh đính kèm.")).toBeVisible();
+  });
+
+  it("không tự hiện kết quả phân tích trước khi Admin bấm và hiển thị tên dự phòng khi thiếu dịch vụ", async () => {
+    detailReply = Promise.resolve(ok({ ...current, serviceId: null, serviceName: null, analysis }));
+    mount();
+    const dialog = await openReview();
+    expect(await dialog.findByText("Chưa có thông tin dịch vụ")).toBeVisible();
+    expect(dialog.queryByText("Số sao mâu thuẫn với nội dung")).toBeNull();
+    expect(requests.mock.calls.some(([url]) => url === "/api/reviews/analyze")).toBe(false);
   });
 
   it("chỉ phân tích theo yêu cầu và hiển thị dấu hiệu mà API trả về", async () => {
@@ -314,12 +381,12 @@ describe("Quản lý đánh giá", () => {
   it("xác thực trạng thái, cảnh báo gỡ bỏ và chỉ gửi ghi chú hợp lệ", async () => {
     mount();
     const dialog = await openReview();
-    const status = await dialog.findByLabelText("Trạng thái mới");
-    const confirm = dialog.getByRole("button", { name: "Xác nhận" });
-    expect(status).toHaveValue("");
+    const status = await dialog.findByLabelText("Đánh dấu nghi vấn");
+    const confirm = dialog.getByRole("button", { name: "Lưu kiểm duyệt" });
+    expect(status).not.toBeChecked();
     expect(confirm).toBeDisabled();
     expect(dialog.queryByLabelText("Ghi chú kiểm duyệt")).toBeNull();
-    fireEvent.change(status, { target: { value: "removed" } });
+    fireEvent.click(dialog.getByDisplayValue("removed"));
     expect(dialog.getByText(/sẽ được gỡ khỏi hiển thị công khai/)).toBeVisible();
     const note = dialog.getByLabelText("Ghi chú kiểm duyệt");
     expect(note).toHaveAttribute("maxlength", "1000");
@@ -337,9 +404,9 @@ describe("Quản lý đánh giá", () => {
     mount();
     const table = within(screen.getByRole("table"));
     const dialog = await openReview();
-    fireEvent.change(await dialog.findByLabelText("Trạng thái mới"), { target: { value: "hidden" } });
+    fireEvent.click(await dialog.findByDisplayValue("hidden"));
     fireEvent.change(dialog.getByLabelText("Ghi chú kiểm duyệt"), { target: { value: "  Đã đối chiếu  " } });
-    const confirm = dialog.getByRole("button", { name: "Xác nhận" });
+    const confirm = dialog.getByRole("button", { name: "Lưu kiểm duyệt" });
     fireEvent.click(confirm);
     fireEvent.click(confirm);
     await waitFor(() => expect(confirm).toBeDisabled());
@@ -352,6 +419,7 @@ describe("Quản lý đánh giá", () => {
     current = { ...current, status: "hidden", moderatedByUserId: "admin-1", moderationNote: "[spam_seeding]Đã đối chiếu" };
     finish(ok(current));
     await waitFor(() => expect(dialog.getAllByText("Đã ẩn").length).toBeGreaterThan(0));
+    fireEvent.click(dialog.getByText("Kiểm duyệt gần nhất"));
     expect(await dialog.findByText("Đã đối chiếu")).toBeVisible();
     expect(dialog.getByText("Spam, seeding, buff sao")).toBeVisible();
     expect(await table.findByText("Đã ẩn")).toBeInTheDocument();
@@ -361,12 +429,12 @@ describe("Quản lý đánh giá", () => {
   it("giữ bản nháp qua lỗi kiểm duyệt và refetch nền", async () => {
     const { client } = mount();
     const dialog = await openReview();
-    fireEvent.change(await dialog.findByLabelText("Trạng thái mới"), { target: { value: "flagged" } });
+    fireEvent.click(await dialog.findByDisplayValue("flagged"));
     fireEvent.change(dialog.getByLabelText("Ghi chú kiểm duyệt"), { target: { value: "Ghi chú đang nhập" } });
     await act(async () => { await client.invalidateQueries(); });
     expect(dialog.getByLabelText("Ghi chú kiểm duyệt")).toHaveValue("Ghi chú đang nhập");
     patchReply = Promise.resolve(error(409));
-    fireEvent.click(dialog.getByRole("button", { name: "Xác nhận" }));
+    fireEvent.click(dialog.getByRole("button", { name: "Lưu kiểm duyệt" }));
     expect(await dialog.findByText(/đã thay đổi/)).toBeVisible();
     expect(dialog.getByLabelText("Ghi chú kiểm duyệt")).toHaveValue("Ghi chú đang nhập");
   });
@@ -377,14 +445,14 @@ describe("Quản lý đánh giá", () => {
     current = { ...current, status: "hidden" };
     const { client, unmount } = mount();
     const first = await openReview();
-    fireEvent.change(await first.findByLabelText("Trạng thái mới"), { target: { value: "published" } });
-    fireEvent.click(first.getByRole("button", { name: "Xác nhận" }));
+    fireEvent.click(await first.findByDisplayValue("published"));
+    fireEvent.click(first.getByRole("button", { name: "Lưu kiểm duyệt" }));
     await waitFor(() => expect(first.getByRole("button", { name: "Đóng chi tiết" })).toBeDisabled());
     unmount();
 
     mount(client);
     const second = await openReview();
-    expect(await second.findByLabelText("Trạng thái mới")).toBeDisabled();
+    expect(await second.findByLabelText("Đánh dấu nghi vấn")).toBeDisabled();
     expect(second.getByRole("button", { name: "Đóng chi tiết" })).toBeDisabled();
     const writes = requests.mock.calls.filter(([, options]) => options?.method === "PATCH");
     expect(writes.map(([, options]) => options?.body)).toEqual([JSON.stringify({ status: "published" })]);
@@ -396,13 +464,13 @@ describe("Quản lý đánh giá", () => {
   it("giữ bản nháp và cho đóng modal nếu mất mạng lúc gửi kiểm duyệt", async () => {
     mount();
     const dialog = await openReview();
-    fireEvent.change(await dialog.findByLabelText("Trạng thái mới"), { target: { value: "flagged" } });
+    fireEvent.click(await dialog.findByDisplayValue("flagged"));
     fireEvent.change(dialog.getByLabelText("Ghi chú kiểm duyệt"), { target: { value: "Ghi chú đang nhập" } });
     patchFailure = () => {
       onlineManager.setOnline(false);
       throw new TypeError("Failed to fetch");
     };
-    fireEvent.click(dialog.getByRole("button", { name: "Xác nhận" }));
+    fireEvent.click(dialog.getByRole("button", { name: "Lưu kiểm duyệt" }));
     expect(await dialog.findByText(/Chưa xác minh được kết quả kiểm duyệt/)).toBeVisible();
     expect(dialog.getByLabelText("Ghi chú kiểm duyệt")).toHaveValue("Ghi chú đang nhập");
     expect(dialog.getByRole("button", { name: "Đóng chi tiết" })).toBeEnabled();
@@ -419,7 +487,7 @@ describe("Quản lý đánh giá", () => {
     fireEvent.click(confirm);
     expect(await dialog.findByText("Trạng thái yêu cầu đã được ghi nhận.")).toBeVisible();
     expect(countPatch()).toBe(1);
-    expect(dialog.getByLabelText("Trạng thái mới")).toHaveValue("");
+    expect(dialog.getByDisplayValue("flagged")).not.toBeChecked();
   });
 
   it("giải phóng modal và yêu cầu xác minh khi PATCH không phản hồi", async () => {
@@ -440,7 +508,7 @@ describe("Quản lý đánh giá", () => {
     expect(patchSignal?.aborted).toBe(true);
     expect(dialog.getByText(/Chưa xác minh được kết quả kiểm duyệt/)).toBeVisible();
     expect(dialog.getByRole("button", { name: "Đóng chi tiết" })).toBeEnabled();
-    expect(dialog.getByRole("button", { name: "Xác nhận" })).toBeDisabled();
+    expect(dialog.getByRole("button", { name: "Lưu kiểm duyệt" })).toBeDisabled();
     expect(countPatch()).toBe(1);
   });
 
@@ -485,7 +553,7 @@ describe("Quản lý đánh giá", () => {
     detailError = 0;
     fireEvent.click(second.getByRole("button", { name: "Kiểm tra lại kết quả" }));
     expect(await second.findByText(/chưa khớp với yêu cầu đã gửi/)).toBeVisible();
-    expect(second.getByRole("button", { name: "Xác nhận" })).toBeDisabled();
+    expect(second.getByRole("button", { name: "Lưu kiểm duyệt" })).toBeDisabled();
     expect(countPatch()).toBe(1);
   });
 

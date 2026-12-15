@@ -38,6 +38,15 @@ afterEach(() => {
 });
 
 describe("Proxy quản lý đánh giá", () => {
+  it("giữ mọi lựa chọn và ID người dùng khi chuyển truy vấn lịch sử", async () => {
+    const query = "serviceId=a&serviceId=b&rating=1&rating=4&status=hidden&status=published&customerUserId=c&workerUserId=w";
+    await list(new Request(origin + "/api/reviews?" + query));
+    const params = new URL(String(fetchMock.mock.calls[0][0])).searchParams;
+    for (const key of ["serviceId", "rating", "status", "customerUserId", "workerUserId"]) {
+      expect(params.getAll(key)).toEqual(new URLSearchParams(query).getAll(key));
+    }
+  });
+
   it("chuyển đúng query danh sách, kể cả false, và giữ meta của Backend", async () => {
     const payload = { statusCode: 200, data: [], meta: { total: 0, page: 2, limit: 10, totalPages: 0 } };
     fetchMock.mockResolvedValueOnce(Response.json(payload));

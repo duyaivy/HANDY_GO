@@ -1,5 +1,5 @@
-
-import { X } from "lucide-react";
+import { useRef, useState } from "react";
+import { ArrowLeft, X } from "lucide-react";
 import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
@@ -9,9 +9,10 @@ import { describeReviewCriterion, formatReviewDate, getReviewError } from "../re
 import type { ReviewPerson } from "../types";
 import ReviewAnalysis from "./review-analysis";
 import ReviewHistory from "./review-history";
+import ReviewList from "./review-list";
 import ReviewMediaList from "./review-media";
 import ReviewModerationForm from "./review-moderation-form";
-import { ReviewError, ReviewRating, ReviewStatusBadge } from "./review-ui";
+import { CopyUuidValue, ReviewAvatar, ReviewError, ReviewRating, ReviewStatusBadge } from "./review-ui";
 
 const criterionFields = [
   ["attitudeRating", "Thái độ phục vụ"],
@@ -19,22 +20,47 @@ const criterionFields = [
   ["speedRating", "Tốc độ thực hiện"],
 ] as const;
 
-function PersonField({ label, person, id }: { label: string; person: ReviewPerson | null; id: string }) {
+function PersonField({ label, person, action, onOpen, disabled }: {
+  label: string;
+  person: ReviewPerson | null;
+  action: string;
+  onOpen: () => void;
+  disabled: boolean;
+}) {
   return (
-    <div>
-      <dt className="font-medium text-slate-500">{label}</dt>
-      <dd className="mt-0.5 wrap-anywhere font-medium text-slate-900">{person?.fullName || "Chưa cập nhật tên"}</dd>
-      <dd className="wrap-anywhere text-[12px] text-slate-500">{id}</dd>
+    <div className="flex min-w-0 items-center gap-3">
+      <ReviewAvatar person={person} />
+      <div className="min-w-0">
+        <p className="text-[12px] text-slate-500">{label}</p>
+        <p className="wrap-anywhere text-[13px] font-semibold text-slate-900">{person?.fullName || "Chưa cập nhật tên"}</p>
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={onOpen}
+          className="mt-0.5 cursor-pointer text-left text-[12px] font-medium text-[#FF5E14] hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {action}
+        </button>
+      </div>
     </div>
   );
 }
 
 export default function ReviewDetailModal({ id, onClose }: { id: string; onClose: () => void }) {
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [history, setHistory] = useState<"customer" | "worker" | null>(null);
   const detail = useReviewDetailQuery(id);
   const moderation = useReviewModeration(id);
   const review = detail.data;
   const unavailable = !detail.isFetchedAfterMount || !detail.isSuccess;
   const awaitingVerification = moderation.verification && moderation.verification.result !== "verified";
+
+  function showHistory(role: "customer" | "worker") {
+    bodyRef.current?.querySelectorAll("video").forEach((video) => {
+      if (!video.paused) video.pause();
+    });
+    setHistory(role);
+  }
 
   function close() {
     if (!moderation.isPending()) onClose();
@@ -49,46 +75,101 @@ export default function ReviewDetailModal({ id, onClose }: { id: string; onClose
       <DialogContent
         showCloseButton={false}
         overlayClassName="z-[100] bg-slate-950/40 backdrop-blur-[3px]"
-        className="z-[101] flex h-[100dvh] max-h-[100dvh] w-full max-w-full min-w-0 flex-col gap-0 overflow-hidden rounded-none bg-white p-0 font-['Inter',sans-serif] text-slate-900 shadow-2xl ring-0 sm:h-auto sm:max-h-[calc(100dvh-2rem)] sm:max-w-[720px] sm:rounded-2xl"
+        className={`z-[101] flex h-[100dvh] max-h-[100dvh] w-full max-w-full min-w-0 flex-col gap-0 overflow-hidden rounded-none bg-white p-0 font-['Inter',sans-serif] text-slate-900 shadow-2xl ring-0 sm:h-auto sm:max-h-[calc(100dvh-2rem)] sm:rounded-2xl ${
+          history ? "sm:max-w-[min(980px,95vw)]" : "sm:max-w-[720px]"
+        }`}
       >
         <DialogHeader className="shrink-0 flex-row items-start justify-between gap-4 border-b border-slate-100 px-4 py-4 sm:px-7">
           <div>
-            <DialogTitle className="text-[16px] leading-normal font-semibold sm:text-[18px]">Chi tiết đánh giá</DialogTitle>
-            <DialogDescription className="mt-1 text-[13px] text-slate-500">Thông tin và kiểm duyệt đánh giá của khách hàng</DialogDescription>
+            <DialogTitle className="text-[16px] leading-normal font-semibold sm:text-[18px]">
+              {history === "customer" ? "Đánh giá đã viết" : history === "worker" ? "Đánh giá đã nhận" : "Chi tiết đánh giá"}
+            </DialogTitle>
+            <DialogDescription className="mt-1 text-[13px] text-slate-500">
+              {history ? review?.[history]?.fullName || "Chưa cập nhật tên" : "Thông tin và kiểm duyệt đánh giá của khách hàng"}
+            </DialogDescription>
           </div>
-          <button type="button" aria-label="Đóng chi tiết" onClick={close} disabled={moderation.pending} className="cursor-pointer rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-2 focus-visible:outline-[#FF5E14] disabled:cursor-not-allowed disabled:opacity-50">
+          <button
+            type="button"
+            aria-label="Đóng chi tiết"
+            onClick={close}
+            disabled={moderation.pending}
+            className="cursor-pointer rounded-lg p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-2 focus-visible:outline-[#FF5E14] disabled:cursor-not-allowed disabled:opacity-50"
+          >
             <X aria-hidden="true" className="size-5" />
           </button>
         </DialogHeader>
-        <div className="min-h-0 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 [scrollbar-color:#CBD5E1_transparent] [scrollbar-width:thin] sm:px-7 sm:py-5">
-          {detail.isPending && <div role="status" aria-label="Đang tải chi tiết" className="space-y-3">
-            <Skeleton className="h-24 w-full rounded-xl" /><Skeleton className="h-24 w-full rounded-xl" />
-          </div>}
+
+        {history && review && (
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-slate-50 p-4 sm:p-6 [scrollbar-color:#CBD5E1_transparent] [scrollbar-width:thin]">
+            <ReviewList scope={history === "customer" ? { customerUserId: review.customerUserId } : { workerUserId: review.workerUserId }} />
+          </div>
+        )}
+
+        <div
+          ref={bodyRef}
+          hidden={!!history}
+          className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 [scrollbar-color:#CBD5E1_transparent] [scrollbar-width:thin] sm:px-7 sm:py-5"
+        >
+          {detail.isPending && (
+            <div role="status" aria-label="Đang tải chi tiết" className="space-y-3">
+              <Skeleton className="h-24 w-full rounded-xl" />
+              <Skeleton className="h-24 w-full rounded-xl" />
+            </div>
+          )}
           {detail.error && !awaitingVerification && (
             <ReviewError message={getReviewError(detail.error, "Không thể tải chi tiết đánh giá.")} onRetry={() => void detail.refetch()} />
           )}
+
           {review && (
             <>
-              <section className="space-y-3 rounded-xl border border-slate-200 p-4">
+              {/* 1. Thông tin chung */}
+              <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-[13px] font-semibold text-slate-900">Thông tin chung</h3>
                   <ReviewStatusBadge status={review.status} />
                 </div>
-                <dl className="grid grid-cols-1 gap-3 text-[13px] sm:grid-cols-2">
-                  <div><dt className="font-medium text-slate-500">Mã đánh giá</dt><dd className="mt-0.5 wrap-anywhere">{review.id}</dd></div>
-                  <div><dt className="font-medium text-slate-500">Mã đơn hàng</dt><dd className="mt-0.5 wrap-anywhere">{review.orderId}</dd></div>
-                  <PersonField label="Khách hàng" person={review.customer} id={review.customerUserId} />
-                  <PersonField label="Thợ" person={review.worker} id={review.workerUserId} />
-                  <div><dt className="font-medium text-slate-500">Ngày đánh giá</dt><dd className="mt-0.5"><time dateTime={review.createdAt}>{formatReviewDate(review.createdAt)}</time></dd></div>
-                  {(review.isEdited || review.editedAt) && (
-                    <div>
-                      <dt className="font-medium text-slate-500">{review.isEdited ? "Đã chỉnh sửa" : "Ngày chỉnh sửa"}</dt>
-                      {review.editedAt && <dd className="mt-0.5"><time dateTime={review.editedAt}>{formatReviewDate(review.editedAt)}</time></dd>}
-                    </div>
-                  )}
+                <div className="grid gap-3 border-t border-slate-100 pt-3 sm:grid-cols-2 sm:gap-6">
+                  <PersonField
+                    label="Khách hàng"
+                    person={review.customer}
+                    action="Xem đánh giá đã viết"
+                    disabled={!review.customerUserId || moderation.pending}
+                    onOpen={() => showHistory("customer")}
+                  />
+                  <PersonField
+                    label="Thợ"
+                    person={review.worker}
+                    action="Xem đánh giá đã nhận"
+                    disabled={!review.workerUserId || moderation.pending}
+                    onOpen={() => showHistory("worker")}
+                  />
+                </div>
+                <dl className="grid grid-cols-1 gap-3 border-t border-slate-100 pt-3 text-[13px] sm:grid-cols-2">
+                  <div>
+                    <dt className="font-medium text-slate-500">Mã đơn hàng</dt>
+                    <dd className="mt-0.5"><CopyUuidValue value={review.orderId} label="Sao chép mã đơn hàng" /></dd>
+                  </div>
+                  <div>
+                    <dt className="font-medium text-slate-500">Dịch vụ</dt>
+                    <dd className="mt-0.5 wrap-anywhere text-slate-900">{review.serviceName?.trim() || "Chưa có thông tin dịch vụ"}</dd>
+                  </div>
+                  <div>
+                    <dt className="font-medium text-slate-500">Ngày đánh giá</dt>
+                    <dd className="mt-0.5 text-slate-900">
+                      <time dateTime={review.createdAt}>{formatReviewDate(review.createdAt)}</time>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="font-medium text-slate-500">Tình trạng kiểm duyệt</dt>
+                    <dd className="mt-0.5 text-slate-900">
+                      {review.moderatedByUserId ? "Đã từng kiểm duyệt" : "Chưa từng kiểm duyệt"}
+                    </dd>
+                  </div>
                 </dl>
               </section>
-              <section className="space-y-2 rounded-xl border border-slate-200 p-4">
+
+              {/* 2. Nội dung đánh giá */}
+              <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
                 <h3 className="text-[13px] font-semibold text-slate-900">Nội dung đánh giá</h3>
                 <ReviewRating rating={review.rating} />
                 <dl className="grid gap-2 rounded-lg bg-slate-50 px-3 py-2 text-[12px] sm:grid-cols-3">
@@ -102,17 +183,60 @@ export default function ReviewDetailModal({ id, onClose }: { id: string; onClose
                     );
                   })}
                 </dl>
-                <p className="wrap-anywhere whitespace-pre-wrap text-[13px] text-slate-700">{review.comment || "Không có nhận xét"}</p>
+                <p className="wrap-anywhere whitespace-pre-wrap text-[13px] leading-relaxed text-slate-700">
+                  {review.comment || "Không có nhận xét"}
+                </p>
                 <ReviewMediaList media={review.media} />
+                {(review.isEdited || review.editedAt) && (
+                  <p className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5 text-[12px] text-slate-500">
+                    <span>Đã chỉnh sửa</span>
+                    {review.editedAt && <time dateTime={review.editedAt}>{formatReviewDate(review.editedAt)}</time>}
+                  </p>
+                )}
               </section>
-              <ReviewAnalysis key={JSON.stringify([review.rating, review.comment])} rating={review.rating} comment={review.comment} disabled={unavailable || moderation.pending} />
+
+              {/* 3. Phân tích nội dung */}
+              <ReviewAnalysis
+                key={JSON.stringify([review.rating, review.comment])}
+                rating={review.rating}
+                comment={review.comment}
+                disabled={unavailable || moderation.pending}
+              />
+
+              {/* 4. Kiểm duyệt gần nhất */}
               <ReviewHistory review={review} />
             </>
           )}
+
+          {/* 5. Kiểm duyệt đánh giá */}
           {(review || awaitingVerification) && (
-            <ReviewModerationForm review={review} moderation={moderation} unavailable={unavailable} />
+            <ReviewModerationForm
+              review={review}
+              moderation={moderation}
+              unavailable={unavailable || !!history}
+            />
           )}
         </div>
+
+        <footer className="flex shrink-0 items-center justify-end gap-3 border-t border-slate-100 bg-white px-4 py-3 sm:px-7">
+          {history && (
+            <button
+              type="button"
+              className="mr-auto inline-flex cursor-pointer items-center gap-1.5 text-[13px] font-medium text-[#FF5E14] hover:underline"
+              onClick={() => setHistory(null)}
+            >
+              <ArrowLeft aria-hidden="true" className="size-4" /> Quay lại chi tiết
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={moderation.pending}
+            onClick={close}
+            className="h-10 cursor-pointer rounded-lg border border-slate-200 bg-white px-4 text-[13px] font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Đóng
+          </button>
+        </footer>
       </DialogContent>
     </Dialog>
   );
