@@ -74,7 +74,7 @@ describe('ReviewsAdminController', () => {
     expect(serviceMock.getReviewDetail).toHaveBeenCalledWith('rev-1');
   });
 
-  it('moderateReview delegates adminUserId, reviewId, and dto to service', async () => {
+  it('moderateReview delegates adminUserId, reviewId, dto, and idempotency key to service', async () => {
     const adminUser = { userId: 'admin-1' } as any;
     const dto = {
       status: AdminReviewStatus.HIDDEN,
@@ -82,12 +82,18 @@ describe('ReviewsAdminController', () => {
       moderationNote: 'Đánh giá 5 sao sai sự thật (seeding)',
     };
 
-    const res = await controller.moderateReview(adminUser, 'rev-1', dto);
+    const res = await controller.moderateReview(
+      adminUser,
+      'rev-1',
+      dto,
+      'moderate-review-1',
+    );
     expect(res).toEqual(expect.objectContaining({ statusCode: 200 }));
     expect(serviceMock.moderateReview).toHaveBeenCalledWith(
       'admin-1',
       'rev-1',
       dto,
+      'moderate-review-1',
     );
   });
 });

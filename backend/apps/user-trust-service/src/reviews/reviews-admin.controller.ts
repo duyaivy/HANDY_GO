@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   HttpCode,
   HttpStatus,
   Param,
@@ -13,6 +14,7 @@ import {
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
+  ApiHeader,
   ApiOperation,
   ApiParam,
   ApiResponse,
@@ -111,23 +113,41 @@ export class ReviewsAdminController {
   @Patch(':id/moderate')
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description:
+      'Khóa chống xử lý kiểm duyệt trùng khi client retry sau timeout hoặc lỗi mạng (tối đa 128 ký tự)',
+  })
   @ApiOperation({
     summary: 'Admin kiểm duyệt đánh giá (ẩn, cắm cờ, gỡ bỏ hoặc khôi phục)',
     description:
-      'Dùng để xử lý đánh giá tiêu cực sai sự thật, đánh giá tích cực sai sự thật (seeding/buff sao) hoặc khôi phục đánh giá hợp lệ. Tự động tính lại điểm trung bình của thợ.',
+      'Dùng để xử lý đánh giá tiêu cực sai sự thật, đánh giá tích cực sai sự thật (seeding/buff sao) hoặc khôi phục đánh giá hợp lệ. Tự động tính lại điểm trung bình của thợ. Hỗ trợ Idempotency-Key để retry an toàn.',
   })
   @ApiParam({ name: 'id', description: 'ID đánh giá (UUID v4)' })
   @ApiResponse({ status: 200, description: 'Kiểm duyệt đánh giá thành công' })
   @ApiResponse({
     status: 400,
-    description: 'Thiếu ghi chú kiểm duyệt hoặc dữ liệu không hợp lệ',
+    description:
+      'Thiếu ghi chú kiểm duyệt, dữ liệu không hợp lệ hoặc Idempotency-Key không hợp lệ',
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'Idempotency-Key đã được sử dụng với admin hoặc nội dung yêu cầu khác',
   })
   @ApiResponse({ status: 404, description: 'Không tìm thấy đánh giá' })
   async moderateReview(
     @CurrentUser() adminUser: AuthenticatedUser,
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @Body() dto: ModerateReviewDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.reviewsAdminService.moderateReview(adminUser.userId, id, dto);
+    return this.reviewsAdminService.moderateReview(
+      adminUser.userId,
+      id,
+      dto,
+      idempotencyKey,
+    );
   }
 }

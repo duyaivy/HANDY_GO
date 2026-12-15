@@ -1,4 +1,8 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ReviewsAdminService } from './reviews-admin.service.js';
 import { ReviewSentimentAnalyzerService } from './sentiment/review-sentiment-analyzer.service.js';
@@ -65,6 +69,11 @@ describe('ReviewsAdminService', () => {
           _count: { rating: 2 },
         }),
       },
+      reviewModerationRequest: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        create: vi.fn().mockResolvedValue({}),
+        update: vi.fn().mockResolvedValue({}),
+      },
       workerProfile: {
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
@@ -91,6 +100,9 @@ describe('ReviewsAdminService', () => {
           },
         }),
         groupBy: vi.fn(),
+      },
+      reviewModerationRequest: {
+        findUnique: vi.fn().mockResolvedValue(null),
       },
       $transaction: vi.fn(async (cb: (tx: any) => Promise<any>) => cb(txMock)),
     };
@@ -362,5 +374,117 @@ describe('ReviewsAdminService', () => {
         moderationNote: 'Đánh giá tiêu cực sai sự thật',
       }),
     ).rejects.toThrow(NotFoundException);
+  });
+
+  it('replays the stored response without repeating moderation side effects for the same key', async () => {
+    const dto = {
+      status: AdminReviewStatus.HIDDEN,
+      reasonType: ModerationReasonType.FALSE_POSITIVE,
+      moderationNote: 'Seeding 5 sao sai sự thật',
+    };
+    const firstResponse = await service.moderateReview(
+      'admin-1',
+      sampleReview.id,
+      dto,
+      'retry-key-1',
+    );
+    const storedRequest =
+      txMock.reviewModerationRequest.create.mock.calls[0][0].data;
+    expect(txMock.reviewModerationRequest.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { idempotencyKey: 'retry-key-1' },
+        data: {
+          response: JSON.parse(JSON.stringify(firstResponse)),
+        },
+      }),
+    );
+    txMock.reviewModerationRequest.findUnique.mockResolvedValue({
+      ...storedRequest,
+      response: JSON.parse(JSON.stringify(firstResponse)),
+    });
+    txMock.workerReview.update.mockClear();
+    txMock.outboxEvent.create.mockClear();
+
+    const replay = await service.moderateReview(
+      'admin-1',
+      sampleReview.id,
+      dto,
+      'retry-key-1',
+    );
+
+    expect(replay).toEqual(JSON.parse(JSON.stringify(firstResponse)));
+    expect(txMock.workerReview.update).not.toHaveBeenCalled();
+    expect(txMock.outboxEvent.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects reusing a key for another moderation request', async () => {
+    const dto = {
+      status: AdminReviewStatus.HIDDEN,
+      moderationNote: 'Ẩn đánh giá',
+    };
+    const firstResponse = await service.moderateReview(
+      'admin-1',
+      sampleReview.id,
+      dto,
+      'retry-key-2',
+    );
+    const storedRequest =
+      txMock.reviewModerationRequest.create.mock.calls[0][0].data;
+    txMock.reviewModerationRequest.findUnique.mockResolvedValue({
+      ...storedRequest,
+      response: JSON.parse(JSON.stringify(firstResponse)),
+    });
+
+    await expect(
+      service.moderateReview('admin-2', sampleReview.id, dto, 'retry-key-2'),
+    ).rejects.toThrow(ConflictException);
+  });
+
+  it('replays the committed result when a concurrent request loses the idempotency-key race', async () => {
+    const dto = {
+      status: AdminReviewStatus.HIDDEN,
+      moderationNote: 'Ẩn đánh giá',
+    };
+    const response = await service.moderateReview(
+      'admin-1',
+      sampleReview.id,
+      dto,
+      'retry-key-race',
+    );
+    const storedRequest =
+      txMock.reviewModerationRequest.create.mock.calls[0][0].data;
+    dbMock.$transaction.mockRejectedValueOnce({ code: 'P2002' });
+    dbMock.reviewModerationRequest.findUnique.mockResolvedValueOnce({
+      ...storedRequest,
+      response,
+    });
+
+    const result = await service.moderateReview(
+      'admin-1',
+      sampleReview.id,
+      dto,
+      'retry-key-race',
+    );
+
+    expect(result).toEqual(response);
+  });
+
+  it('rejects empty or oversized idempotency keys', async () => {
+    await expect(
+      service.moderateReview(
+        'admin-1',
+        sampleReview.id,
+        { status: AdminReviewStatus.HIDDEN },
+        '   ',
+      ),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      service.moderateReview(
+        'admin-1',
+        sampleReview.id,
+        { status: AdminReviewStatus.HIDDEN },
+        'k'.repeat(129),
+      ),
+    ).rejects.toThrow(BadRequestException);
   });
 });
