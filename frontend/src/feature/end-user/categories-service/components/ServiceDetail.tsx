@@ -1,20 +1,21 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
-  Camera,
+  Banknote,
+  Check,
   FileText,
-  ImageOff,
   Layers3,
-  Phone,
+  Share2,
   Smartphone,
   Sparkles,
   Wrench,
 } from "lucide-react";
+import { toast } from "sonner";
 
 import {
   useServiceDetailQuery,
@@ -25,12 +26,61 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { CategoryServiceNavbar } from "./CategoryServiceNavbar";
 import { DownloadAppSection } from "./DownloadAppSection";
 import { Footer } from "@/feature/landing-page/components/Footer";
+import { DownloadModal } from "@/feature/landing-page/components/DownloadModal";
+import { SafeServiceImage } from "./SafeServiceImage";
+import {
+  formatPublicServicePriceRange,
+  PUBLIC_PRICE_CONTACT_LABEL,
+  readServicesListReturnHref,
+} from "../utils/public-service-utils";
+
+async function copyUrlToClipboard(url: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(url);
+      return true;
+    } catch {
+      // Fallback below
+    }
+  }
+
+  if (typeof document === "undefined") {
+    return false;
+  }
+
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = url;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+    textarea.select();
+    const copied = document.execCommand("copy");
+    document.body.removeChild(textarea);
+    return copied;
+  } catch {
+    return false;
+  }
+}
 
 export const ServiceDetail: React.FC = () => {
   const router = useRouter();
   const params = useParams<{ id: string }>();
 
   const id = params.id;
+
+  const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   // Lấy thông tin chi tiết dịch vụ
   const {
@@ -41,12 +91,15 @@ export const ServiceDetail: React.FC = () => {
   } = useServiceDetailQuery(id);
 
   // Lấy danh sách dịch vụ cùng danh mục
-  const relatedQuery = useServiceListQuery({
-    page: "1",
-    limit: "12",
-    isActive: "true",
-    ...(service?.categoryId ? { categoryId: service.categoryId } : {}),
-  });
+  const relatedQuery = useServiceListQuery(
+    {
+      page: "1",
+      limit: "12",
+      isActive: "true",
+      ...(service?.categoryId ? { categoryId: service.categoryId } : {}),
+    },
+    Boolean(service?.categoryId),
+  );
 
   // Chỉ giữ dịch vụ cùng danh mục,
   // loại bỏ dịch vụ hiện tại
@@ -59,7 +112,7 @@ export const ServiceDetail: React.FC = () => {
   };
 
   const handleBack = () => {
-    router.push("/services");
+    router.push(readServicesListReturnHref());
   };
 
   const handleSelectService = (serviceId: string) => {
@@ -72,11 +125,37 @@ export const ServiceDetail: React.FC = () => {
   };
 
   const handleDownloadApp = () => {
+    setIsDownloadModalOpen(true);
+  };
+
+  const handleScrollToDownloadSection = () => {
     document.getElementById("download-app")?.scrollIntoView({
       behavior: "smooth",
       block: "start",
     });
   };
+
+  const handleShareUrl = async () => {
+    const shareUrl = typeof window !== "undefined" ? window.location.href : "";
+    if (!shareUrl) return;
+
+    const copied = await copyUrlToClipboard(shareUrl);
+    if (copied) {
+      setCopiedUrl(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedUrl(false);
+      }, 2500);
+      toast.success("Đã sao chép liên kết dịch vụ");
+    } else {
+      toast.error("Không thể sao chép liên kết. Vui lòng thử lại.");
+    }
+  };
+
+  const categoryName = service?.category?.name?.trim() || null;
+  const priceRange = service ? formatPublicServicePriceRange(service) : null;
 
   return (
     <div className="flex min-h-screen flex-col min-w-0 overflow-x-clip bg-white font-sans text-[#0F1B33]">
@@ -131,7 +210,7 @@ export const ServiceDetail: React.FC = () => {
                 <div className="mt-6 flex flex-wrap justify-center gap-3">
                   <button
                     type="button"
-                    onClick={() => refetch()}
+                    onClick={() => void refetch()}
                     className="rounded-full border border-slate-200 px-6 py-3 text-sm font-semibold text-slate-700 hover:bg-slate-50"
                   >
                     Thử lại
@@ -172,36 +251,43 @@ export const ServiceDetail: React.FC = () => {
                     {/* ẢNH DỊCH VỤ */}
                     <div className="min-w-0 rounded-2xl border border-[#E3EAF6] bg-[#EEF3FB] p-2 sm:rounded-[28px] sm:p-4">
                       <div className="relative aspect-[4/3] w-full overflow-hidden rounded-xl bg-white sm:rounded-3xl">
-                        {service.iconUrl ? (
-                          <>
-                            <img
-                              src={service.iconUrl}
-                              alt={service.name}
-                              className="h-full w-full object-cover"
-                            />
-
-                            {/* <span className="absolute bottom-4 left-4 inline-flex items-center gap-2 rounded-full bg-white/95 px-3.5 py-2 text-xs font-medium text-slate-600 shadow-sm backdrop-blur">
-                              <Camera size={14} className="text-[#FF5E14]" />
-                              Ảnh thực tế kỹ thuật viên HandyGo
-                            </span> */}
-                          </>
-                        ) : (
-                          <div className="flex h-full flex-col items-center justify-center gap-3 text-slate-400">
-                            <ImageOff size={40} />
-                            <span className="text-sm">Chưa có hình ảnh</span>
-                          </div>
-                        )}
+                        <SafeServiceImage
+                          src={service.iconUrl}
+                          alt={service.name}
+                          iconSize={40}
+                          fallbackText="Chưa có hình ảnh"
+                          loading="eager"
+                          className="h-full w-full object-cover"
+                        />
                       </div>
                     </div>
 
                     {/* THÔNG TIN */}
                     <div className="min-w-0 flex flex-col">
-                      {service.category?.name && (
-                        <span className="mb-4 inline-flex w-fit items-center gap-2 rounded-full bg-[#FFE9DD] px-3.5 py-1.5 text-sm font-bold text-[#FF5E14]">
-                          <Layers3 size={15} />
-                          {service.category.name}
-                        </span>
-                      )}
+                      <div className="mb-4 flex items-center justify-between gap-3">
+                        {categoryName ? (
+                          <span className="inline-flex w-fit items-center gap-2 rounded-full bg-[#FFE9DD] px-3.5 py-1.5 text-sm font-bold text-[#FF5E14]">
+                            <Layers3 size={15} />
+                            {categoryName}
+                          </span>
+                        ) : (
+                          <span />
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => void handleShareUrl()}
+                          title={copiedUrl ? "Đã sao chép liên kết" : "Chia sẻ dịch vụ"}
+                          aria-label={copiedUrl ? "Đã sao chép liên kết" : "Chia sẻ dịch vụ"}
+                          className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-slate-200 bg-white text-slate-500 transition-colors hover:border-orange-200 hover:bg-[#FFF6EF] hover:text-[#FF5E14]"
+                        >
+                          {copiedUrl ? (
+                            <Check size={16} className="text-emerald-600" />
+                          ) : (
+                            <Share2 size={16} />
+                          )}
+                        </button>
+                      </div>
 
                       <h2 className="break-words text-2xl font-black leading-tight sm:text-3xl lg:text-4xl">
                         {service.name}
@@ -221,7 +307,7 @@ export const ServiceDetail: React.FC = () => {
                           </p>
 
                           <p className="font-bold">
-                            {service.category?.name ?? "Chưa phân loại"}
+                            {categoryName ?? "Chưa phân loại"}
                           </p>
                         </div>
                       </div>
@@ -240,6 +326,34 @@ export const ServiceDetail: React.FC = () => {
                           <p className="whitespace-pre-line break-words text-sm leading-7 text-slate-600 sm:text-[15px]">
                             {service.description ||
                               "Chưa có mô tả cho dịch vụ này."}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* KHOẢNG GIÁ THAM KHẢO */}
+                      <div className="mt-6 flex min-w-0 items-start gap-3 sm:gap-4">
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#FFE9DD] text-[#FF5E14]">
+                          <Banknote size={20} />
+                        </div>
+
+                        <div className="min-w-0">
+                          <p className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                            Khoảng giá tham khảo
+                          </p>
+
+                          {priceRange ? (
+                            <p className="break-words text-lg font-extrabold tabular-nums text-[#FF5E14] sm:text-xl">
+                              {priceRange}
+                            </p>
+                          ) : (
+                            <p className="break-words text-sm font-bold text-[#FF5E14] sm:text-base">
+                              {PUBLIC_PRICE_CONTACT_LABEL}
+                            </p>
+                          )}
+
+                          <p className="mt-1 text-xs leading-5 text-slate-500">
+                            Giá thực tế phụ thuộc vào tình trạng thiết bị và báo
+                            giá của thợ.
                           </p>
                         </div>
                       </div>
@@ -267,9 +381,10 @@ export const ServiceDetail: React.FC = () => {
                           <button
                             type="button"
                             onClick={handleDownloadApp}
-                            className="group inline-flex h-12 w-full items-center justify-center gap-3 rounded-full sm:w-auto bg-[#FFBA08] py-1.5 pl-1.5 pr-5 text-sm font-bold text-slate-950 shadow-sm transition-all duration-300 hover:bg-[#FFCA36] hover:shadow-md active:scale-[0.97]"
+                            className="group inline-flex h-12 w-full cursor-pointer items-center justify-center gap-3 rounded-full bg-[#FFBA08] py-1.5 pl-1.5 pr-5 text-sm font-bold text-slate-950 shadow-sm transition-all duration-300 hover:bg-[#FFCA36] hover:shadow-md active:scale-[0.97] sm:w-auto"
                           >
                             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white">
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
                               <img
                                 src="/ggplay.svg"
                                 alt="Google Play"
@@ -280,14 +395,6 @@ export const ServiceDetail: React.FC = () => {
                               Tải ứng dụng
                             </span>
                           </button>
-
-                          {/* <a
-                            href="tel:19006868"
-                            className="inline-flex items-center justify-center gap-2 rounded-xl border border-orange-100 bg-white px-5 py-3.5 text-sm font-bold text-slate-700 transition-colors hover:border-[#FF5E14] hover:text-[#FF5E14]"
-                          >
-                            <Phone size={17} className="text-[#FF5E14]" />
-                            1900 6868
-                          </a> */}
                         </div>
                       </div>
                     </div>
@@ -298,7 +405,7 @@ export const ServiceDetail: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleBack}
-                  className="mt-7 inline-flex items-center gap-2 text-sm font-semibold text-slate-500 transition-colors hover:text-[#FF5E14]"
+                  className="mt-7 inline-flex cursor-pointer items-center gap-2 text-sm font-semibold text-slate-500 transition-colors hover:text-[#FF5E14]"
                 >
                   <ArrowLeft size={18} />
                   Quay lại danh sách dịch vụ
@@ -327,7 +434,7 @@ export const ServiceDetail: React.FC = () => {
                   <p className="mt-2 text-sm text-slate-500">
                     Khám phá thêm các dịch vụ thuộc danh mục{" "}
                     <span className="font-semibold text-[#FF5E14]">
-                      {service.category?.name ?? "hiện tại"}
+                      {categoryName ?? "hiện tại"}
                     </span>
                     .
                   </p>
@@ -336,7 +443,7 @@ export const ServiceDetail: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleBack}
-                  className="inline-flex items-center gap-2 text-sm font-bold text-[#FF5E14] hover:text-[#E9500B]"
+                  className="inline-flex cursor-pointer items-center gap-2 text-sm font-bold text-[#FF5E14] hover:text-[#E9500B]"
                 >
                   Xem tất cả dịch vụ
                   <ArrowRight size={17} />
@@ -364,7 +471,7 @@ export const ServiceDetail: React.FC = () => {
 
                   <button
                     type="button"
-                    onClick={() => relatedQuery.refetch()}
+                    onClick={() => void relatedQuery.refetch()}
                     className="mt-3 text-sm font-bold text-[#FF5E14]"
                   >
                     Thử lại
@@ -387,26 +494,23 @@ export const ServiceDetail: React.FC = () => {
                       key={item.id}
                       type="button"
                       onClick={() => handleSelectService(item.id)}
-                      className="group flex h-full min-w-0 flex-col overflow-hidden rounded-3xl border border-slate-100 bg-white p-3 text-left shadow-sm transition-all duration-300 hover:-translate-y-1 hover:border-orange-200 hover:shadow-xl"
+                      className="group flex h-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-3xl border border-slate-100 bg-white p-3 text-left shadow-sm transition-all duration-300 hover:-translate-y-1 hover:border-orange-200 hover:shadow-xl"
                     >
                       {/* HÌNH ẢNH */}
                       <div className="mb-4 flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-2xl bg-[#EEF3FB]">
-                        {item.iconUrl ? (
-                          <img
-                            src={item.iconUrl}
-                            alt={item.name}
-                            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                          />
-                        ) : (
-                          <ImageOff size={32} className="text-slate-300" />
-                        )}
+                        <SafeServiceImage
+                          src={item.iconUrl}
+                          alt={item.name}
+                          iconSize={32}
+                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                        />
                       </div>
 
                       {/* NỘI DUNG */}
                       <div className="flex flex-1 flex-col px-2 pb-2">
                         <span className="mb-2 text-xs font-bold text-[#FF5E14]">
                           {item.category?.name ??
-                            service.category?.name ??
+                            categoryName ??
                             "Dịch vụ HandyGo"}
                         </span>
 
@@ -437,21 +541,13 @@ export const ServiceDetail: React.FC = () => {
 
         {/* BANNER TẢI ỨNG DỤNG CÓ SẴN */}
         <DownloadAppSection />
-        <Footer
-          onOpenDownload={() => {
-            const section = document.getElementById("download-app");
-
-            if (section) {
-              section.scrollIntoView({
-                behavior: "smooth",
-                block: "start",
-              });
-            } else {
-              window.location.href = "/services#download-app";
-            }
-          }}
-        />
+        <Footer onOpenDownload={handleScrollToDownloadSection} />
       </main>
+
+      <DownloadModal
+        isOpen={isDownloadModalOpen}
+        onClose={() => setIsDownloadModalOpen(false)}
+      />
     </div>
   );
 };

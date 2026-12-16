@@ -1,0 +1,499 @@
+import React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { CategoryResType } from "@/feature/catagories/schema/category.schema";
+import type { ServiceResType } from "@/feature/services/schema/service.schema";
+import {
+  buildServicesListQueryString,
+  formatPublicServicePriceRange,
+  parseServicesListStateFromSearchParams,
+  PUBLIC_PRICE_CONTACT_LABEL,
+  readServicesListReturnHref,
+  saveServicesListReturnQuery,
+  SERVICES_RETURN_QUERY_STORAGE_KEY,
+} from "../utils/public-service-utils";
+import { PublicServiceCard } from "../components/PublicServiceCard";
+import { CategoryService } from "../components/CategoryService";
+import { ServiceDetail } from "../components/ServiceDetail";
+
+const mockPush = vi.fn();
+const mockReplace = vi.fn();
+let mockPathname = "/services";
+let mockSearchParamsString = "";
+let mockParamsId = "svc-1";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({
+    push: mockPush,
+    replace: mockReplace,
+  }),
+  usePathname: () => mockPathname,
+  useSearchParams: () => new URLSearchParams(mockSearchParamsString),
+  useParams: () => ({ id: mockParamsId }),
+}));
+
+const mockCategoryList = vi.fn();
+const mockCategoryDetail = vi.fn();
+vi.mock("@/feature/catagories/api/category.api", () => ({
+  default: {
+    list: (...args: unknown[]) => mockCategoryList(...args),
+    detail: (...args: unknown[]) => mockCategoryDetail(...args),
+  },
+}));
+
+const mockServiceList = vi.fn();
+const mockServiceDetail = vi.fn();
+vi.mock("@/feature/services/api/service.api", () => ({
+  default: {
+    list: (...args: unknown[]) => mockServiceList(...args),
+    detail: (...args: unknown[]) => mockServiceDetail(...args),
+  },
+}));
+
+vi.mock("lenis/react", () => ({
+  useLenis: () => null,
+}));
+
+const { mockToastSuccess, mockToastError } = vi.hoisted(() => ({
+  mockToastSuccess: vi.fn(),
+  mockToastError: vi.fn(),
+}));
+
+vi.mock("sonner", () => ({
+  toast: {
+    success: mockToastSuccess,
+    error: mockToastError,
+  },
+}));
+
+if (typeof window !== "undefined" && !window.matchMedia) {
+  Object.defineProperty(window, "matchMedia", {
+    writable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  });
+}
+
+if (typeof window !== "undefined") {
+  window.scrollTo = vi.fn();
+  Element.prototype.scrollIntoView = vi.fn();
+}
+
+function renderWithQuery(ui: React.ReactElement) {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: {
+        retry: false,
+      },
+    },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>,
+  );
+}
+
+const sampleCategory: CategoryResType = {
+  id: "cat-ac",
+  parentId: null,
+  name: "Điện lạnh",
+  description: "Sửa chữa điện lạnh",
+  imageUrl: "https://cdn.example.com/ac.png",
+  isActive: true,
+  suggestionGroups: [
+    {
+      key: "category_issues",
+      label: "Sự cố danh mục",
+      selectionMode: "single",
+      options: ["Không lạnh", "Kêu to"],
+    },
+  ],
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
+  _count: { children: 0, services: 4 },
+};
+
+const sampleService: ServiceResType = {
+  id: "svc-1",
+  categoryId: "cat-ac",
+  name: "Vệ sinh máy lạnh",
+  description: "Vệ sinh sạch sẽ dàn lạnh, dàn nóng và kiểm tra gas.",
+  iconUrl: "https://cdn.example.com/clean-ac.png",
+  isActive: true,
+  basePriceMin: "150000",
+  basePriceMax: "350000",
+  suggestionGroups: [
+    {
+      key: "common_issues",
+      label: "Tình trạng máy lạnh",
+      selectionMode: "single",
+      options: [
+        "Máy lạnh không mát",
+        "Máy lạnh chảy nước",
+        "Máy lạnh báo lỗi",
+        "Máy lạnh có mùi",
+      ],
+    },
+  ],
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
+  category: {
+    id: "cat-ac",
+    name: "Điện lạnh",
+    imageUrl: "https://cdn.example.com/ac.png",
+    suggestionGroups: sampleCategory.suggestionGroups,
+  },
+};
+
+const relatedServices: ServiceResType[] = [
+  sampleService,
+  {
+    ...sampleService,
+    id: "svc-2",
+    name: "Bơm gas máy lạnh",
+    description: "Nạp gas R32/R410A chính hãng.",
+    basePriceMin: "200000",
+    basePriceMax: "450000",
+  },
+  {
+    ...sampleService,
+    id: "svc-3",
+    name: "Tháo lắp máy lạnh",
+    description: "Di dời lắp đặt đúng kỹ thuật.",
+    basePriceMin: "300000",
+    basePriceMax: "600000",
+  },
+];
+
+describe("public-service-utils", () => {
+  beforeEach(() => {
+    window.sessionStorage.clear();
+  });
+
+  it("formats configured VND price pairs and returns null when invalid or missing", () => {
+    expect(
+      formatPublicServicePriceRange({
+        basePriceMin: "150000",
+        basePriceMax: "350000",
+      }),
+    ).toBe("150.000 – 350.000đ");
+
+    expect(
+      formatPublicServicePriceRange({
+        basePriceMin: null,
+        basePriceMax: "350000",
+      }),
+    ).toBeNull();
+
+    expect(
+      formatPublicServicePriceRange({
+        basePriceMin: "350000",
+        basePriceMax: "150000",
+      }),
+    ).toBeNull();
+
+    expect(
+      formatPublicServicePriceRange({
+        basePriceMin: "200000",
+        basePriceMax: "200000",
+      }),
+    ).toBeNull();
+  });
+
+  it("serializes, parses, and persists list search/category/page state", () => {
+    const query = buildServicesListQueryString({
+      search: "máy lạnh",
+      categoryId: "cat-ac",
+      page: 2,
+    });
+    expect(query).toBe("search=m%C3%A1y+l%E1%BA%A1nh&categoryId=cat-ac&page=2");
+
+    const parsed = parseServicesListStateFromSearchParams(
+      new URLSearchParams(query),
+    );
+    expect(parsed).toEqual({
+      search: "máy lạnh",
+      categoryId: "cat-ac",
+      page: 2,
+    });
+
+    expect(
+      parseServicesListStateFromSearchParams(new URLSearchParams("page=abc")),
+    ).toEqual({
+      search: "",
+      categoryId: null,
+      page: 1,
+    });
+
+    saveServicesListReturnQuery(query);
+    expect(readServicesListReturnHref()).toBe(`/services?${query}`);
+    expect(
+      window.sessionStorage.getItem(SERVICES_RETURN_QUERY_STORAGE_KEY),
+    ).toBe(query);
+  });
+});
+
+describe("PublicServiceCard", () => {
+  it("renders upgraded compact card fields without description and handles image load fallback", () => {
+    const onSelect = vi.fn();
+    render(<PublicServiceCard service={sampleService} onSelect={onSelect} />);
+
+    expect(screen.getByText("Điện lạnh")).toBeInTheDocument();
+    expect(screen.getByText("Vệ sinh máy lạnh")).toBeInTheDocument();
+    expect(
+      screen.queryByText("Vệ sinh sạch sẽ dàn lạnh, dàn nóng và kiểm tra gas."),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("Giá tham khảo")).toBeInTheDocument();
+    expect(screen.getByText("150.000 – 350.000đ")).toBeInTheDocument();
+    expect(screen.getByText(/Chi tiết/)).toBeInTheDocument();
+    expect(screen.queryByText("Xem chi tiết")).not.toBeInTheDocument();
+
+    const img = screen.getByRole("img", { name: "Vệ sinh máy lạnh" });
+    fireEvent.error(img);
+    expect(screen.getByText("Chưa có hình ảnh")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button"));
+    expect(onSelect).toHaveBeenCalledWith("svc-1");
+  });
+
+  it("shows contact price label when service price range is not configured", () => {
+    render(
+      <PublicServiceCard
+        service={{ ...sampleService, basePriceMin: null, basePriceMax: null }}
+        onSelect={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(PUBLIC_PRICE_CONTACT_LABEL)).toBeInTheDocument();
+  });
+});
+
+describe("CategoryService discovery integration", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.sessionStorage.clear();
+    mockPathname = "/services";
+    mockSearchParamsString = "";
+
+    mockCategoryList.mockResolvedValue({
+      payload: {
+        data: {
+          data: [sampleCategory],
+          meta: { page: 1, limit: 100, total: 1, totalPages: 1 },
+        },
+      },
+    });
+
+    mockServiceList.mockImplementation(
+      (params: { limit?: string; search?: string }) => {
+        if (params.search === "máy lạnh") {
+          return Promise.resolve({
+            payload: {
+              data: {
+                data: [sampleService],
+                meta: { page: 1, limit: Number(params.limit ?? 8), total: 1, totalPages: 1 },
+              },
+            },
+          });
+        }
+        return Promise.resolve({
+          payload: {
+            data: {
+              data: relatedServices,
+              meta: { page: 1, limit: Number(params.limit ?? 8), total: 3, totalPages: 1 },
+            },
+          },
+        });
+      },
+    );
+  });
+
+  it("shows debounced suggestion dropdown and navigates on suggestion click while saving list state", async () => {
+    mockSearchParamsString = "search=m%C3%A1y+l%E1%BA%A1nh&page=2";
+    renderWithQuery(<CategoryService />);
+
+    const searchInput = await screen.findByLabelText("Tìm kiếm dịch vụ");
+    expect(searchInput).toHaveValue("máy lạnh");
+
+    fireEvent.focus(searchInput);
+
+    const suggestionList = await screen.findByRole("listbox", {
+      name: "Gợi ý dịch vụ",
+    });
+    expect(suggestionList).toBeInTheDocument();
+
+    const suggestionOption = await screen.findByRole("option", {
+      name: /Vệ sinh máy lạnh/i,
+    });
+    fireEvent.click(suggestionOption);
+
+    expect(mockPush).toHaveBeenCalledWith("/services/svc-1");
+    expect(readServicesListReturnHref()).toBe(
+      "/services?search=m%C3%A1y+l%E1%BA%A1nh&page=2",
+    );
+  });
+
+  it("updates URL state via debounced typing and navigates cleanly", async () => {
+    vi.useFakeTimers();
+    renderWithQuery(<CategoryService />);
+
+    const searchInput = screen.getByLabelText("Tìm kiếm dịch vụ");
+    fireEvent.change(searchInput, { target: { value: "điều hòa" } });
+
+    expect(mockReplace).not.toHaveBeenCalled();
+
+    act(() => {
+      vi.advanceTimersByTime(450);
+    });
+
+    expect(mockReplace).toHaveBeenCalledWith(
+      "/services?search=%C4%91i%E1%BB%81u+h%C3%B2a",
+      { scroll: false },
+    );
+    vi.useRealTimers();
+  });
+});
+
+describe("ServiceDetail", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.sessionStorage.clear();
+    mockPathname = "/services/svc-1";
+    mockSearchParamsString = "";
+    mockParamsId = "svc-1";
+
+    mockCategoryDetail.mockResolvedValue({
+      payload: {
+        data: sampleCategory,
+      },
+    });
+  });
+
+  it("renders detail info, price range, share & download actions, suggestionGroups, and related services", async () => {
+    saveServicesListReturnQuery("search=m%C3%A1y&categoryId=cat-ac&page=2");
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    mockServiceDetail.mockResolvedValue({
+      payload: { data: sampleService },
+    });
+    mockServiceList.mockResolvedValue({
+      payload: {
+        data: {
+          data: relatedServices,
+          meta: { page: 1, limit: 12, total: 3, totalPages: 1 },
+        },
+      },
+    });
+
+    renderWithQuery(<ServiceDetail />);
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Vệ sinh máy lạnh" }),
+    ).toBeInTheDocument();
+
+    // Section 1: Price + Note + Actions
+    expect(screen.getByText("150.000 – 350.000đ")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Giá thực tế phụ thuộc vào tình trạng thiết bị và báo giá của thợ.",
+      ),
+    ).toBeInTheDocument();
+
+    // Share icon button copies URL
+    const shareButton = screen.getByRole("button", { name: /Chia sẻ dịch vụ/i });
+    await act(async () => {
+      fireEvent.click(shareButton);
+    });
+    expect(writeText).toHaveBeenCalledWith(window.location.href);
+    expect(mockToastSuccess).toHaveBeenCalledWith(
+      "Đã sao chép liên kết dịch vụ",
+    );
+
+    // Download action opens existing DownloadModal
+    const heroDownloadButton = screen.getAllByRole("button", {
+      name: /Tải ứng dụng/i,
+    })[1];
+    fireEvent.click(heroDownloadButton);
+    expect(
+      await screen.findByText("Tải Ngay Ứng Dụng Handy Go"),
+    ).toBeInTheDocument();
+
+    // Common issues section must not be rendered on Public Web
+    expect(
+      screen.queryByRole("heading", { name: "Các vấn đề thường gặp" }),
+    ).not.toBeInTheDocument();
+
+    // Section 3: Related Services excludes svc-1 and shows svc-2, svc-3
+    expect(
+      screen.getByRole("heading", { name: "Dịch vụ liên quan" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("Bơm gas máy lạnh")).toBeInTheDocument();
+    expect(screen.getByText("Tháo lắp máy lạnh")).toBeInTheDocument();
+
+    // Section 4: DownloadAppSection preserved
+    expect(
+      screen.getByText(/Đặt thợ nhanh hơn & Theo dõi tiến độ trực tiếp/i),
+    ).toBeInTheDocument();
+
+    // Back button preserves previous discovery state
+    fireEvent.click(
+      screen.getByRole("button", { name: /Quay lại danh sách dịch vụ/i }),
+    );
+    expect(mockPush).toHaveBeenCalledWith(
+      "/services?search=m%C3%A1y&categoryId=cat-ac&page=2",
+    );
+  });
+
+  it("shows contact price label, omits common issues, and shows empty related state", async () => {
+    mockServiceDetail.mockResolvedValue({
+      payload: {
+        data: {
+          ...sampleService,
+          basePriceMin: null,
+          basePriceMax: null,
+        },
+      },
+    });
+
+    mockServiceList.mockResolvedValue({
+      payload: {
+        data: {
+          data: [sampleService],
+          meta: { page: 1, limit: 12, total: 1, totalPages: 1 },
+        },
+      },
+    });
+
+    renderWithQuery(<ServiceDetail />);
+
+    expect(
+      await screen.findByText(PUBLIC_PRICE_CONTACT_LABEL),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Các vấn đề thường gặp" }),
+    ).not.toBeInTheDocument();
+
+    // Original related services empty state preserved
+    expect(
+      await screen.findByText("Chưa có dịch vụ liên quan trong danh mục này."),
+    ).toBeInTheDocument();
+  });
+});

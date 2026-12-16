@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Inbox,
   ArrowRight,
+  X,
 } from "lucide-react";
 import { motion } from "motion/react";
 
@@ -22,6 +23,11 @@ import type { CategoryResType } from "@/feature/catagories/schema/category.schem
 import type { ServiceResType } from "@/feature/services/schema/service.schema";
 import { DownloadAppSection } from "./DownloadAppSection";
 import { Footer } from "@/feature/landing-page/components/Footer";
+import {
+  PublicServiceCard,
+  PublicServiceCardSkeleton,
+} from "./PublicServiceCard";
+import { SafeServiceImage } from "./SafeServiceImage";
 
 export interface ServiceDiscoveryProps {
   categories: CategoryResType[];
@@ -33,6 +39,10 @@ export interface ServiceDiscoveryProps {
   servicesLoading: boolean;
   servicesError: boolean;
 
+  suggestions?: ServiceResType[];
+  suggestionsLoading?: boolean;
+  suggestionsError?: boolean;
+
   total: number;
   totalPages: number;
   page: number;
@@ -43,6 +53,7 @@ export interface ServiceDiscoveryProps {
 
   categoryId: string | null;
   onCategoryChange: (id: string | null) => void;
+  onResetFilters?: () => void;
 
   onSelectService: (id: string) => void;
 }
@@ -96,19 +107,34 @@ const useCategoriesPerPage = () =>
     getServerCategoriesPerPage,
   );
 
-const ServiceCardSkeleton = () => (
-  <div className="overflow-hidden rounded-2xl border border-slate-100 bg-white p-4 shadow-sm">
-    <Skeleton className="mb-4 h-[180px] w-full rounded-xl" />
-    <Skeleton className="mb-3 h-3 w-24 rounded-md" />
-    <Skeleton className="mb-3 h-5 w-3/4 rounded-md" />
+function CategoryAvatar({
+  imageUrl,
+  name,
+}: {
+  imageUrl?: string | null;
+  name: string;
+}) {
+  const normalizedUrl = imageUrl?.trim() || null;
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
 
-    <div className="space-y-2">
-      <Skeleton className="h-3 w-full rounded-md" />
-      <Skeleton className="h-3 w-full rounded-md" />
-      <Skeleton className="h-3 w-2/3 rounded-md" />
-    </div>
-  </div>
-);
+  if (!normalizedUrl || failedSrc === normalizedUrl) {
+    return (
+      <span className="text-3xl font-bold text-[#FF5E14]">
+        {name.charAt(0)}
+      </span>
+    );
+  }
+
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={normalizedUrl}
+      alt={name}
+      onError={() => setFailedSrc(normalizedUrl)}
+      className="h-full w-full object-contain"
+    />
+  );
+}
 
 const getPaginationItems = (
   currentPage: number,
@@ -150,6 +176,9 @@ export const ServiceDiscovery: React.FC<ServiceDiscoveryProps> = ({
   services,
   servicesLoading,
   servicesError,
+  suggestions = [],
+  suggestionsLoading = false,
+  suggestionsError = false,
   total,
   totalPages,
   page,
@@ -158,23 +187,94 @@ export const ServiceDiscovery: React.FC<ServiceDiscoveryProps> = ({
   onSearchChange,
   categoryId,
   onCategoryChange,
+  onResetFilters,
   onSelectService,
 }) => {
+  const [prevPropSearch, setPrevPropSearch] = useState(search);
   const [draftSearch, setDraftSearch] = useState(search);
+  const [isDebouncing, setIsDebouncing] = useState(false);
+  const [isSuggestionOpen, setIsSuggestionOpen] = useState(false);
   const [categoryPage, setCategoryPage] = useState(0);
   const categoriesPerPage = useCategoriesPerPage();
 
+  if (prevPropSearch !== search) {
+    setPrevPropSearch(search);
+    setDraftSearch(search);
+    setIsDebouncing(false);
+  }
+
   const touchStartX = useRef<number | null>(null);
+  const searchBoxRef = useRef<HTMLDivElement>(null);
+  const debounceTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (draftSearch === search) return;
+    return () => {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+      }
+    };
+  }, []);
 
-    const timer = window.setTimeout(() => {
-      onSearchChange(draftSearch);
+  useEffect(() => {
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        searchBoxRef.current &&
+        event.target instanceof Node &&
+        !searchBoxRef.current.contains(event.target)
+      ) {
+        setIsSuggestionOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setIsSuggestionOpen(false);
+      }
+    };
+
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, []);
+
+  const scheduleSearchSync = (nextValue: string) => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+    }
+
+    const willTriggerChange = nextValue !== search;
+    setIsDebouncing(willTriggerChange);
+
+    debounceTimerRef.current = window.setTimeout(() => {
+      debounceTimerRef.current = null;
+      setIsDebouncing(false);
+      if (nextValue !== search) {
+        onSearchChange(nextValue);
+      }
     }, 400);
+  };
 
-    return () => window.clearTimeout(timer);
-  }, [draftSearch, search, onSearchChange]);
+  const handleDraftSearchChange = (nextValue: string) => {
+    setDraftSearch(nextValue);
+    setIsSuggestionOpen(Boolean(nextValue.trim()));
+    scheduleSearchSync(nextValue);
+  };
+
+  const handleClearSearch = () => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    setDraftSearch("");
+    setIsDebouncing(false);
+    setIsSuggestionOpen(false);
+    if (search) {
+      onSearchChange("");
+    }
+  };
 
   const totalCategoryPages = Math.ceil(categories.length / categoriesPerPage);
 
@@ -227,17 +327,45 @@ export const ServiceDiscovery: React.FC<ServiceDiscoveryProps> = ({
   };
 
   const handleResetFilters = () => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
     setDraftSearch("");
-    onSearchChange("");
-    onCategoryChange(null);
+    setIsDebouncing(false);
+    setIsSuggestionOpen(false);
+    if (onResetFilters) {
+      onResetFilters();
+    } else {
+      onSearchChange("");
+      onCategoryChange(null);
+    }
   };
 
   const handleSearchSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    setIsDebouncing(false);
+    setIsSuggestionOpen(false);
     onSearchChange(draftSearch);
     scrollToServices();
   };
 
+  const handleSelectSuggestion = (serviceId: string) => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    setIsSuggestionOpen(false);
+    onSelectService(serviceId);
+  };
+
+  const trimmedDraft = draftSearch.trim();
+  const showSuggestionDropdown = isSuggestionOpen && trimmedDraft.length > 0;
+  const isFetchingSuggestions = isDebouncing || suggestionsLoading;
   const paginationItems = getPaginationItems(page, totalPages);
 
   return (
@@ -254,30 +382,131 @@ export const ServiceDiscovery: React.FC<ServiceDiscoveryProps> = ({
               Tìm kiếm dịch vụ phù hợp với nhu cầu của bạn.
             </p>
 
-            <form
-              onSubmit={handleSearchSubmit}
-              className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm"
-            >
-              <div className="flex min-w-0 flex-1 items-center gap-2 px-2 sm:px-3">
-                <Search className="h-5 w-5 shrink-0 text-slate-400" />
-
-                <input
-                  type="text"
-                  value={draftSearch}
-                  onChange={(event) => setDraftSearch(event.target.value)}
-                  placeholder="Tìm kiếm dịch vụ..."
-                  className="min-w-0 w-full bg-transparent py-2 text-sm outline-none"
-                />
-              </div>
-
-              <button
-                type="submit"
-                className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-[#FF5E14] px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-[#E04F0E] sm:px-4 sm:text-sm"
+            <div ref={searchBoxRef} className="relative">
+              <form
+                onSubmit={handleSearchSubmit}
+                className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm transition-colors focus-within:border-[#FF5E14]"
               >
-                Tìm kiếm
-                <ArrowRight size={17} />
-              </button>
-            </form>
+                <div className="flex min-w-0 flex-1 items-center gap-2 px-2 sm:px-3">
+                  <Search className="h-5 w-5 shrink-0 text-slate-400" />
+
+                  <input
+                    type="text"
+                    role="combobox"
+                    value={draftSearch}
+                    onChange={(event) =>
+                      handleDraftSearchChange(event.target.value)
+                    }
+                    onFocus={() => {
+                      if (draftSearch.trim()) {
+                        setIsSuggestionOpen(true);
+                      }
+                    }}
+                    placeholder="Tìm kiếm dịch vụ..."
+                    aria-label="Tìm kiếm dịch vụ"
+                    aria-expanded={showSuggestionDropdown}
+                    aria-controls="service-search-suggestions"
+                    aria-autocomplete="list"
+                    className="min-w-0 w-full bg-transparent py-2 text-sm outline-none"
+                  />
+
+                  {draftSearch && (
+                    <button
+                      type="button"
+                      onClick={handleClearSearch}
+                      aria-label="Xóa từ khóa tìm kiếm"
+                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600"
+                    >
+                      <X size={15} />
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="submit"
+                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-[#FF5E14] px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-[#E04F0E] sm:px-4 sm:text-sm"
+                >
+                  Tìm kiếm
+                  <ArrowRight size={17} />
+                </button>
+              </form>
+
+              {showSuggestionDropdown && (
+                <div
+                  id="service-search-suggestions"
+                  role="listbox"
+                  aria-label="Gợi ý dịch vụ"
+                  className="absolute inset-x-0 top-full z-40 mt-2 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl"
+                >
+                  {isFetchingSuggestions ? (
+                    <div className="space-y-1 p-2" role="status">
+                      <span className="sr-only">Đang tìm kiếm dịch vụ</span>
+                      {Array.from({ length: 3 }).map((_, index) => (
+                        <div
+                          key={index}
+                          className="flex items-center gap-3 rounded-xl px-3 py-2"
+                        >
+                          <Skeleton className="h-10 w-10 shrink-0 rounded-lg" />
+                          <div className="min-w-0 flex-1 space-y-1.5">
+                            <Skeleton className="h-4 w-48 max-w-full rounded-md" />
+                            <Skeleton className="h-3 w-24 rounded-md" />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : suggestionsError ? (
+                    <p className="px-4 py-4 text-center text-sm text-rose-600">
+                      Không thể tải gợi ý tìm kiếm. Vui lòng thử lại.
+                    </p>
+                  ) : suggestions.length === 0 ? (
+                    <p className="px-4 py-4 text-center text-sm text-slate-500">
+                      Không tìm thấy dịch vụ phù hợp với &ldquo;{trimmedDraft}
+                      &rdquo;.
+                    </p>
+                  ) : (
+                    <ul className="max-h-80 divide-y divide-slate-100 overflow-y-auto p-1.5">
+                      {suggestions.map((item) => (
+                        <li key={item.id}>
+                          <button
+                            type="button"
+                            role="option"
+                            aria-selected={false}
+                            onClick={() => handleSelectSuggestion(item.id)}
+                            className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-orange-50/70 focus-visible:bg-orange-50/70 focus-visible:outline-none"
+                          >
+                            <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg border border-slate-100 bg-slate-50">
+                              <SafeServiceImage
+                                src={item.iconUrl}
+                                alt={item.name}
+                                iconSize={16}
+                                className="h-full w-full object-cover"
+                              />
+                            </div>
+
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-sm font-bold text-slate-900">
+                                {item.name}
+                              </p>
+                              {item.category?.name && (
+                                <p className="truncate text-xs font-medium text-[#FF5E14]">
+                                  {item.category.name}
+                                </p>
+                              )}
+                            </div>
+
+                            <ArrowRight
+                              size={15}
+                              aria-hidden="true"
+                              className="shrink-0 text-slate-400"
+                            />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </section>
@@ -385,17 +614,10 @@ export const ServiceDiscovery: React.FC<ServiceDiscoveryProps> = ({
                                     : "border-slate-200 bg-[#FFF4EC] group-hover:border-[#FF5E14]"
                                 }`}
                               >
-                                {category.imageUrl ? (
-                                  <img
-                                    src={category.imageUrl}
-                                    alt={category.name}
-                                    className="h-full w-full object-contain"
-                                  />
-                                ) : (
-                                  <span className="text-3xl font-bold text-[#FF5E14]">
-                                    {category.name.charAt(0)}
-                                  </span>
-                                )}
+                                <CategoryAvatar
+                                  imageUrl={category.imageUrl}
+                                  name={category.name}
+                                />
                               </div>
 
                               <span
@@ -456,25 +678,24 @@ export const ServiceDiscovery: React.FC<ServiceDiscoveryProps> = ({
       {/* DANH SÁCH DỊCH VỤ */}
       <section id="services-list" className="scroll-mt-24 bg-slate-50/70 py-10">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="mb-6">
-            <h2 className="text-xl font-black text-slate-900 sm:text-2xl">
-              Danh sách dịch vụ
-            </h2>
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="text-xl font-black text-slate-900 sm:text-2xl">
+                Danh sách dịch vụ
+              </h2>
 
-            {!servicesLoading && !servicesError && (
-              <p className="mt-1 text-sm text-slate-500">
-                Tìm thấy {total} dịch vụ
-              </p>
-            )}
-          </div>
+              {!servicesLoading && !servicesError && (
+                <p className="mt-1 text-sm text-slate-500">
+                  Tìm thấy {total} dịch vụ
+                </p>
+              )}
+            </div>
 
-          {/* BỘ LỌC */}
-
-          {/* BỘ LỌC DANH MỤC */}
-          <div className="mb-6 flex justify-end">
-            <div className="relative w-full sm:w-[200px]">
+            {/* BỘ LỌC DANH MỤC */}
+            <div className="relative w-full sm:w-[220px]">
               <select
                 value={categoryId ?? ""}
+                aria-label="Lọc theo danh mục"
                 onChange={(event) =>
                   handleCategoryChange(event.target.value || null)
                 }
@@ -498,9 +719,9 @@ export const ServiceDiscovery: React.FC<ServiceDiscoveryProps> = ({
 
           {/* GRID DỊCH VỤ */}
           {servicesLoading ? (
-            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4 lg:gap-5">
               {Array.from({ length: 8 }).map((_, index) => (
-                <ServiceCardSkeleton key={index} />
+                <PublicServiceCardSkeleton key={index} />
               ))}
             </div>
           ) : servicesError ? (
@@ -508,7 +729,7 @@ export const ServiceDiscovery: React.FC<ServiceDiscoveryProps> = ({
               Không tải được dịch vụ.
             </p>
           ) : services.length === 0 ? (
-            <div className="rounded-2xl bg-white p-10 text-center">
+            <div className="rounded-2xl border border-slate-100 bg-white p-10 text-center shadow-xs">
               <Inbox className="mx-auto mb-3 h-8 w-8 text-[#FF5E14]" />
 
               <p className="font-bold text-slate-900">Không tìm thấy dịch vụ</p>
@@ -516,50 +737,20 @@ export const ServiceDiscovery: React.FC<ServiceDiscoveryProps> = ({
               <button
                 type="button"
                 onClick={handleResetFilters}
-                className="mt-3 text-sm font-semibold text-[#FF5E14]"
+                className="mt-3 inline-flex items-center gap-1.5 text-sm font-semibold text-[#FF5E14] hover:underline"
               >
+                <RotateCcw size={14} />
                 Xóa bộ lọc
               </button>
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4 lg:gap-5">
               {services.map((service) => (
-                <button
+                <PublicServiceCard
                   key={service.id}
-                  type="button"
-                  onClick={() => onSelectService(service.id)}
-                  className="group h-full overflow-hidden rounded-2xl border border-slate-100 bg-white p-4 text-left shadow-sm transition-all duration-300 hover:-translate-y-1 hover:border-orange-200 hover:shadow-lg"
-                >
-                  <div className="mb-4 flex h-[180px] w-full items-center justify-center overflow-hidden rounded-xl bg-white p-3">
-                    {service.iconUrl ? (
-                      <img
-                        src={service.iconUrl}
-                        alt={service.name}
-                        className="h-full w-full object-contain transition-transform duration-300 group-hover:scale-105"
-                      />
-                    ) : (
-                      <div className="flex h-full w-full items-center justify-center text-sm text-slate-400">
-                        Chưa có hình ảnh
-                      </div>
-                    )}
-                  </div>
-
-                  {service.category?.name && (
-                    <p className="mb-2 text-xs font-semibold text-[#FF5E14]">
-                      {service.category.name}
-                    </p>
-                  )}
-
-                  <h3 className="text-base font-extrabold text-slate-900 transition-colors group-hover:text-[#FF5E14]">
-                    {service.name}
-                  </h3>
-
-                  {service.description && (
-                    <p className="mt-2 line-clamp-3 text-sm leading-relaxed text-slate-500">
-                      {service.description}
-                    </p>
-                  )}
-                </button>
+                  service={service}
+                  onSelect={onSelectService}
+                />
               ))}
             </div>
           )}
