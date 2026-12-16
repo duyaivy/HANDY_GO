@@ -126,3 +126,62 @@ export function sanitizePublicText(text?: string | null): string | null {
     .replace(SOCIAL_HANDLE_PATTERN, (_, prefix: string) => `${prefix}[đã ẩn liên hệ]`)
     .replace(OFF_PLATFORM_CHANNEL_PATTERN, '[đã ẩn liên hệ]');
 }
+
+const ADMIN_DIVISION_PREFIX_PATTERN =
+  /^(?:quận|q\.|huyện|thị xã|tx\.|thành phố|tp\.|tỉnh|phường|p\.|xã)\b/i;
+const STREET_LEVEL_SEGMENT_PATTERN =
+  /^(?:\d|(?:số|nhà|lô|tầng|phòng|hẻm|ngõ|ngách|kiệt|đường|phố)\b)/i;
+
+/**
+ * Masks a worker's full name for public guest display (e.g. "Nguyễn Văn An" -> "N*** V*** A***").
+ */
+export function maskFullName(fullName?: string | null): string {
+  if (!fullName || !fullName.trim()) {
+    return 'Thợ HandyGo';
+  }
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) {
+    return 'Thợ HandyGo';
+  }
+  return parts
+    .map((part) => {
+      const chars = Array.from(part);
+      return `${chars[0] ?? '*'}***`;
+    })
+    .join(' ');
+}
+
+/**
+ * Returns an anonymized display label for public review authors.
+ */
+export function anonymizeReviewerName(): string {
+  return 'Khách hàng ẩn danh';
+}
+
+/**
+ * Extracts a generalized administrative area label (district/city) from a raw address,
+ * stripping street numbers, alleys, and any embedded contact information.
+ */
+export function extractGeneralAreaLabel(address?: string | null): string | null {
+  if (!address || !address.trim()) {
+    return null;
+  }
+  const segments = address
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .filter((seg) => {
+      if (ADMIN_DIVISION_PREFIX_PATTERN.test(seg)) {
+        return true;
+      }
+      return !STREET_LEVEL_SEGMENT_PATTERN.test(seg);
+    });
+
+  if (segments.length === 0) {
+    return null;
+  }
+
+  const generalized = segments.slice(-2).join(', ');
+  const sanitized = sanitizePublicText(generalized)?.trim();
+  return sanitized || null;
+}

@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { Role } from '@app/auth';
 import {
+  anonymizeReviewerName,
   containsContactInformation,
+  extractGeneralAreaLabel,
   isAdminRole,
   maskEmail,
+  maskFullName,
   maskPhone,
   maskSensitive,
   sanitizePublicText,
@@ -101,6 +104,31 @@ describe('mask.util', () => {
       expect(sanitized).not.toContain('nguyenvan@gmail.com');
       expect(sanitized).not.toMatch(/\bzalo\b/i);
       expect(sanitizePublicText(null)).toBeNull();
+    });
+  });
+
+  describe('maskFullName & anonymizeReviewerName & extractGeneralAreaLabel', () => {
+    it('masks worker full names while preserving initials', () => {
+      expect(maskFullName('Nguyễn Văn An')).toBe('N*** V*** A***');
+      expect(maskFullName('Trần Bình')).toBe('T*** B***');
+      expect(maskFullName('An')).toBe('A***');
+      expect(maskFullName('   ')).toBe('Thợ HandyGo');
+      expect(maskFullName(null)).toBe('Thợ HandyGo');
+    });
+
+    it('returns anonymized reviewer label', () => {
+      expect(anonymizeReviewerName()).toBe('Khách hàng ẩn danh');
+    });
+
+    it('extracts generalized district/city label without street address or contact info', () => {
+      expect(extractGeneralAreaLabel('123 Nguyễn Trãi, Quận 1, TP. Hồ Chí Minh')).toBe(
+        'Quận 1, TP. Hồ Chí Minh',
+      );
+      expect(extractGeneralAreaLabel('Số 45 Đường Lê Lợi, Hải Châu, Đà Nẵng')).toBe(
+        'Hải Châu, Đà Nẵng',
+      );
+      expect(extractGeneralAreaLabel('123 Đường ABC')).toBeNull();
+      expect(extractGeneralAreaLabel(null)).toBeNull();
     });
   });
 });

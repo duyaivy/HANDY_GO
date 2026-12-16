@@ -19,7 +19,7 @@ describe('GatewayAuthRoutePolicy (Unit)', () => {
       expect(PUBLIC_ROUTE_RULES.length).toBeGreaterThan(0);
       for (const rule of PUBLIC_ROUTE_RULES) {
         expect(rule.path).toBeTruthy();
-        expect(['exact', 'prefix']).toContain(rule.match);
+        expect(['exact', 'prefix', 'regex']).toContain(rule.match);
       }
     });
   });
@@ -140,12 +140,38 @@ describe('GatewayAuthRoutePolicy (Unit)', () => {
         { path: '/api/v1/uploads/video/init', method: 'POST' },
         { path: '/api/v1/users/profile', method: 'GET' },
         { path: '/api/v1/payments/checkout', method: 'POST' },
+        { path: '/api/v1/workers/00000000-0000-4000-8000-000000000001', method: 'GET' },
+        { path: '/api/v1/workers/me/profile', method: 'GET' },
+        { path: '/api/v1/admin/users', method: 'GET' },
+        { path: '/api/v1/internal/workers/batch-summary', method: 'GET' },
+        { path: '/api/v1/public/services/worker-counts', method: 'POST' },
+        { path: '/api/v1/public/services/00000000-0000-4000-8000-000000000001/workers', method: 'POST' },
+        { path: '/api/v1/public/workers/00000000-0000-4000-8000-000000000001', method: 'DELETE' },
+        { path: '/api/v1/public/workers/00000000-0000-4000-8000-000000000001/reviews', method: 'POST' },
+        { path: '/api/v1/public/workers/00000000-0000-4000-8000-000000000001/private', method: 'GET' },
       ];
 
       it.each(protectedRoutes)(
         '$method $path KHÔNG phải public route',
         ({ path, method }) => {
           expect(isPublicRoute(path, method)).toBe(false);
+        },
+      );
+    });
+
+    describe('Public Guest Worker Discovery & Profile routes (GET/HEAD only)', () => {
+      const publicGuestRoutes = [
+        { path: '/api/v1/public/services/worker-counts?serviceIds=a,b', method: 'GET' },
+        { path: '/api/v1/public/services/worker-counts', method: 'HEAD' },
+        { path: '/api/v1/public/services/00000000-0000-4000-8000-000000000001/workers?page=1', method: 'GET' },
+        { path: '/api/v1/public/workers/00000000-0000-4000-8000-000000000001', method: 'GET' },
+        { path: '/api/v1/public/workers/00000000-0000-4000-8000-000000000001/reviews?rating=5', method: 'GET' },
+      ];
+
+      it.each(publicGuestRoutes)(
+        '$method $path là public route',
+        ({ path, method }) => {
+          expect(isPublicRoute(path, method)).toBe(true);
         },
       );
     });

@@ -9,6 +9,7 @@ import { buildErrorResponse, ERROR_CODES } from '@app/common';
 export class RateLimitMiddleware implements NestMiddleware {
   private readonly globalLimiter: RateLimitRequestHandler;
   private readonly authLimiter: RateLimitRequestHandler;
+  private readonly publicLimiter: RateLimitRequestHandler;
 
   constructor(private readonly config: ConfigService) {
     const sendRateLimitResponse = (req: Request, res: Response): void => {
@@ -49,6 +50,23 @@ export class RateLimitMiddleware implements NestMiddleware {
       handler: (req, res) =>
         sendRateLimitResponse(req as Request, res as Response),
     });
+
+    const parsedPublicLimit = Number(
+      this.config.get('PUBLIC_RATE_LIMIT_PER_MIN'),
+    );
+    const publicLimit =
+      Number.isFinite(parsedPublicLimit) && parsedPublicLimit > 0
+        ? Math.floor(parsedPublicLimit)
+        : 60;
+
+    this.publicLimiter = rateLimit({
+      windowMs: 60 * 1000,
+      limit: publicLimit,
+      standardHeaders: 'draft-8',
+      legacyHeaders: false,
+      handler: (req, res) =>
+        sendRateLimitResponse(req as Request, res as Response),
+    });
   }
 
   use(req: Request, res: Response, next: NextFunction): void {
@@ -74,6 +92,17 @@ export class RateLimitMiddleware implements NestMiddleware {
       pathname.startsWith('/api/v1/auth?')
     ) {
       this.authLimiter(req, res, () => {
+        this.globalLimiter(req, res, next);
+      });
+      return;
+    }
+
+    if (
+      pathname === '/api/v1/public' ||
+      pathname.startsWith('/api/v1/public/') ||
+      pathname.startsWith('/api/v1/public?')
+    ) {
+      this.publicLimiter(req, res, () => {
         this.globalLimiter(req, res, next);
       });
       return;

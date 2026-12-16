@@ -27,6 +27,8 @@ describe('AI identity proxy route', () => {
     expect(userTrustRoute?.prefixes).toContain('/api/v1/admin/reviews');
     expect(userTrustRoute?.prefixes).toContain('/api/v1/workers');
     expect(userTrustRoute?.prefixes).toContain('/api/v1/reviews');
+    expect(userTrustRoute?.prefixes).toContain('/api/v1/public/services');
+    expect(userTrustRoute?.prefixes).toContain('/api/v1/public/workers');
     expect(
       userTrustRoute?.customMatch?.('/api/v1/orders/a0000000-0000-4000-8000-000000000001/reviews'),
     ).toBe(true);

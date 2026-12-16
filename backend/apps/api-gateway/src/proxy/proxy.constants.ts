@@ -28,6 +28,8 @@ export const SERVICE_ROUTES: readonly ServiceRouteConfig[] = [
       '/api/v1/admin/reviews',
       '/api/v1/workers',
       '/api/v1/reviews',
+      '/api/v1/public/services',
+      '/api/v1/public/workers',
     ],
     customMatch: (pathname: string) =>
       /^\/api\/v1\/orders\/[^/?#]+\/reviews?(\/.*)?(\?.*)?$/.test(pathname),
