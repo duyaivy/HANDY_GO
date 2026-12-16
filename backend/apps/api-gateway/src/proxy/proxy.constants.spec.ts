@@ -1,6 +1,9 @@
 import type { Request } from 'express';
 import { describe, expect, it } from 'vitest';
-import { SERVICE_ROUTES } from './proxy.constants.js';
+import {
+  rewriteIdentityVerifyPath,
+  SERVICE_ROUTES,
+} from './proxy.constants.js';
 
 describe('AI identity proxy route', () => {
   const route = SERVICE_ROUTES.find((serviceRoute) => serviceRoute.upstreamName === 'ai-service');
@@ -134,7 +137,7 @@ describe('AI identity proxy route', () => {
       ),
     ).toBe(false);
     expect(
-      rewrite?.('/api/v1/identity/verify?source=mobile', {
+      rewriteIdentityVerifyPath('/api/v1/identity/verify?source=mobile', {
         headers: { 'x-user-id': 'user/id' },
       } as Request),
     ).toBe('/api/identity/user%2Fid/verify?source=mobile');

@@ -11,6 +11,18 @@ export interface ServiceRouteConfig {
   excludeMatch?: (pathname: string) => boolean;
 }
 
+export function rewriteIdentityVerifyPath(
+  path: string,
+  req: Request,
+): string {
+  const userId = req.headers['x-user-id'];
+  const queryIndex = path.indexOf('?');
+  const query = queryIndex >= 0 ? path.slice(queryIndex) : '';
+  return typeof userId === 'string' && userId
+    ? `/api/identity/${encodeURIComponent(userId)}/verify${query}`
+    : `/api/identity/verify${query}`;
+}
+
 export const SERVICE_ROUTES: readonly ServiceRouteConfig[] = [
   {
     upstreamName: 'auth-service',
@@ -35,23 +47,17 @@ export const SERVICE_ROUTES: readonly ServiceRouteConfig[] = [
       /^\/api\/v1\/orders\/[^/?#]+\/reviews?(\/.*)?(\?.*)?$/.test(pathname),
   },
   {
-    upstreamName: 'ai-service',
+    upstreamName: 'ai-service-identity',
     envKey: 'AI_SERVICE_URL',
     prefixes: ['/api/v1/identity/verify'],
     timeoutEnvKey: 'AI_SERVICE_TIMEOUT_MS',
-    pathRewrite: (path, req) => {
-      const userId = req.headers['x-user-id'];
-      const queryIndex = path.indexOf('?');
-      const query = queryIndex >= 0 ? path.slice(queryIndex) : '';
-      return typeof userId === 'string' && userId
-        ? `/api/identity/${encodeURIComponent(userId)}/verify${query}`
-        : `/api/identity/verify${query}`;
-    },
+    pathRewrite: rewriteIdentityVerifyPath,
   },
   {
     upstreamName: 'ai-service',
     envKey: 'AI_SERVICE_URL',
     prefixes: ['/api/v1/ocr', '/ocr'],
+    timeoutEnvKey: 'AI_SERVICE_TIMEOUT_MS',
   },
   {
     upstreamName: 'catalog-service',
