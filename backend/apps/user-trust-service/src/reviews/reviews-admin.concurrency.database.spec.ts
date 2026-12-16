@@ -2,7 +2,10 @@ import crypto from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { UserTrustPrismaService } from '@app/database';
 import { ReviewsAdminService } from './reviews-admin.service.js';
-import { AdminReviewStatus, ModerationReasonType } from './reviews.constants.js';
+import {
+  AdminReviewStatus,
+  ModerationReasonType,
+} from './reviews.constants.js';
 import { ReviewSentimentAnalyzerService } from './sentiment/review-sentiment-analyzer.service.js';
 
 describe.skipIf(!process.env.DATABASE_URL_USER_TRUST)(
@@ -132,7 +135,9 @@ describe.skipIf(!process.env.DATABASE_URL_USER_TRUST)(
         })
         .catch(() => undefined);
       await db.workerReview
-        .deleteMany({ where: { id: { in: [review5Id, review4Id, review1Id] } } })
+        .deleteMany({
+          where: { id: { in: [review5Id, review4Id, review1Id] } },
+        })
         .catch(() => undefined);
       await db.workerProfile
         .deleteMany({ where: { id: workerProfileId } })
@@ -170,6 +175,23 @@ describe.skipIf(!process.env.DATABASE_URL_USER_TRUST)(
       expect(finalProfile?.ratingCount).toBe(1);
       expect(Number(finalProfile?.averageRating)).toBe(5);
     });
+
+    it('deletes stored replay data when its review is deleted', async () => {
+      await db.reviewModerationRequest.create({
+        data: {
+          idempotencyKey: `review-delete-${crypto.randomUUID()}`,
+          reviewId: review5Id,
+          requestHash: 'a'.repeat(64),
+          response: { comment: 'private review content' },
+          expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        },
+      });
+
+      await db.workerReview.delete({ where: { id: review5Id } });
+
+      await expect(
+        db.reviewModerationRequest.count({ where: { reviewId: review5Id } }),
+      ).resolves.toBe(0);
+    });
   },
 );
-
