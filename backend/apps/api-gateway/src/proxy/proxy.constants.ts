@@ -37,8 +37,21 @@ export const SERVICE_ROUTES: readonly ServiceRouteConfig[] = [
   {
     upstreamName: 'ai-service',
     envKey: 'AI_SERVICE_URL',
-    prefixes: ['/api/v1/ocr', '/ocr'],
+    prefixes: ['/api/v1/identity/verify'],
     timeoutEnvKey: 'AI_SERVICE_TIMEOUT_MS',
+    pathRewrite: (path, req) => {
+      const userId = req.headers['x-user-id'];
+      const queryIndex = path.indexOf('?');
+      const query = queryIndex >= 0 ? path.slice(queryIndex) : '';
+      return typeof userId === 'string' && userId
+        ? `/api/identity/${encodeURIComponent(userId)}/verify${query}`
+        : `/api/identity/verify${query}`;
+    },
+  },
+  {
+    upstreamName: 'ai-service',
+    envKey: 'AI_SERVICE_URL',
+    prefixes: ['/api/v1/ocr', '/ocr'],
   },
   {
     upstreamName: 'catalog-service',
@@ -79,7 +92,9 @@ export const SERVICE_ROUTES: readonly ServiceRouteConfig[] = [
       '/api/v1/requests',
     ],
     excludeMatch: (pathname: string) =>
-      /^\/api\/v1\/requests\/[^/?#]+\/candidates(\/.*)?(\?.*)?$/.test(pathname) ||
+      /^\/api\/v1\/requests\/[^/?#]+\/candidates(\/.*)?(\?.*)?$/.test(
+        pathname,
+      ) ||
       /^\/api\/v1\/orders\/[^/?#]+\/reviews?(\/.*)?(\?.*)?$/.test(pathname),
   },
   {
