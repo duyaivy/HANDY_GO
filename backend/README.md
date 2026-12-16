@@ -2,14 +2,14 @@
 
 > **Chạy cùng mobile qua Metro:** đọc [hướng dẫn ngắn](../docs/HUONG_DAN_BUILD_VA_CHAY.md). Phần 1 là chạy hằng ngày; phần 2 là chuẩn bị env, keys, DB và build lần đầu. Các mô tả scaffold/lệnh cũ ở những phần chưa cập nhật của README này cần đối chiếu với source.
 
-> **HG-23 schema:** xem [quy trình đồng bộ Auth và User & Trust](../docs/HG23_DB_ALIGNMENT.md) trước khi chạy migration. Migration mới chỉ dành cho DB rỗng; không tự xóa/chuyển dữ liệu cũ.
 
 NestJS monorepo gồm **API Gateway** và **10 microservices**, cùng các thư viện dùng chung (**shared libraries**).
 
 > [!NOTE]
 > **Trạng thái hiện tại:**
 >
-> - Gateway, Auth và User & Trust đã có luồng đăng ký, OTP, JWT, session và hồ sơ; các domain còn lại có phần scaffold.
+> - Gateway, Auth và User & Trust đã có luồng đăng ký, OTP, JWT, session và hồ sơ. Order và Tracking đã có luồng nghiệp vụ/event/SSE trong mã nguồn; các domain khác còn có phần scaffold.
+> - Kiểm thử Order/Tracking liên quan pass cục bộ ngày 11/11/2026; suite Compose với hạ tầng thật và pipeline PR chưa được xác minh trong lần rà soát này.
 > - Auth/User & Trust đang dùng PostgreSQL riêng, Prisma, RabbitMQ và RS256; luồng OTP gửi trực tiếp qua Gmail SMTP.
 > - Docker Compose có hai PostgreSQL, RabbitMQ, các ứng dụng NestJS và AI identity service (FastAPI).
 > - Luồng Customer đã chạy trên điện thoại thật; các ca OTP đồng thời, trạng thái deleted và validation backend còn có lỗi đã ghi nhận trong lần kiểm tra trước.
@@ -28,15 +28,15 @@ Trong môi trường local và Docker Compose, `api-gateway` đóng vai trò là
 | **`auth-service`** | `apps/auth-service` | `3001` | Đăng ký, OTP, login, RS256, refresh session, roles và outbox |
 | **`user-trust-service`** | `apps/user-trust-service` | `3002` | Nhận event, lưu user/Customer profile và cung cấp hồ sơ |
 | **`catalog-service`** | `apps/catalog-service` | `3003` | HTTP scaffold cho domain danh mục dịch vụ (catalog) |
-| **`order-service`** | `apps/order-service` | `3004` | HTTP scaffold cho domain đơn yêu cầu dịch vụ (order) |
+| **`order-service`** | `apps/order-service` | `3004` | API yêu cầu dịch vụ và đơn hàng; transactional outbox phát event cho Tracking |
 | **`bidding-service`** | `apps/bidding-service` | `3005` | HTTP scaffold cho domain đấu thầu / báo giá (bidding) |
 | **`matching-service`** | `apps/matching-service` | `3006` | HTTP scaffold cho domain khớp nối dịch vụ (matching) |
 | **`payment-service`** | `apps/payment-service` | `3007` | HTTP scaffold cho domain thanh toán (payment) |
 | **`notification-service`** | `apps/notification-service` | `3008` | HTTP scaffold cho domain thông báo (notification) |
 | **`wallet-service`** | `apps/wallet-service` | `3009` | HTTP scaffold cho domain ví điện tử (wallet - scaffold mở rộng) |
-| **`tracking-service`** | `apps/tracking-service` | `3010` | HTTP scaffold cho domain theo dõi lộ trình (tracking - scaffold mở rộng) |
+| **`tracking-service`** | `apps/tracking-service` | `3010` | Consumer event, timeline/summary và SSE; nghiệm thu hạ tầng thật còn chờ |
 
-AI identity service (FastAPI, `backend/ai-service`) chạy trong Docker Compose, lắng nghe tại port `8000` theo `AI_SERVICE_PORT`; API Gateway truy cập qua `http://ai-service:8000`.
+AI identity service (FastAPI, thư mục `ai/` tại root repository) chạy độc lập ngoài `backend/docker-compose.yml`, lắng nghe mặc định tại port `8000`; API Gateway và các service trong Compose truy cập qua `AI_SERVICE_URL` (mặc định `http://host.docker.internal:8000`).
 
 ### 1.2. Thư viện dùng chung (`libs/`)
 
@@ -124,7 +124,7 @@ docker compose down
 ### 4.2. Cơ chế tự động reload mã nguồn
 
 - Thư mục `apps/`, `libs/`, `nest-cli.json` và `tsconfig*.json` được bind-mount vào container. Khi file `.ts`/`.json` thay đổi, `nodemon` sẽ tự động trigger NestJS restart ứng dụng tương ứng (delay 300ms).
-- AI-service được build riêng từ `ai-service/Dockerfile`, không chạy Python trên host; khi thay đổi source hoặc dependencies của AI, chạy `docker compose up --build -d ai-service api-gateway`.
+- AI-service có `Dockerfile` tại `ai/Dockerfile` ở root repository (không nằm trong `backend/docker-compose.yml`); khi thay đổi cấu hình `AI_SERVICE_URL` cho Gateway, cập nhật env và chạy `docker compose up -d api-gateway`.
 - Thư mục `node_modules` nằm hoàn toàn trong image. Khi thay đổi `package.json` hoặc `pnpm-lock.yaml`, bắt buộc phải rebuild lại image:
 
   ```bash
@@ -136,7 +136,7 @@ docker compose down
 
 ## 5. Chạy trực tiếp trên máy host (Local Development)
 
-API Gateway/NestJS có thể chạy trên host theo các bước bên dưới; AI identity service vẫn chạy trong Docker bằng `docker compose up --build -d ai-service`.
+API Gateway/NestJS có thể chạy trên host theo các bước bên dưới; AI identity service chạy riêng từ thư mục `ai/` tại root repository (lắng nghe tại `AI_SERVICE_URL`, mặc định `http://localhost:8000` khi chạy trên host).
 
 ```bash
 # 1. Cài đặt dependencies
@@ -228,3 +228,12 @@ Phản hồi chuẩn: `{"status":"ok","service":"<name>","timestamp":"..."}`.
   }
 }
 ```
+
+
+## Triển khai Backend production trên 4 VPS
+
+Xem [hướng dẫn triển khai](deploy/production/README.md) để setup Docker, WireGuard, Nginx/TLS, một ENV chung, cloud secrets, GitHub Actions nhánh release và rollback theo manifest cho 12 ứng dụng trên 4 VPS. VPS4 dùng WireGuard `10.77.0.4` cho Message Service. Lần đầu tham gia cụm phải dùng workflow onboarding được phê duyệt rõ ràng; không dùng ENV refresh để bootstrap. Workflow nằm ở `.github/workflows/backend-production.yml` tại root Git repository.
+
+## Message Service Phase 1
+
+[Architecture, database foundation, API/event contracts, verification and Phase 2 handoff](../docs/message-service/README.md). Phase 1 introduces no running chat endpoints or public routing.
