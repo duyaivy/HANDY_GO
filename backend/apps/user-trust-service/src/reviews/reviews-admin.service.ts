@@ -337,6 +337,18 @@ export class ReviewsAdminService implements OnModuleInit, OnModuleDestroy {
               },
             });
           }
+        }
+
+        const initialReview = await tx.workerReview.findUnique({
+          where: { id: reviewId },
+          select: { id: true, workerUserId: true },
+        });
+
+        if (!initialReview) {
+          throw new NotFoundException('Không tìm thấy đánh giá');
+        }
+
+        if (idempotencyKey && requestHash) {
           await tx.reviewModerationRequest.create({
             data: {
               idempotencyKey,
@@ -347,15 +359,6 @@ export class ReviewsAdminService implements OnModuleInit, OnModuleDestroy {
               ),
             },
           });
-        }
-
-        const initialReview = await tx.workerReview.findUnique({
-          where: { id: reviewId },
-          select: { id: true, workerUserId: true },
-        });
-
-        if (!initialReview) {
-          throw new NotFoundException('Không tìm thấy đánh giá');
         }
 
         // P1-01: Khóa worker_profiles trước khi sửa review và tính lại aggregate,
@@ -457,7 +460,10 @@ export class ReviewsAdminService implements OnModuleInit, OnModuleDestroy {
         return response;
       });
     } catch (error) {
-      if (idempotencyKey && this.isUniqueConstraintError(error)) {
+      if (idempotencyKey && this.hasPrismaErrorCode(error, 'P2003')) {
+        throw new NotFoundException('Không tìm thấy đánh giá');
+      }
+      if (idempotencyKey && this.hasPrismaErrorCode(error, 'P2002')) {
         const previousRequest =
           await this.db.reviewModerationRequest.findUnique({
             where: { idempotencyKey },
@@ -505,12 +511,12 @@ export class ReviewsAdminService implements OnModuleInit, OnModuleDestroy {
     return previousRequest.response;
   }
 
-  private isUniqueConstraintError(error: unknown): boolean {
+  private hasPrismaErrorCode(error: unknown, code: string): boolean {
     return (
       typeof error === 'object' &&
       error !== null &&
       'code' in error &&
-      error.code === 'P2002'
+      error.code === code
     );
   }
 

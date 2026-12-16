@@ -379,6 +379,37 @@ describe('ReviewsAdminService', () => {
     ).rejects.toThrow(NotFoundException);
   });
 
+  it('moderateReview with Idempotency-Key throws NotFoundException before creating ledger when review is missing', async () => {
+    txMock.workerReview.findUnique.mockResolvedValueOnce(null);
+    await expect(
+      service.moderateReview(
+        'admin-1',
+        '99999999-9999-4999-8999-999999999999',
+        {
+          status: AdminReviewStatus.HIDDEN,
+          moderationNote: 'Đánh giá không còn tồn tại',
+        },
+        'missing-review-key',
+      ),
+    ).rejects.toThrow(NotFoundException);
+    expect(txMock.reviewModerationRequest.create).not.toHaveBeenCalled();
+  });
+
+  it('moderateReview with Idempotency-Key maps concurrent P2003 FK race to NotFoundException', async () => {
+    dbMock.$transaction.mockRejectedValueOnce({ code: 'P2003' });
+    await expect(
+      service.moderateReview(
+        'admin-1',
+        '99999999-9999-4999-8999-999999999999',
+        {
+          status: AdminReviewStatus.HIDDEN,
+          moderationNote: 'Đánh giá vừa bị xóa đồng thời',
+        },
+        'fk-race-key',
+      ),
+    ).rejects.toThrow(NotFoundException);
+  });
+
   it('replays the stored response without repeating moderation side effects for the same key', async () => {
     const dto = {
       status: AdminReviewStatus.HIDDEN,
