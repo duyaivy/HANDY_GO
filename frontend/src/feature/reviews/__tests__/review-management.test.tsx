@@ -700,4 +700,134 @@ describe("Quản lý đánh giá", () => {
     });
     expect(dialog.getByLabelText("Đánh dấu nghi vấn")).toBeEnabled();
   });
+
+  it("lưu Idempotency-Key trước khi gửi PATCH và phục hồi an toàn nếu reload lúc đang chờ phản hồi", async () => {
+    let resolveFirstPatch!: (response: Response) => void;
+    patchReply = new Promise((resolve) => {
+      resolveFirstPatch = resolve;
+    });
+    const firstMount = mount();
+    const dialog = await openReview();
+    const confirm = await enterDraft(dialog);
+
+    // Trigger PATCH while it stays pending in-flight (never hits catch before reload)
+    fireEvent.click(confirm);
+    await waitFor(() => expect(countPatch()).toBe(1));
+    const firstKey = new Headers(
+      requests.mock.calls.find(([, options]) => options?.method === "PATCH")?.[1]?.headers,
+    ).get("Idempotency-Key");
+    expect(firstKey).toBeTruthy();
+
+    // Case 1: Reload while in-flight, backend did not commit -> auto-verify transitions to unchanged & retries with exact same key
+    firstMount.unmount();
+    patchReply = undefined;
+    mount(new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } }));
+    const reloaded = await openReview();
+    expect(await reloaded.findByText(/Yêu cầu trước vẫn có thể đang xử lý/)).toBeVisible();
+    expect(reloaded.getByLabelText("Ghi chú kiểm duyệt")).toHaveValue("  Ghi chú đang nhập  ");
+
+    fireEvent.click(reloaded.getByRole("button", { name: "Thử gửi lại yêu cầu này" }));
+    await waitFor(() => {
+      expect(reloaded.queryByText(/Chưa xác minh được kết quả kiểm duyệt/)).toBeNull();
+    });
+    const writes = requests.mock.calls.filter(([, options]) => options?.method === "PATCH");
+    expect(writes).toHaveLength(2);
+    expect(new Headers(writes[1][1]?.headers).get("Idempotency-Key")).toBe(firstKey);
+    // Settle the unmounted first mount's in-flight PATCH before the next test starts
+    resolveFirstPatch(error(400));
+    await act(async () => {});
+  });
+
+  it("tự xác minh thành công khi reload lúc PATCH đang pending mà server đã kịp commit", async () => {
+    let resolveFirstPatch!: (response: Response) => void;
+    patchReply = new Promise((resolve) => {
+      resolveFirstPatch = resolve;
+    });
+    const firstMount = mount();
+    const dialog = await openReview();
+    const confirm = await enterDraft(dialog);
+
+    fireEvent.click(confirm);
+    await waitFor(() => expect(countPatch()).toBe(1));
+    firstMount.unmount();
+
+    // Server committed right around reload
+    current = {
+      ...current,
+      status: "flagged",
+      moderatedByUserId: "admin-1",
+      moderationNote: "[spam_seeding] Ghi chú đang nhập",
+      updatedAt: "2026-08-17T08:00:00Z",
+    };
+    mount(new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } }));
+    const reloaded = await openReview();
+    expect(await reloaded.findByText("Trạng thái yêu cầu đã được ghi nhận.")).toBeVisible();
+    expect(countPatch()).toBe(1);
+    expect(reloaded.getByDisplayValue("flagged")).not.toBeChecked();
+
+    resolveFirstPatch(ok(current));
+    await act(async () => {});
+  });
+
+  it("chặn retry khi vượt quá TTL idempotency và chỉ mở khóa sau khi tải lại trạng thái mới nhất", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-08-17T08:00:00.000Z"));
+
+    const firstMount = mount();
+    const dialog = await openReview();
+    const confirm = await enterDraft(dialog);
+
+    patchReply = Promise.resolve(error(503));
+    fireEvent.click(confirm);
+    const retryButton = await dialog.findByRole("button", { name: "Thử gửi lại yêu cầu này" });
+    expect(retryButton).toBeVisible();
+    const firstKey = new Headers(
+      requests.mock.calls.find(([, options]) => options?.method === "PATCH")?.[1]?.headers,
+    ).get("Idempotency-Key");
+
+    // Advance system clock past 24h backend idempotency TTL while modal is open
+    vi.setSystemTime(new Date("2026-08-18T08:05:00.000Z"));
+    fireEvent.click(retryButton);
+
+    expect(await dialog.findByText(/Thời hạn gửi lại an toàn đã hết/)).toBeVisible();
+    expect(dialog.queryByRole("button", { name: "Thử gửi lại yêu cầu này" })).toBeNull();
+    expect(countPatch()).toBe(1);
+
+    // Reloading after TTL still blocks retry immediately
+    firstMount.unmount();
+    mount(new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } }));
+    const reloaded = await openReview();
+    expect(await reloaded.findByText(/Thời hạn gửi lại an toàn đã hết/)).toBeVisible();
+    expect(reloaded.queryByRole("button", { name: "Thử gửi lại yêu cầu này" })).toBeNull();
+
+    // Fail-closed if reloading latest state errors
+    detailError = 503;
+    fireEvent.click(reloaded.getByRole("button", { name: "Tải lại trạng thái mới nhất" }));
+    await waitFor(() => {
+      expect(reloaded.getByRole("button", { name: "Tải lại trạng thái mới nhất" })).toBeEnabled();
+    });
+    expect(reloaded.getByText(/Thời hạn gửi lại an toàn đã hết/)).toBeVisible();
+
+    // Succeeding reload updates review state and unlocks for a brand-new operation with a new key
+    detailError = 0;
+    patchReply = undefined;
+    current = {
+      ...current,
+      comment: "Nhận xét mới sau 24 giờ",
+      updatedAt: "2026-08-18T08:05:00.000Z",
+    };
+    fireEvent.click(reloaded.getByRole("button", { name: "Tải lại trạng thái mới nhất" }));
+    await waitFor(() => {
+      expect(reloaded.queryByText(/Chưa xác minh được kết quả kiểm duyệt/)).toBeNull();
+    });
+    expect(reloaded.getByText("Nhận xét mới sau 24 giờ")).toBeVisible();
+
+    const nextConfirm = await enterDraft(reloaded);
+    fireEvent.click(nextConfirm);
+    await waitFor(() => expect(countPatch()).toBe(2));
+    const writes = requests.mock.calls.filter(([, options]) => options?.method === "PATCH");
+    const secondKey = new Headers(writes[1][1]?.headers).get("Idempotency-Key");
+    expect(secondKey).toBeTruthy();
+    expect(secondKey).not.toBe(firstKey);
+  });
 });

@@ -23,9 +23,10 @@ export default function ReviewModerationForm({ review, moderation, unavailable }
 }) {
   const [localDraft, setDraft] = useState(emptyDraft);
   const [baseline, setBaseline] = useState<string | null>(null);
-  const { verification, checking } = moderation;
-  const unverified = verification && verification.result !== "verified" ? verification : null;
-  const draft = unverified?.draft ?? localDraft;
+  const { verification, checking, reloading } = moderation;
+  const draftSource = verification && verification.result !== "verified" ? verification : null;
+  const unverified = !moderation.pending ? draftSource : null;
+  const draft = draftSource?.draft ?? localDraft;
   const { status, reasonType, note } = draft;
   const revision = review ? reviewRevision(review) : null;
   const changed = baseline !== null && revision !== baseline;
@@ -36,7 +37,7 @@ export default function ReviewModerationForm({ review, moderation, unavailable }
     : (noteRequired || note.length > 0) && !trimmed
       ? noteRequired ? "Vui lòng nhập ghi chú kiểm duyệt." : "Ghi chú phải có nội dung."
       : "";
-  const disabled = unavailable || moderation.pending || Boolean(unverified);
+  const disabled = unavailable || moderation.pending || reloading || Boolean(unverified);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -80,19 +81,36 @@ export default function ReviewModerationForm({ review, moderation, unavailable }
     setBaseline(null);
   }
 
+  async function handleRefreshExpired() {
+    const request = moderation.refreshExpired();
+    if (!request) return;
+
+    try {
+      await request;
+      setDraft(emptyDraft);
+      setBaseline(null);
+    } catch {
+      // Refresh error is surfaced via toast in useReviewModeration.
+    }
+  }
+
   return (
     <form onSubmit={handleSubmit} noValidate className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
       <h3 className="text-[14px] font-semibold text-slate-900">Kiểm duyệt đánh giá</h3>
       {unverified ? (
         <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[13px] text-amber-900">
           <p role="status" className="font-semibold">Chưa xác minh được kết quả kiểm duyệt.</p>
+          {unverified.result === "waiting" && <p>Đang đối chiếu kết quả yêu cầu trước với máy chủ.</p>}
           {unverified.result === "failed" && <p>Không thể kiểm tra kết quả. Hãy thử lại khi kết nối ổn định.</p>}
           {unverified.result === "unchanged" && <p>Yêu cầu trước vẫn có thể đang xử lý. Hãy kiểm tra lại sau.</p>}
           {unverified.result === "different" && <p>Dữ liệu hiện tại chưa khớp với yêu cầu đã gửi.</p>}
+          {unverified.result === "expired" && (
+            <p>Thời hạn gửi lại an toàn đã hết. Hãy tải lại trạng thái mới nhất để xác nhận trước khi tạo thao tác mới.</p>
+          )}
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
-              disabled={checking || moderation.pending}
+              disabled={checking || reloading || moderation.pending}
               onClick={moderation.verify}
               className="cursor-pointer font-semibold underline disabled:cursor-not-allowed disabled:opacity-50"
             >
@@ -101,7 +119,7 @@ export default function ReviewModerationForm({ review, moderation, unavailable }
             {(unverified.result === "unchanged" || unverified.result === "failed") && (
               <button
                 type="button"
-                disabled={checking || moderation.pending}
+                disabled={checking || reloading || moderation.pending}
                 onClick={() => void handleRetry()}
                 className="cursor-pointer font-semibold text-[#FF5E14] underline disabled:cursor-not-allowed disabled:opacity-50"
               >
@@ -111,11 +129,21 @@ export default function ReviewModerationForm({ review, moderation, unavailable }
             {unverified.result === "different" && (
               <button
                 type="button"
-                disabled={checking || moderation.pending}
+                disabled={checking || reloading || moderation.pending}
                 onClick={handleAcknowledgeDifferent}
                 className="cursor-pointer font-semibold underline disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Tôi đã kiểm tra đánh giá mới
+              </button>
+            )}
+            {unverified.result === "expired" && (
+              <button
+                type="button"
+                disabled={checking || reloading || moderation.pending}
+                onClick={() => void handleRefreshExpired()}
+                className="cursor-pointer font-semibold text-[#FF5E14] underline disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {reloading ? "Đang tải lại…" : "Tải lại trạng thái mới nhất"}
               </button>
             )}
           </div>
