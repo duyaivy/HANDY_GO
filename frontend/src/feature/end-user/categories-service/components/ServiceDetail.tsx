@@ -27,6 +27,10 @@ import { CategoryServiceNavbar } from "./CategoryServiceNavbar";
 import { DownloadAppSection } from "./DownloadAppSection";
 import { Footer } from "@/feature/landing-page/components/Footer";
 import { DownloadModal } from "@/feature/landing-page/components/DownloadModal";
+import {
+  PublicServiceCard,
+  PublicServiceCardSkeleton,
+} from "./PublicServiceCard";
 import { SafeServiceImage } from "./SafeServiceImage";
 import {
   formatPublicServicePriceRange,
@@ -454,12 +458,7 @@ export const ServiceDetail: React.FC = () => {
               {relatedQuery.isPending || relatedQuery.isFetching ? (
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4 lg:gap-5">
                   {Array.from({ length: 4 }).map((_, index) => (
-                    <div key={index} className="rounded-2xl bg-white p-4">
-                      <Skeleton className="mb-4 h-44 w-full rounded-xl" />
-                      <Skeleton className="mb-3 h-4 w-24" />
-                      <Skeleton className="mb-3 h-6 w-3/4" />
-                      <Skeleton className="h-4 w-full" />
-                    </div>
+                    <PublicServiceCardSkeleton key={index} />
                   ))}
                 </div>
               ) : relatedQuery.isError ? (
@@ -490,48 +489,12 @@ export const ServiceDetail: React.FC = () => {
                 // DANH SÁCH DỊCH VỤ LIÊN QUAN
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4 lg:gap-5">
                   {relatedServices.map((item) => (
-                    <button
+                    <PublicServiceCard
                       key={item.id}
-                      type="button"
-                      onClick={() => handleSelectService(item.id)}
-                      className="group flex h-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-3xl border border-slate-100 bg-white p-3 text-left shadow-sm transition-all duration-300 hover:-translate-y-1 hover:border-orange-200 hover:shadow-xl"
-                    >
-                      {/* HÌNH ẢNH */}
-                      <div className="mb-4 flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-2xl bg-[#EEF3FB]">
-                        <SafeServiceImage
-                          src={item.iconUrl}
-                          alt={item.name}
-                          iconSize={32}
-                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                        />
-                      </div>
-
-                      {/* NỘI DUNG */}
-                      <div className="flex flex-1 flex-col px-2 pb-2">
-                        <span className="mb-2 text-xs font-bold text-[#FF5E14]">
-                          {item.category?.name ??
-                            categoryName ??
-                            "Dịch vụ HandyGo"}
-                        </span>
-
-                        <h3 className="line-clamp-2 break-words text-base font-extrabold leading-6 transition-colors group-hover:text-[#FF5E14]">
-                          {item.name}
-                        </h3>
-
-                        <p className="mt-2 line-clamp-2 text-sm leading-6 text-slate-500">
-                          {item.description ||
-                            "Khám phá thông tin dịch vụ trên HandyGo."}
-                        </p>
-
-                        <div className="mt-auto flex items-center gap-2 pt-5 text-sm font-bold text-[#FF5E14]">
-                          Xem chi tiết
-                          <ArrowRight
-                            size={16}
-                            className="transition-transform group-hover:translate-x-1"
-                          />
-                        </div>
-                      </div>
-                    </button>
+                      service={item}
+                      fallbackCategoryName={categoryName}
+                      onSelect={handleSelectService}
+                    />
                   ))}
                 </div>
               )}

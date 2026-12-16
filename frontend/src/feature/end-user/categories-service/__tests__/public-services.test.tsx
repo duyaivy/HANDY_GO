@@ -441,12 +441,19 @@ describe("ServiceDetail", () => {
       screen.queryByRole("heading", { name: "Các vấn đề thường gặp" }),
     ).not.toBeInTheDocument();
 
-    // Section 3: Related Services excludes svc-1 and shows svc-2, svc-3
+    // Section 3: Related Services excludes svc-1 and reuses PublicServiceCard for svc-2, svc-3
     expect(
       screen.getByRole("heading", { name: "Dịch vụ liên quan" }),
     ).toBeInTheDocument();
     expect(await screen.findByText("Bơm gas máy lạnh")).toBeInTheDocument();
     expect(screen.getByText("Tháo lắp máy lạnh")).toBeInTheDocument();
+    expect(screen.getByText("200.000 – 450.000đ")).toBeInTheDocument();
+    expect(screen.getAllByText("Giá tham khảo")).toHaveLength(2);
+    expect(screen.getAllByText(/Chi tiết/)).toHaveLength(2);
+    expect(
+      screen.queryByText("Nạp gas R32/R410A chính hãng."),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Xem chi tiết")).not.toBeInTheDocument();
 
     // Section 4: DownloadAppSection preserved
     expect(
