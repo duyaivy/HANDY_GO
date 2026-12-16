@@ -1,67 +1,325 @@
-# Danh mục thành phần tái sử dụng
+# AGENTS.md - Development Standards & Reusable Component Registry
 
-Chỉ ghi thư viện dùng chung và helper đang được dùng ở nhiều luồng.
-Không ghi module khởi tạo riêng của service, chi tiết triển khai hoặc thành phần
-chỉ có một nơi dùng. Không thêm mục chỉ vì vừa tạo file mới.
-Không tự cập nhật danh mục sau mỗi task. Khi thêm mục, phải xác minh nơi dùng
-thực tế trong code nghiệp vụ; test, re-export và đăng ký DI không tính là bằng
-chứng tái sử dụng. Ngoại lệ: người dùng yêu cầu ghi nhận một API dùng chung.
-Với mục đã có, chỉ sửa khi API/đường dẫn thay đổi hoặc xóa khi không còn phù hợp.
-Đường dẫn tính từ `backend/`. Helper trong `apps/` chỉ dùng trong service sở hữu;
-không import chéo giữa các microservice.
+> **Scope:** `backend` workspace (HANDY GO - PBL6 Project)  
+> **Target Audience:** Autonomous AI Coding Agents & Pair-Programming Assistants  
+> **Enforcement:** Mandatory rules, architectural boundaries, and reusable registry.
 
-## Thư viện dùng chung
+---
 
-| Thư viện          | Đường dẫn              | Công dụng                                                               |
-| ----------------- | ---------------------- | ----------------------------------------------------------------------- |
-| `@app/common`     | `libs/common/src/`     | Bootstrap, lỗi/response chuẩn, domain events, outbox và email template. |
-| `@app/auth`       | `libs/auth/src/`       | JWT, guards, decorators và phân quyền.                                  |
-| `@app/config`     | `libs/config/src/`     | Nạp, kiểm tra và đọc cấu hình.                                          |
-| `@app/database`   | `libs/database/src/`   | Prisma clients, chọn database URL và cấu hình connection pool.          |
-| `@app/rabbitmq`   | `libs/rabbitmq/src/`   | Publish, RPC, ACK/NACK và cấu hình transport.                           |
-| `@app/redis`      | `libs/redis/src/`      | Cache, Pub/Sub, cấu trúc dữ liệu và distributed lock.                   |
-| `@app/logger`     | `libs/logger/src/`     | Pino, request ID và che secrets.                                        |
-| `@app/cloudinary` | `libs/cloudinary/src/` | Upload ảnh và ký upload video trực tiếp.                                |
+## 📌 Critical Directive: Self-Updating Reusable Registry Protocol
 
-## Helper dùng chung cần tra cứu trực tiếp
+> [!IMPORTANT]
+> **MANDATORY FOR ALL AGENTS:**
+> Whenever you implement, extend, or optimize:
+> 1. A shared library, utility function, or helper.
+> 2. A cross-cutting service, repository, messaging client, or RPC contract.
+> 3. A reusable decorator, guard, filter, or interceptor.
+> 
+> 👉 **YOU MUST IMMEDIATELY UPDATE SECTION 4 ("Reusable Component Registry") OF THIS DOCUMENT** before completing your turn. Specify: Component/Function Name, File Path, Purpose, and Usage Example.
 
-| Component                                                                             | Đường dẫn                                          | Công dụng                                                                                                            |
-| ------------------------------------------------------------------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `bootstrapApplication`                                                                | `libs/common/src/bootstrap.ts`                     | Khởi tạo ứng dụng với logging, prefix, CORS, validation và shutdown hooks; hỗ trợ `connectMicroservices`/`setupApp`. |
-| `AppException`, `ERROR_CODES`                                                         | `libs/common/src/errors/app-error.ts`              | Lỗi ứng dụng có mã và dữ liệu chuẩn.                                                                                 |
-| `HttpExceptionFilter`                                                                 | `libs/common/src/filters/http-exception.filter.ts` | Chuẩn hóa response lỗi và ghi log tập trung.                                                                         |
-| `ApiResponseDto`, `ApiErrorResponseDto`, `buildSuccessResponse`, `buildErrorResponse` | `libs/common/src/dto/api-response.dto.ts`          | Tạo response envelope thống nhất.                                                                                    |
-| `EVENT_PATTERNS`, `DomainEvent`                                                       | `libs/common/src/events/`                          | Tên event và envelope dùng giữa các service.                                                                         |
-| `OrderCreatedPayload`, `OrderStatusChangedPayload`, `ServiceRequestBiddingClosedPayload` | `libs/common/src/events/order-tracking-payloads.ts` | Payload dùng chung giữa Order Service và Tracking Service. |
-| Message contracts, validators và policy                                               | `libs/common/src/message-contracts/`               | Contract và validation dùng cho Message Service và Notification Service. |
-| `OutboxPublisherService`, `OutboxRepository`                                          | `libs/common/src/outbox/`                          | Publisher và repository contract dùng chung cho các adapter outbox.                                                  |
-| `PollBackoff`, `safeOutboxError`                                                      | `libs/common/src/outbox/poll-backoff.ts`           | Backoff có jitter và chuẩn hóa lỗi dependency để ghi log an toàn.                                                    |
-| `renderEmailTemplate`                                                                 | `libs/common/src/templates/`                       | Render email từ template và biến đầu vào.                                                                            |
-| `Public`, `RequirePermissions`, `RequireRoles`, `CurrentUser`                         | `libs/auth/src/auth.decorators.ts`                 | Metadata phân quyền và lấy identity từ request đã xác thực.                                                          |
-| `TokenSignerService`, `TokenVerifierService`                                          | `libs/auth/src/`                                   | Ký/xác minh JWT RS256; dùng cùng guards và types được export bởi `@app/auth`.                                        |
-| `optionalValue`                                                                       | `libs/config/src/optional-env.ts`                  | Thiếu/rỗng/whitespace thành unset; giữ nguyên giá trị nonblank. Ví dụ: `optionalValue(value) ?? fallback`.           |
-| `validateProductionServiceEndpoints`                                                  | `libs/config/src/service-endpoints.ts`             | Kiểm tra endpoint theo registry; được gọi bởi `ConfigModule.forRoot`.                                                |
-| `runtimeDatabaseUrl`                                                                  | `libs/database/src/pool.config.ts`                 | Yêu cầu URL PostgreSQL riêng cho service và áp dụng schema sở hữu.            |
-| `databasePoolConfig`, `databasePoolError`                                             | `libs/database/src/pool.config.ts`                 | Kiểm tra giới hạn pool/timeout cho PrismaPg và log lỗi pool không lộ credentials.                                    |
+---
 
-## Helper nội bộ service
+## 1. Architectural Foundation: Feature-Based (Vertical Slice)
 
-Các mục dưới đây dùng lại trong service sở hữu; không import trực tiếp từ một
-microservice sang microservice khác. Thư viện dùng chung giữa service nằm ở `libs/`.
+All microservices located under `backend/apps/<service-name>` (e.g., `auth-service`, `catalog-service`, `user-trust-service`, etc.) **MUST** strictly adhere to the **Feature-Based (Vertical Slice)** architecture.
 
-| Component                                                          | Đường dẫn                                                                                                        | Công dụng                                                                                                                |
-| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `normalizeVietnamesePhone`, `isValidVietnamesePhone`               | `apps/auth-service/src/common/utils/phone.util.ts`                                                               | Chuẩn hóa và kiểm tra số điện thoại Việt Nam.                                                                            |
-| `resolveClientIp`, `normalizeClientIp`                             | `apps/auth-service/src/common/utils/client-ip.util.ts`; `apps/wallet-service/src/common/utils/client-ip.util.ts` | Kiểm tra IP và chỉ tin forwarded IP sau khi xác minh gateway secret.                                                     |
-| `BcryptPasswordHasher`, `PASSWORD_HASHER`                          | `apps/auth-service/src/common/security/password-hasher.ts`                                                       | Hash/so sánh mật khẩu qua một contract dùng chung cho các luồng Auth.                                                    |
-| `PostgresThrottlerStorage`                                         | `apps/auth-service/src/common/rate-limit/postgres-throttler-storage.ts`                                          | Storage PostgreSQL cho Nest throttler.                                                                                   |
-| `generateRequestCode`, `generateOrderCode`                         | `apps/order-service/src/common/utils/code-generator.util.ts`                                                     | Sinh mã request/order theo định dạng thống nhất.                                                                         |
-| `CurrentUser`, `CurrentUserId`                                     | `apps/order-service/src/common/decorators/current-user.decorator.ts`                                             | Lấy identity từ gateway headers sau khi guard xác thực request.                                                          |
-| `assertTrustedGateway`, `extractWorkerIdentity`                    | `apps/bidding-service/src/common/utils/security.util.ts`                                                         | Xác minh gateway secret và lấy worker identity.                                                                          |
-| `TrustedGatewayGuard`, `AdminGuard`, `GatewayUserId`               | `apps/notification-service/src/common/`                                                                          | Xác thực request từ gateway, kiểm tra admin và lấy user ID đã xác thực.                                                  |
-| `resolveNotificationDatabaseUrl`                                   | `apps/notification-service/src/common/notification-database.config.ts`                                           | Xác thực URL riêng và schema Notification.                                                                         |
-| `PersistenceErrorsInterceptor`                                     | `apps/notification-service/src/common/persistence-errors.interceptor.ts`                                         | Ánh xạ lỗi storage sang HTTP và che thông tin nhạy cảm.                                                                  |
-| `encodeNotificationCursor`, `decodeNotificationCursor`             | `apps/notification-service/src/notifications/notification-cursor.ts`                                             | Cursor phân trang gắn với user và bộ lọc.                                                                                |
-| `NOTIFICATION_EVENTS`, `EventDataMap`, `validateNotificationEvent` | `apps/notification-service/src/events/event-contracts.ts`                                                        | Contract và validation chung cho các luồng nhận event của Notification.                                                  |
-| `PushErrorClassifier`, `PushPayloadBuilder`                        | `apps/notification-service/src/push/`                                                                            | Phân loại lỗi FCM và tạo payload push với metadata được phép.                                                            |
-| `searchCatalogPage`                                                | `apps/catalog-service/src/common/catalog-search.ts`                                                              | Tìm tên/mô tả không phân biệt dấu bằng PostgreSQL, giữ bộ lọc, thứ tự và count/page; trả ID trang để hydrate qua Prisma. |
+### 1.1. Standard Service Directory Layout
+```
+apps/<service-name>/src/
+├── <feature-a>/                     # Self-contained Business Domain Feature A
+│   ├── dto/                         # Feature-specific DTOs
+│   │   ├── <action>-<feature>.dto.ts
+│   │   └── <feature>-response.dto.ts
+│   ├── <feature>.controller.ts      # HTTP Controller (Routing, OpenAPI/Swagger, Validation)
+│   ├── <feature>.controller.spec.ts # Controller Unit Tests
+│   ├── <feature>.service.ts         # Feature Business Logic & Domain Operations
+│   ├── <feature>.service.spec.ts    # Service Unit Tests
+│   ├── <feature>.module.ts          # NestJS Feature Module
+│   └── index.ts                     # Feature Public API (Barrel Export)
+│
+├── health/                          # Standardized Microservice Health Feature
+│   ├── health.controller.ts
+│   ├── health.controller.spec.ts
+│   └── health.module.ts
+│
+├── common/                          # Service-Internal Cross-Cutting Infrastructure
+│   ├── <service>-common.module.ts   # Global Module aggregating DB, Throttler, RPC, Outbox, etc.
+│   ├── constants/                   # Internal constants & configuration keys
+│   ├── dto/                         # DTOs shared across multiple features (e.g., pagination, auth envelopes)
+│   ├── utils/                       # Internal utilities & helpers
+│   └── ...                          # Internal clients (RPC, DB repositories, session, etc.)
+│
+├── <service-name>.module.ts         # Root Service Module (imports only common & feature modules)
+└── main.ts                          # Standardized bootstrap entry point
+```
+
+### 1.2. Strict Architectural Invariants & Constraints
+1. **NO ROOT-LEVEL LAYER FOLDERS:** Do NOT create monolithic layer folders directly under `src/` (e.g., `src/controllers/`, `src/services/`, `src/flows/`, `src/dto/`). All business logic belongs to its respective feature folder.
+2. **SELF-CONTAINED MODULES:** Every feature must be an independent NestJS module with its own Controller, Service, Module, DTOs, and Tests.
+3. **DTO ISOLATION:** Keep DTOs inside `src/<feature>/dto/`. Only elevate a DTO to `src/common/dto/` or `libs/` if it serves as a shared contract for 2 or more distinct features.
+4. **NO CIRCULAR DEPENDENCIES:** Features must never form circular imports. If Feature A requires functionality from Feature B, inject Feature B's service via `FeatureBModule` exports, or extract the shared concern into `common/` or `libs/`.
+5. **FAIL-CLOSE INTEGRATION:** External RPC calls and cross-service dependencies must fail gracefully without leaving the database in an inconsistent state.
+
+---
+
+## 2. Technology Stack & Core Conventions
+
+- **Runtime & Framework:** Node.js (ESM), NestJS v12.
+- **Language & Compiler:** TypeScript 6 (Strict Mode, ESNext module resolution, `.js` import extensions).
+- **Package Manager:** `pnpm` (Monorepo workspace).
+- **ORM & Data Storage:** Prisma Client with PostgreSQL connection pooling (`@prisma/adapter-pg`).
+- **Messaging & Event-Driven:** RabbitMQ (`amqp-connection-manager`, `amqplib`) via transactional Outbox Pattern.
+- **Cache & Rate-Limiting:** Redis (`ioredis`), NestJS Throttler (`@nestjs/throttler`).
+- **Security & Cryptography:** RS256 Asymmetric JWT signing/verification, HMAC-SHA256, bcrypt.
+- **Structured Logging:** Pino structured JSON logger via `nestjs-pino`.
+- **Testing Framework:** Vitest (Native ESM test runner).
+
+---
+
+## 3. Quality Gate (Mandatory Verification Commands)
+
+Before completing any code modifications, the agent **MUST** run and pass the following quality gates:
+
+```bash
+# 1. Run unit & integration tests for the modified service
+pnpm test apps/<service-name>
+
+# 2. Strict TypeScript typecheck across monorepo & Prisma clients
+pnpm run typecheck
+
+# 3. Monorepo linter verification (Oxlint)
+pnpm run lint
+```
+
+> **Zero-Tolerance Policy:** No compilation errors, unresolved lint warnings, or broken test suites are permitted in the final response.
+
+---
+
+## 4. Reusable Component Registry
+
+**DO NOT REINVENT THE WHEEL. REUSE THE FOLLOWING EXISTING ASSETS:**
+
+### 4.1. Monorepo Shared Libraries (`libs/`)
+
+| Library (`libs/`) | Exported Asset | Purpose & Usage Contract |
+| :--- | :--- | :--- |
+| **`@app/common`**<br>`libs/common/src/` | `AppException`<br>`ERROR_CODES`<br>`AppErrorDetails` | **Standardized HTTP Exceptions.**<br>`throw new AppException(HttpStatus.BAD_REQUEST, ERROR_CODES.VALIDATION_ERROR, 'Error description', { details });`<br>Supports `details.verification` containing `challengeId`, `phone`, `emailMasked`, `expiresAt`, `resendAvailableAt` for pending account and delivery failure flows. |
+| | `bootstrapApplication(Module, options?)` | **Microservice Bootstrap Engine.** Configures Pino logging, global `/api/v1` prefix, CORS, Swagger OpenAPI, and global ValidationPipe. Accepts `BootstrapOptions` (`connectMicroservices`, `setupApp`) or a bare `SetupAppCallback`. Used in `main.ts`. |
+| | `HttpExceptionFilter` | **Global Exception Filter & Detailed Error Logger.** Catches all exceptions, formats standardized JSON error responses, logs full 5xx/4xx error context with method, URL, message & stack traces, and injects error details into `pino-http`. |
+| | `OutboxPublisherService`<br>`OutboxRepository` | **Reliable Transactional Outbox Pattern.** Persists domain events into the database within the same transaction and asynchronously dispatches to RabbitMQ with DLQ & retry support. |
+| | `renderEmailTemplate(template, vars)` | **HTML Email Template Renderer.** Injects dynamic placeholders `{{variable}}` into branded HANDY GO responsive HTML email layouts. |
+| | `EVENT_PATTERNS` | **Standardized Domain Event Constants.** E.g., `EVENT_PATTERNS.USER_REGISTERED` (eventVersion: 3, unified payload containing `roles: ["Customer", "Worker"]`). |
+| | `ApiResponseEnvelope`<br>`ApiResponseDto`<br>`buildSuccessResponse(data, message, statusCode)` | **Standardized API Response Envelope Engine.** Wraps all HTTP responses across microservices in `{ statusCode: 200, message: '...', data: T }` structure. |
+| **`@app/auth`**<br>`libs/auth/src/` | `@Public()` | Disables default JWT authentication guard for open endpoints (e.g., login, register, health). |
+| | `@RequirePermissions(...)` | Enforces declarative RBAC permission codes on routes. E.g., `@RequirePermissions(StandardPermissions.AUTH_ME)`. |
+| | `@CurrentUser()` | Parameter decorator resolving the authenticated user from the JWT payload: `@CurrentUser() user: AuthenticatedUser`. |
+| | `TokenSignerService` | **RS256 JWT Signer.** Generates access tokens, refresh tokens, and SHA-256 token hashes using RSA private keys. |
+| | `TokenVerifierService` | **RS256 JWT Verifier.** Validates tokens using public keys without requiring access to private keys. |
+| | `Role`, `RegisterRole`<br>`StandardPermissions` | Canonical enums for roles (`CUSTOMER`, `WORKER`, `ADMIN`) and permissions (`AUTH_ME`, `PROFILE_READ`, `PROFILE_UPDATE`, ...). |
+| **`@app/database`**<br>`libs/database/src/` | `AuthPrismaService` | Prisma client connected to `auth_db` with connection pooling. |
+| | `UserTrustPrismaService` | Prisma client connected to `user_trust_db` with connection pooling. |
+| **`@app/config`**<br>`libs/config/src/` | `ConfigModule.forRoot(...)`<br>`ConfigService` | Strongly-typed environment variables, port definitions, secrets (`isProduction`, `nodeEnv`, `cloudinaryVideoChunkSizeMb`, etc.), and required key validation. |
+| **`@app/rabbitmq`**<br>`libs/rabbitmq/src/` | `RabbitMQService` | RabbitMQ event broadcasting and RPC request-reply communications. |
+| **`@app/redis`**<br>`libs/redis/src/` | `RedisService` | Redis cache access: `get`, `set`, `del`, `expire`. |
+| **`@app/logger`**<br>`libs/logger/src/` | `LoggerModule.forRoot(name)` | High-performance Pino structured JSON logging module. |
+| **`@app/cloudinary`**<br>`libs/cloudinary/src/` | `CloudinaryModule`<br>`CloudinaryService` | **Cloudinary Media Storage Integration.** Streaming image upload (`uploadImage`) and signed direct big-video chunk upload initialization (`createVideoUploadSignature`). |
+
+---
+
+### 4.2. Service-Internal Utilities & Infrastructure
+
+| File Path | Function / Class | Purpose & Usage Contract |
+| :--- | :--- | :--- |
+| `apps/api-gateway/src/dev/dev-video-upload.controller.ts` | `DevVideoUploadController` | **Development Video Upload Tester.** Serves HTML/JS tester page at `GET /dev/video-upload` in non-production environments (`NODE_ENV !== 'production'`) for direct-to-Cloudinary chunked video upload testing. Throws `404` in production. |
+| `common/utils/client-ip.util.ts` | `resolveClientIp(config, req, fallbackIp)` | **IP Spoofing Prevention.** Only trusts `x-forwarded-for` when validated against `x-internal-secret` from the API Gateway. Falls back to socket IP. |
+| `common/utils/phone.util.ts` | `normalizeVietnamesePhone(rawPhone)` | **E.164 Vietnamese Mobile Phone Normalization.** Converts valid 10-digit mobile numbers (03, 05, 07, 08, 09) to `+84xxxxxxxxx`. Handles leading zeros (`840...`, `+840...`). Throws `BadRequestException` on invalid formats. |
+| `common/utils/phone.util.ts` | `isValidVietnamesePhone(rawPhone)` | Boolean validator checking if a string conforms to Vietnamese mobile standards. |
+| `common/utils/password.util.ts` | `@IsMaxByteLength(72)` | **UTF-8 Byte Length Validator.** Enforces strict 72-byte limit matching mobile and bcrypt boundary, preventing truncation vulnerabilities while preserving 8-64 char complexity rules. |
+| `common/utils/auth-response.builder.ts` | `AuthResponseBuilder` | **Standardized API Response Envelopes.** Factory methods: `buildRegisterResponse` (includes `challengeId`), `buildAuthSuccessResponse`, `buildResendOtpResponse` (includes `challengeId`), `buildLogoutResponse`, `buildMeResponse`. |
+| `common/rate-limit/rate-limiter.service.ts` | `RateLimiterService` | **Multi-Tier Rate Limiting & Brute-Force Lockout:**<br>- `checkAndIncrement(key, limit, windowSecs, message)`: Throttler sliding window.<br>- `checkFailedLogins(phone)`: Lockout check (5 failed attempts locks for 15 minutes).<br>- `recordFailedLogin(phone)` & `resetFailedLogins(phone)`: Counter management. |
+| `common/session/session.service.ts` | `SessionService` | **Session & Refresh Token Lifecycle:**<br>- `prepareSession()`: Pre-signs JWT prior to database transaction.<br>- `createSession()`: Stores session atomically.<br>- `rotateSession(refreshToken)`: Refresh token rotation with strict 7-day absolute lifetime.<br>- `revokeSession(refreshToken)`: Immediate invalidation on logout. |
+| `common/rpc/user-trust.client.ts` | `UserTrustClient` | **Fail-Close RPC Client.** Communicates via RabbitMQ to verify user status and KYC profile provisioning in `user-trust-service`. |
+| `common/constants/auth.constants.ts` | Configuration Constants | Rate limits, lockout durations (`FAILED_LOGIN_LOCKOUT_SECONDS = 900`), and internal header names (`INTERNAL_GATEWAY_HEADER = 'x-internal-secret'`). |
+| `apps/api-gateway/src/proxy/proxy.constants.ts` | `ServiceRouteConfig.pathRewrite` | **Identity-aware upstream path rewriting.** Use for routes whose downstream path must be derived from gateway-verified headers; e.g. identity verification maps `/api/v1/identity/verify` to the authenticated user's AI endpoint. |
+| `otp/otp.service.ts` | `OtpService` | **Cryptographic OTP & SMTP Service:** Generates 6-digit codes, HMAC-SHA256 hashing, timing-safe equality verification. Supports Gmail SMTP (`smtp.gmail.com:465` SSL with App Password) with fail-fast missing credentials check and delivery failure handling. |
+| `otp/otp-flow.service.ts` | `OtpFlowService` | **Atomic OTP Concurrency & Lockout:**<br>- `verifyEmail`: Transaction-level conditional updates (`isUsed = false`, `deliveryStatus = 'delivered'`, not expired, `attempts < 5`) for both failed and valid codes; 5 failed attempts completely locks verification until new challenge requested.<br>- `resendOtp`: Account row-level lock (`SELECT ... FOR UPDATE`), active pending challenge (15s timeout) / cooldown check returning 429 without sending 2nd email; SMTP dispatch outside transaction with timeout; on SMTP failure old delivered code remains valid and immediate resend allowed. |
+
+---
+
+## 5. Feature Blueprint & Implementation Template
+
+When creating a new business feature, agents must replicate this pattern:
+
+### 5.1. Controller Scaffold — Public Route (`<feature>.controller.ts`)
+```typescript
+import { Body, Controller, HttpCode, HttpStatus, Ip, Post, Req } from '@nestjs/common';
+import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import type { Request } from 'express';
+import { Public } from '@app/auth';
+import { ConfigService } from '@app/config';
+import { resolveClientIp } from '../common/utils/client-ip.util.js';
+import { MyFeatureService } from './my-feature.service.js';
+import { MyFeatureDto } from './dto/my-feature.dto.js';
+
+@ApiTags('My Feature')
+@Controller('my-feature')
+export class MyFeatureController {
+  constructor(
+    private readonly service: MyFeatureService,
+    private readonly config: ConfigService,
+  ) {}
+
+  @Public()
+  @Post('action')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Performs feature business action' })
+  @ApiResponse({ status: 200, description: 'Action completed successfully' })
+  async handleAction(
+    @Body() dto: MyFeatureDto,
+    @Ip() clientIp: string,
+    @Req() req: Request,
+  ) {
+    const ip = resolveClientIp(this.config, req, clientIp);
+    return this.service.execute(dto, ip);
+  }
+}
+```
+
+### 5.2. Controller Scaffold — Protected Route (JWT required)
+
+> [!IMPORTANT]
+> **DOWNSTREAM SERVICES MUST NEVER RE-VERIFY THE JWT TOKEN.**
+> The API Gateway has already verified the RS256 token and injected trusted identity headers.
+> Read user identity directly from these headers — DO NOT import `TokenVerifierService`, `JwtAuthGuard`, or any JWT-decoding logic in downstream services.
+
+The API Gateway (`apps/api-gateway`) performs RS256 JWT verification once and injects the following **trusted internal headers** before forwarding to any downstream service:
+
+| Header | Source (from JWT payload) | Example value |
+| :--- | :--- | :--- |
+| `x-user-id` | `payload.userId` | `uuid-v4-user-id` |
+| `x-user-account-id` | `payload.sub` | `uuid-v4-account-id` |
+| `x-user-roles` | `payload.roles` (JSON array → comma-separated) | `Customer` or `Worker,Admin` |
+| `x-user-permissions` | `payload.permissions` (JSON array → comma-separated) | `profile:read,profile:update` |
+| `x-internal-secret` | `config.internalServiceSecret` | `<32-byte random hex>` |
+| `x-forwarded-for` | Client socket IP (resolved by gateway) | `203.0.113.5` |
+
+**Security invariant enforced by every downstream service:**
+- Validate `x-internal-secret` using **timing-safe comparison** against `config.internalServiceSecret`. If missing or mismatched → reject with `403 Forbidden` immediately.
+- Never trust `x-user-id`, `x-user-roles`, `x-user-permissions` unless `x-internal-secret` is valid (prevents header injection/spoofing from external clients).
+
+```typescript
+import { Controller, Get, Headers, ForbiddenException, HttpCode, HttpStatus } from '@nestjs/common';
+import { ApiOperation, ApiResponse, ApiTags, ApiBearerAuth } from '@nestjs/swagger';
+import { ConfigService } from '@app/config';
+import crypto from 'node:crypto';
+import { MyProtectedService } from './my-protected.service.js';
+
+@ApiTags('My Protected Feature')
+@ApiBearerAuth()
+@Controller('my-resource')
+export class MyProtectedController {
+  constructor(
+    private readonly service: MyProtectedService,
+    private readonly config: ConfigService,
+  ) {}
+
+  @Get('me')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Get current user resource (requires JWT via Gateway)' })
+  @ApiResponse({ status: 200, description: 'Success' })
+  @ApiResponse({ status: 403, description: 'Request did not come from the trusted API Gateway' })
+  async getMyResource(
+    @Headers('x-internal-secret') internalSecret: string | undefined,
+    @Headers('x-user-id') userId: string | undefined,
+    @Headers('x-user-roles') userRoles: string | undefined,
+    @Headers('x-user-permissions') userPermissions: string | undefined,
+  ) {
+    // 1. Validate the request came through the trusted API Gateway
+    this.assertTrustedGateway(internalSecret);
+
+    // 2. Parse identity from headers (no JWT decoding needed)
+    const roles = userRoles ? userRoles.split(',') : [];
+    const permissions = userPermissions ? userPermissions.split(',') : [];
+
+    return this.service.getMyResource(userId!, roles, permissions);
+  }
+
+  private assertTrustedGateway(incomingSecret: string | undefined): void {
+    const expected = this.config.internalServiceSecret;
+    const isValid =
+      !!expected &&
+      !!incomingSecret &&
+      incomingSecret.length === expected.length &&
+      crypto.timingSafeEqual(Buffer.from(incomingSecret), Buffer.from(expected));
+    if (!isValid) {
+      throw new ForbiddenException('Request must originate from the API Gateway');
+    }
+  }
+}
+```
+
+### 5.3. Module Scaffold (`<feature>.module.ts`)
+```typescript
+import { Module } from '@nestjs/common';
+import { MyFeatureController } from './my-feature.controller.js';
+import { MyFeatureService } from './my-feature.service.js';
+
+@Module({
+  controllers: [MyFeatureController],
+  providers: [MyFeatureService],
+  exports: [MyFeatureService],
+})
+export class MyFeatureModule {}
+```
+
+---
+
+## 6. Authentication Architecture: Centralized Gateway Auth (Defense-in-Depth)
+
+> [!IMPORTANT]
+> **This section defines the mandatory security boundary between the API Gateway and all downstream microservices. Every agent MUST understand and enforce this contract.**
+
+### 6.1. Who Does What
+
+```
+[Internet Client]
+     │  Authorization: Bearer <RS256 JWT>
+     ▼
+┌──────────────────────────────────────────────────────────────────────┐
+│  API GATEWAY  (apps/api-gateway)                                     │
+│                                                                      │
+│  ① Strip all client-supplied x-user-* headers (anti-spoofing)        │
+│  ② PUBLIC ROUTES → forward as-is (no token check)                   │
+│  ③ PROTECTED ROUTES → verify RS256 JWT (→ 401 if invalid)           │
+│  ④ Coarse-grained ROLE check per route pattern (→ 403 if denied)    │
+│  ⑤ Inject trusted headers + x-internal-secret, then forward         │
+└───────────────────────────┬──────────────────────────────────────────┘
+                            │ Internal VPC / Docker network
+                            ▼
+┌──────────────────────────────────────────────────────────────────────┐
+│  DOWNSTREAM SERVICES  (order, catalog, user-trust, wallet, ...)      │
+│                                                                      │
+│  ① Validate x-internal-secret (timing-safe) → 403 if missing/wrong  │
+│  ② Read x-user-id, x-user-roles, x-user-permissions from headers    │
+│  ③ Fine-grained (data-ownership) authorization in service layer      │
+│  ④ NEVER decode/verify the JWT token again                           │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+### 6.2. Public Routes (No JWT Required)
+
+The following route patterns are whitelisted at the Gateway and forwarded without authentication:
+
+| Pattern | Method(s) | Reason |
+| :--- | :--- | :--- |
+| `/api/v1/auth/register` | POST | Registration |
+| `/api/v1/auth/login` | POST | Login |
+| `/api/v1/auth/verify-email` | POST | OTP verification |
+| `/api/v1/auth/resend-otp` | POST | Resend OTP |
+| `/api/v1/auth/refresh` | POST | Token refresh (uses refresh token, not access token) |
+| `/api/v1/catalog` | GET | Public catalog browsing |
+| `/api/v1/categories` | GET | Public category listing |
+| `/health` | GET | Health check |
+| `/docs` | GET | Swagger UI |
+
+> **Critical:** `POST/PUT/PATCH/DELETE` on `/api/v1/catalog` and `/api/v1/categories` are **protected**. Only `GET` is public.

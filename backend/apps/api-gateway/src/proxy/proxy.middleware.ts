@@ -39,10 +39,6 @@ export class ProxyMiddleware implements NestMiddleware {
               )
             : this.config.upstreamTimeoutMs;
 
-      console.log(
-        `[Proxy] ${route.upstreamName} timeout=${timeoutMs}ms target=${targetUrl}`,
-      );
-
       const handler = createProxyMiddleware({
         target: targetUrl,
         changeOrigin: true,
@@ -65,8 +61,6 @@ export class ProxyMiddleware implements NestMiddleware {
                 : existingRequestId) || crypto.randomUUID();
 
             proxyReq.setHeader('x-request-id', requestId);
-
-            // Real-time SSE streams: disable gzip buffering by requesting uncompressed identity stream
             const acceptHeader = String(clientReq.headers['accept'] || '');
             const isSse =
               route.upstreamName.endsWith('-sse') ||
@@ -79,7 +73,7 @@ export class ProxyMiddleware implements NestMiddleware {
 
             fixRequestBody(proxyReq, req);
           },
-          proxyRes: (proxyRes, req, res) => {
+          proxyRes: (proxyRes, _req, res) => {
             const clientRes = res as Response;
             const contentType = String(proxyRes.headers['content-type'] || '');
             const isSse =
@@ -129,17 +123,19 @@ export class ProxyMiddleware implements NestMiddleware {
               errorCode: (err as NodeJS.ErrnoException).code ?? 'UNKNOWN',
               errorName: err.name,
               syscall: (err as NodeJS.ErrnoException).syscall,
-              invalidHeaders: Object.entries(clientReq.headers).flatMap(([name, value]) => {
-                try {
-                  if (value === undefined) return [name];
-                  for (const item of Array.isArray(value) ? value : [value]) {
-                    validateHeaderValue(name, item);
+              invalidHeaders: Object.entries(clientReq.headers).flatMap(
+                ([name, value]) => {
+                  try {
+                    if (value === undefined) return [name];
+                    for (const item of Array.isArray(value) ? value : [value]) {
+                      validateHeaderValue(name, item);
+                    }
+                    return [];
+                  } catch {
+                    return [name];
                   }
-                  return [];
-                } catch {
-                  return [name];
-                }
-              }),
+                },
+              ),
             });
 
             clientRes.status(statusCode).json(
@@ -152,7 +148,7 @@ export class ProxyMiddleware implements NestMiddleware {
                 {
                   upstream: route.upstreamName,
                   timestamp: new Date().toISOString(),
-                  path: clientReq.originalUrl || clientReq.url,
+                  path: (clientReq.originalUrl || clientReq.url).split('?')[0],
                   requestId,
                 },
               ),
