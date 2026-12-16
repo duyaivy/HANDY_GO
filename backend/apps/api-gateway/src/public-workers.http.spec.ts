@@ -91,6 +91,7 @@ describe('API Gateway -> user-trust-service Public Guest HTTP flow & PII protect
             ],
             serviceAreas: [
               {
+                areaLabel: 'Quận 1',
                 address: `${RAW_STREET}, Quận 1, TP. Hồ Chí Minh`,
                 latitude: 10.7769,
                 longitude: 106.7009,
@@ -125,6 +126,7 @@ describe('API Gateway -> user-trust-service Public Guest HTTP flow & PII protect
           ],
           serviceAreas: [
             {
+              areaLabel: 'Quận 1',
               address: `${RAW_STREET}, Quận 1, TP. Hồ Chí Minh`,
               radiusKm: 10,
             },
