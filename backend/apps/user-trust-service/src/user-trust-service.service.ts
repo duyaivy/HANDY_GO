@@ -3595,6 +3595,10 @@ export class UserTrustServiceService {
               id: crypto.randomUUID(),
               workerProfileId: currentReg.workerProfileId,
               address: area.address || null,
+              areaLabel:
+                typeof area.areaLabel === 'string' && area.areaLabel.trim()
+                  ? area.areaLabel.trim()
+                  : null,
               latitude: new Prisma.Decimal(area.latitude),
               longitude: new Prisma.Decimal(area.longitude),
               radiusKm: new Prisma.Decimal(area.radiusKm || 15),

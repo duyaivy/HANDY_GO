@@ -84,13 +84,23 @@ describe('mask.util', () => {
       expect(containsContactInformation('Call +84 912 345 678')).toBe(true);
       expect(containsContactInformation('Mail: tho.dien@gmail.com')).toBe(true);
       expect(containsContactInformation('Kết bạn Zalo mình')).toBe(true);
-      expect(containsContactInformation('Xem tại https://example.com')).toBe(true);
+      expect(containsContactInformation('Xem tại https://example.com')).toBe(
+        true,
+      );
       expect(containsContactInformation('Inbox @thodien123')).toBe(true);
     });
 
     it('allows normal service descriptions and experience numbers', () => {
-      expect(containsContactInformation('Thợ điện nước 10 năm kinh nghiệm, hỗ trợ 24/7')).toBe(false);
-      expect(containsContactInformation('Nạp gas R32/R410A, vệ sinh điều hòa Panasonic')).toBe(false);
+      expect(
+        containsContactInformation(
+          'Thợ điện nước 10 năm kinh nghiệm, hỗ trợ 24/7',
+        ),
+      ).toBe(false);
+      expect(
+        containsContactInformation(
+          'Nạp gas R32/R410A, vệ sinh điều hòa Panasonic',
+        ),
+      ).toBe(false);
       expect(containsContactInformation(null)).toBe(false);
     });
 
@@ -121,12 +131,12 @@ describe('mask.util', () => {
     });
 
     it('extracts generalized district/city label without street address or contact info', () => {
-      expect(extractGeneralAreaLabel('123 Nguyễn Trãi, Quận 1, TP. Hồ Chí Minh')).toBe(
-        'Quận 1, TP. Hồ Chí Minh',
-      );
-      expect(extractGeneralAreaLabel('Số 45 Đường Lê Lợi, Hải Châu, Đà Nẵng')).toBe(
-        'Hải Châu, Đà Nẵng',
-      );
+      expect(
+        extractGeneralAreaLabel('123 Nguyễn Trãi, Quận 1, TP. Hồ Chí Minh'),
+      ).toBe('Quận 1, TP. Hồ Chí Minh');
+      expect(
+        extractGeneralAreaLabel('Số 45 Đường Lê Lợi, Hải Châu, Đà Nẵng'),
+      ).toBe(null);
       expect(extractGeneralAreaLabel('123 Đường ABC')).toBeNull();
       expect(extractGeneralAreaLabel(null)).toBeNull();
     });

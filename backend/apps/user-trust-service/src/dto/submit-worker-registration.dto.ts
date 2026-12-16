@@ -9,6 +9,7 @@ import {
   IsUrl,
   IsUUID,
   Max,
+  MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -34,7 +35,8 @@ export class SubmitWorkerServiceItemDto {
 
   @ApiPropertyOptional({
     description: 'Mô tả chi tiết về kinh nghiệm hoặc gói dịch vụ của thợ',
-    example: 'Kinh nghiệm vệ sinh bảo dưỡng máy lạnh Panasonic, Daikin hơn 5 năm',
+    example:
+      'Kinh nghiệm vệ sinh bảo dưỡng máy lạnh Panasonic, Daikin hơn 5 năm',
   })
   @IsOptional()
   @IsString({ message: 'Mô tả dịch vụ phải là chuỗi ký tự' })
@@ -62,6 +64,15 @@ export class WorkerServiceAreaDto {
   @IsString({ message: 'Địa chỉ phải là chuỗi ký tự' })
   address?: string;
 
+  @ApiPropertyOptional({
+    description: 'Nhãn khu vực hành chính công khai đã xác minh',
+    example: 'Quận Cẩm Lệ, Thành phố Đà Nẵng',
+  })
+  @IsOptional()
+  @IsString({ message: 'areaLabel phải là chuỗi ký tự' })
+  @MaxLength(255, { message: 'areaLabel tối đa 255 ký tự' })
+  areaLabel?: string;
+
   @ApiProperty({
     description: 'Vĩ độ (Latitude) của tâm khu vực nhận việc (-90 đến 90)',
     example: 16.0544,
@@ -81,7 +92,8 @@ export class WorkerServiceAreaDto {
   longitude!: number;
 
   @ApiProperty({
-    description: 'Bán kính tìm việc tính bằng km (lựa chọn từ select box: 5, 10, 15, 20, 25, 30,...)',
+    description:
+      'Bán kính tìm việc tính bằng km (lựa chọn từ select box: 5, 10, 15, 20, 25, 30,...)',
     example: 15,
   })
   @IsNumber({}, { message: 'radiusKm phải là số thực' })
@@ -104,7 +116,9 @@ export class WorkerEvidenceFileDto {
     enum: ['image', 'video'],
     example: 'image',
   })
-  @IsIn(['image', 'video'], { message: 'fileType phải là "image" hoặc "video"' })
+  @IsIn(['image', 'video'], {
+    message: 'fileType phải là "image" hoặc "video"',
+  })
   @IsNotEmpty({ message: 'fileType không được để trống' })
   fileType!: 'image' | 'video';
 
@@ -139,7 +153,8 @@ export class SubmitWorkerRegistrationDto {
   services!: SubmitWorkerServiceItemDto[];
 
   @ApiProperty({
-    description: 'Khu vực thợ nhận làm việc (tọa độ, địa chỉ và bán kính tìm việc)',
+    description:
+      'Khu vực thợ nhận làm việc (tọa độ, địa chỉ và bán kính tìm việc)',
     type: WorkerServiceAreaDto,
   })
   @ValidateNested()
@@ -148,21 +163,24 @@ export class SubmitWorkerRegistrationDto {
   serviceArea!: WorkerServiceAreaDto;
 
   @ApiProperty({
-    description: 'Danh sách ảnh hoặc video minh chứng năng lực thực hiện dịch vụ gửi admin duyệt',
+    description:
+      'Danh sách ảnh hoặc video minh chứng năng lực thực hiện dịch vụ gửi admin duyệt',
     type: [WorkerEvidenceFileDto],
   })
   @IsArray({ message: 'evidenceFiles phải là danh sách file minh chứng' })
   @ValidateNested({ each: true })
   @Type(() => WorkerEvidenceFileDto)
-  @IsNotEmpty({ message: 'Vui lòng đính kèm ít nhất 1 hình ảnh hoặc video minh chứng' })
+  @IsNotEmpty({
+    message: 'Vui lòng đính kèm ít nhất 1 hình ảnh hoặc video minh chứng',
+  })
   evidenceFiles!: WorkerEvidenceFileDto[];
 
   @ApiPropertyOptional({
-    description: 'Khóa idempotency để chống gửi trùng lặp yêu cầu (UUID hoặc chuỗi ngẫu nhiên)',
+    description:
+      'Khóa idempotency để chống gửi trùng lặp yêu cầu (UUID hoặc chuỗi ngẫu nhiên)',
     example: 'idem-123e4567-e89b-12d3-a456-426614174000',
   })
   @IsOptional()
   @IsString({ message: 'idempotencyKey phải là chuỗi ký tự' })
   idempotencyKey?: string;
 }
-

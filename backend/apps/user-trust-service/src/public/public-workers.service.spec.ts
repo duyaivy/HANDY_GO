@@ -24,6 +24,7 @@ describe('PublicWorkersService', () => {
       workerProfile: {
         findMany: vi.fn(),
         findFirst: vi.fn(),
+        count: vi.fn(),
       },
       workerReview: {
         groupBy: vi.fn(),
@@ -93,6 +94,7 @@ describe('PublicWorkersService', () => {
           serviceAreas: [
             {
               address: '123 Nguyễn Trãi, Quận 1, TP. Hồ Chí Minh',
+              areaLabel: 'Quận 1, TP. Hồ Chí Minh',
               latitude: 10.77,
               longitude: 106.7,
               radiusKm: 10,
@@ -117,6 +119,7 @@ describe('PublicWorkersService', () => {
           serviceAreas: [
             {
               address: '45 Lê Lợi, Hải Châu, Đà Nẵng',
+              areaLabel: 'Hải Châu, Đà Nẵng',
               latitude: 16.06,
               longitude: 108.22,
               radiusKm: 15,
@@ -164,6 +167,115 @@ describe('PublicWorkersService', () => {
       expect(areaFiltered.data.items[0].id).toBe(WORKER_PROFILE_1);
     });
 
+    it('does not expose or filter by a raw address when areaLabel is not verified', async () => {
+      dbMock.workerProfile.count.mockResolvedValue(1);
+      dbMock.workerProfile.findMany.mockResolvedValue([
+        {
+          id: WORKER_PROFILE_1,
+          userId: WORKER_USER_1,
+          status: 'verified',
+          completedOrderCount: 15,
+          user: {
+            fullName: 'Nguyễn Văn An',
+            avatarUrl: null,
+          },
+          serviceOfferings: [
+            {
+              title: 'Sửa điện dân dụng',
+              experienceYears: 5,
+            },
+          ],
+          serviceAreas: [
+            {
+              address: '123 Nguyễn Trãi, Quận 1, TP. Hồ Chí Minh',
+              areaLabel: null,
+              latitude: 10.77,
+              longitude: 106.7,
+              radiusKm: 10,
+            },
+          ],
+        },
+      ]);
+      dbMock.workerReview.groupBy.mockResolvedValue([]);
+
+      const result = await service.listPublicWorkersByService(SERVICE_1, {});
+      const filteredResult = await service.listPublicWorkersByService(
+        SERVICE_1,
+        {
+          area: 'Nguyễn Trãi',
+        },
+      );
+
+      expect(dbMock.workerProfile.count).toHaveBeenCalledWith({
+        where: expect.objectContaining({
+          AND: expect.arrayContaining([
+            expect.objectContaining({
+              serviceAreas: expect.objectContaining({
+                some: expect.objectContaining({
+                  areaLabel: expect.any(Object),
+                }),
+              }),
+            }),
+          ]),
+        }),
+      });
+      expect(filteredResult.data.items).toHaveLength(0);
+      expect(result.data.items).toHaveLength(1);
+      expect(result.data.items[0].serviceAreas).toEqual([
+        { areaLabel: null, radiusKm: 10 },
+      ]);
+      expect(JSON.stringify(result.data.items)).not.toContain(
+        '123 Nguyễn Trãi',
+      );
+    });
+
+    it('paginates at the database and limits review aggregation to the page', async () => {
+      dbMock.workerProfile.count.mockResolvedValue(50);
+      dbMock.workerProfile.findMany.mockResolvedValue([
+        {
+          id: WORKER_PROFILE_1,
+          userId: WORKER_USER_1,
+          status: 'verified',
+          completedOrderCount: 15,
+          user: { fullName: 'Nguyễn Văn An', avatarUrl: null },
+          serviceOfferings: [
+            { title: 'Sửa điện dân dụng', experienceYears: 5 },
+          ],
+          serviceAreas: [
+            {
+              areaLabel: 'Quận 1, TP. Hồ Chí Minh',
+              latitude: 10.77,
+              longitude: 106.7,
+              radiusKm: 10,
+            },
+          ],
+        },
+      ]);
+      dbMock.workerReview.groupBy.mockResolvedValue([]);
+
+      await service.listPublicWorkersByService(SERVICE_1, {
+        page: 3,
+        limit: 10,
+        sortBy: 'rating',
+        sortOrder: 'desc',
+      });
+
+      expect(dbMock.workerProfile.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          skip: 20,
+          take: 10,
+          orderBy: expect.any(Array),
+        }),
+      );
+      expect(dbMock.workerReview.groupBy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            workerUserId: { in: [WORKER_USER_1] },
+          }),
+        }),
+      );
+    });
+
     it('rejects partial coordinates when only latitude or longitude is provided', async () => {
       await expect(
         service.listPublicWorkersByService(SERVICE_1, { latitude: 10.77 }),
@@ -200,6 +312,7 @@ describe('PublicWorkersService', () => {
         serviceAreas: [
           {
             address: '123 Nguyễn Trãi, Quận 1, TP. Hồ Chí Minh',
+            areaLabel: 'Quận 1, TP. Hồ Chí Minh',
             radiusKm: 10,
           },
         ],
@@ -210,7 +323,8 @@ describe('PublicWorkersService', () => {
         { rating: 4, _count: { rating: 1 } },
       ]);
 
-      const result = await service.getGuestPublicWorkerProfile(WORKER_PROFILE_1);
+      const result =
+        await service.getGuestPublicWorkerProfile(WORKER_PROFILE_1);
 
       expect(result.statusCode).toBe(200);
       expect(result.data.displayName).toBe('N*** V*** A***');
@@ -272,13 +386,16 @@ describe('PublicWorkersService', () => {
       ]);
       dbMock.workerReview.count.mockResolvedValue(1);
 
-      const result = await service.getGuestPublicWorkerReviews(WORKER_PROFILE_1, {
-        rating: 5,
-        serviceId: SERVICE_1,
-        sortBy: 'newest',
-        page: 1,
-        limit: 10,
-      });
+      const result = await service.getGuestPublicWorkerReviews(
+        WORKER_PROFILE_1,
+        {
+          rating: 5,
+          serviceId: SERVICE_1,
+          sortBy: 'newest',
+          page: 1,
+          limit: 10,
+        },
+      );
 
       expect(result.statusCode).toBe(200);
       expect(result.worker.displayName).toBe('N*** V*** A***');
@@ -304,4 +421,3 @@ describe('PublicWorkersService', () => {
     });
   });
 });
-

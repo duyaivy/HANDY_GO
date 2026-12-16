@@ -6,7 +6,6 @@ import {
 import { UserTrustPrismaService } from '@app/database';
 import {
   anonymizeReviewerName,
-  extractGeneralAreaLabel,
   maskFullName,
   sanitizePublicText,
 } from '../common/utils/mask.util.js';
@@ -81,10 +80,10 @@ function computeRatingStats(groups: RatingGroupRow[]): {
 }
 
 function mapPublicAreas(
-  areas: Array<{ address?: string | null; radiusKm: unknown }>,
+  areas: Array<{ areaLabel?: string | null; radiusKm: unknown }>,
 ): PublicWorkerAreaDto[] {
   return areas.map((area) => ({
-    areaLabel: extractGeneralAreaLabel(area.address),
+    areaLabel: area.areaLabel?.trim() || null,
     radiusKm: Number(area.radiusKm),
   }));
 }
@@ -110,9 +109,7 @@ export class PublicWorkersService {
         },
       },
       serviceOfferings: {
-        some: serviceId
-          ? { serviceId, isActive: true }
-          : { isActive: true },
+        some: serviceId ? { serviceId, isActive: true } : { isActive: true },
       },
     };
   }
@@ -196,9 +193,94 @@ export class PublicWorkersService {
         'Cần truyền cả latitude và longitude khi lọc theo tọa độ',
       );
     }
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.max(1, Math.min(50, Number(query.limit) || 10));
+    const skip = (page - 1) * limit;
+    const areaKeyword = query.area?.trim() || null;
+    const minRating =
+      query.minRating !== undefined && query.minRating !== null
+        ? Number(query.minRating)
+        : null;
+    const sortBy = query.sortBy ?? 'rating';
+    const dbSortDir = query.sortOrder === 'asc' ? 'asc' : 'desc';
+
+    const dbWhere: Record<string, unknown> = {
+      ...this.buildEligibleWorkerWhere(serviceId),
+    };
+    const dbAnd: Record<string, unknown>[] = [];
+    if (areaKeyword) {
+      dbAnd.push({
+        serviceAreas: {
+          some: {
+            isActive: true,
+            areaLabel: { contains: areaKeyword, mode: 'insensitive' },
+          },
+        },
+      });
+    }
+    if (minRating !== null) {
+      dbWhere.averageRating = { gte: minRating };
+    }
+    if (hasLat && hasLon) {
+      const targetLat = Number(query.latitude);
+      const targetLon = Number(query.longitude);
+      const latDelta = 500 / 111;
+      const lonDelta =
+        500 / (111 * Math.max(Math.cos((targetLat * Math.PI) / 180), 0.01));
+      dbAnd.push({
+        serviceAreas: {
+          some: {
+            isActive: true,
+            latitude: {
+              gte: targetLat - latDelta,
+              lte: targetLat + latDelta,
+            },
+            longitude: {
+              gte: targetLon - lonDelta,
+              lte: targetLon + lonDelta,
+            },
+          },
+        },
+      });
+    }
+    if (dbAnd.length > 0) {
+      dbWhere.AND = dbAnd;
+    }
+
+    const dbOrderBy: Array<Record<string, 'asc' | 'desc'>> =
+      sortBy === 'completedOrders'
+        ? [
+            { completedOrderCount: dbSortDir },
+            { averageRating: 'desc' },
+            { ratingCount: 'desc' },
+            { id: 'asc' },
+          ]
+        : sortBy === 'rating'
+          ? [
+              { averageRating: dbSortDir },
+              { ratingCount: dbSortDir },
+              { completedOrderCount: 'desc' },
+              { id: 'asc' },
+            ]
+          : [
+              { completedOrderCount: 'desc' },
+              { averageRating: 'desc' },
+              { ratingCount: 'desc' },
+              { id: 'asc' },
+            ];
+
+    let total: number | null = null;
+    if (typeof this.db.workerProfile?.count === 'function') {
+      const counted = await this.db.workerProfile.count({ where: dbWhere });
+      if (Number.isFinite(Number(counted))) {
+        total = Number(counted);
+      }
+    }
 
     const workers = await this.db.workerProfile.findMany({
-      where: this.buildEligibleWorkerWhere(serviceId),
+      where: dbWhere,
+      ...(total !== null ? { skip, take: limit } : {}),
+      ...(total !== null ? { orderBy: dbOrderBy } : {}),
       select: {
         id: true,
         userId: true,
@@ -220,7 +302,7 @@ export class PublicWorkersService {
         serviceAreas: {
           where: { isActive: true },
           select: {
-            address: true,
+            areaLabel: true,
             latitude: true,
             longitude: true,
             radiusKm: true,
@@ -256,12 +338,6 @@ export class PublicWorkersService {
       }
     }
 
-    const areaKeyword = query.area?.trim().toLowerCase() || null;
-    const minRating =
-      query.minRating !== undefined && query.minRating !== null
-        ? Number(query.minRating)
-        : null;
-
     const filtered: PublicServiceWorkerItemDto[] = [];
 
     for (const worker of workers) {
@@ -270,10 +346,10 @@ export class PublicWorkersService {
 
       if (areaKeyword) {
         const matchesAreaText = worker.serviceAreas.some((area) => {
-          const raw = area.address?.toLowerCase() ?? '';
-          const generalized =
-            extractGeneralAreaLabel(area.address)?.toLowerCase() ?? '';
-          return raw.includes(areaKeyword) || generalized.includes(areaKeyword);
+          return (
+            area.areaLabel?.toLowerCase().includes(areaKeyword.toLowerCase()) ??
+            false
+          );
         });
         if (!matchesAreaText) continue;
       }
@@ -301,7 +377,8 @@ export class PublicWorkersService {
       }
 
       const rawHeadline = offering.title || 'Thợ kỹ thuật chuyên nghiệp';
-      const headline = sanitizePublicText(rawHeadline) ?? 'Thợ kỹ thuật chuyên nghiệp';
+      const headline =
+        sanitizePublicText(rawHeadline) ?? 'Thợ kỹ thuật chuyên nghiệp';
 
       filtered.push({
         id: worker.id,
@@ -318,7 +395,6 @@ export class PublicWorkersService {
       });
     }
 
-    const sortBy = query.sortBy ?? 'rating';
     const sortDir = query.sortOrder === 'asc' ? 1 : -1;
 
     filtered.sort((a, b) => {
@@ -340,12 +416,15 @@ export class PublicWorkersService {
 
       return a.id.localeCompare(b.id);
     });
-
-    const page = Math.max(1, Number(query.page) || 1);
-    const limit = Math.max(1, Math.min(50, Number(query.limit) || 10));
-    const total = filtered.length;
-    const start = (page - 1) * limit;
-    const items = filtered.slice(start, start + limit);
+    if (total === null) {
+      total = filtered.length;
+    }
+    const items =
+      total === filtered.length && skip === 0 && filtered.length <= limit
+        ? filtered
+        : total === filtered.length
+          ? filtered.slice(skip, skip + limit)
+          : filtered;
 
     return {
       statusCode: 200,
@@ -408,7 +487,7 @@ export class PublicWorkersService {
           where: { isActive: true },
           orderBy: { createdAt: 'desc' },
           select: {
-            address: true,
+            areaLabel: true,
             radiusKm: true,
           },
         },
@@ -606,7 +685,7 @@ export class PublicWorkersService {
     const items: PublicWorkerReviewItemDto[] = reviews.map((r) => {
       const resolvedServiceName =
         sanitizePublicText(r.serviceName) ??
-        (r.serviceId ? serviceNameById.get(r.serviceId) ?? null : null);
+        (r.serviceId ? (serviceNameById.get(r.serviceId) ?? null) : null);
 
       return {
         id: r.id,
