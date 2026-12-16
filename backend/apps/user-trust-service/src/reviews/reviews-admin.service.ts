@@ -1,9 +1,15 @@
 import {
   BadRequestException,
+  ConflictException,
   HttpStatus,
+  InternalServerErrorException,
   Injectable,
+  Logger,
   NotFoundException,
+  type OnModuleDestroy,
+  type OnModuleInit,
 } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/user-trust-client';
 import { UserTrustPrismaService } from '@app/database';
 import { AnalyzeReviewDto } from './dto/analyze-review.dto.js';
@@ -21,16 +27,65 @@ import {
   NEGATIVE_MAX_RATING,
   NEUTRAL_RATING,
   POSITIVE_MIN_RATING,
+  REVIEW_MODERATION_IDEMPOTENCY_CLEANUP_INTERVAL_MS,
+  REVIEW_MODERATION_IDEMPOTENCY_TTL_MS,
   REVIEW_MODERATED_EVENT_TYPE,
   ReviewSentiment,
 } from './reviews.constants.js';
 
 @Injectable()
-export class ReviewsAdminService {
+export class ReviewsAdminService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(ReviewsAdminService.name);
+  private cleanupTimer: NodeJS.Timeout | null = null;
+  private isCleaningExpiredRequests = false;
+
   constructor(
     private readonly db: UserTrustPrismaService,
     private readonly sentimentAnalyzer: ReviewSentimentAnalyzerService,
   ) {}
+
+  onModuleInit(): void {
+    void this.cleanupExpiredModerationRequests().catch((error: unknown) => {
+      this.logger.error(
+        'Initial cleanup of expired review moderation requests failed',
+        error instanceof Error ? error.stack : undefined,
+      );
+    });
+    this.cleanupTimer = setInterval(() => {
+      void this.cleanupExpiredModerationRequests().catch((error: unknown) => {
+        this.logger.error(
+          'Cleanup of expired review moderation requests failed',
+          error instanceof Error ? error.stack : undefined,
+        );
+      });
+    }, REVIEW_MODERATION_IDEMPOTENCY_CLEANUP_INTERVAL_MS);
+    this.cleanupTimer.unref?.();
+  }
+
+  onModuleDestroy(): void {
+    if (this.cleanupTimer) {
+      clearInterval(this.cleanupTimer);
+      this.cleanupTimer = null;
+    }
+  }
+
+  async cleanupExpiredModerationRequests(now = new Date()): Promise<number> {
+    if (this.isCleaningExpiredRequests) return 0;
+    this.isCleaningExpiredRequests = true;
+    try {
+      const result = await this.db.reviewModerationRequest.deleteMany({
+        where: { expiresAt: { lte: now } },
+      });
+      if (result.count > 0) {
+        this.logger.log(
+          `Deleted ${result.count} expired review moderation idempotency records`,
+        );
+      }
+      return result.count;
+    } finally {
+      this.isCleaningExpiredRequests = false;
+    }
+  }
 
   /**
    * Phân tích cảm xúc câu chữ (rule-based) cho một cặp rating + comment bất kỳ.
@@ -246,110 +301,223 @@ export class ReviewsAdminService {
     adminUserId: string,
     reviewId: string,
     dto: ModerateReviewDto,
+    idempotencyKeyHeader?: string,
   ) {
     const now = new Date();
     const formattedNote = this.formatModerationNote(dto);
+    const idempotencyKey = this.normalizeIdempotencyKey(idempotencyKeyHeader);
+    const requestHash = idempotencyKey
+      ? createHash('sha256')
+          .update(
+            JSON.stringify([
+              adminUserId,
+              reviewId,
+              dto.status,
+              dto.reasonType ?? null,
+              formattedNote,
+            ]),
+          )
+          .digest('hex')
+      : null;
 
-    const result = await this.db.$transaction(async (tx) => {
-      const initialReview = await tx.workerReview.findUnique({
-        where: { id: reviewId },
-        select: { id: true, workerUserId: true },
-      });
+    try {
+      return await this.db.$transaction(async (tx) => {
+        if (idempotencyKey && requestHash) {
+          const previousRequest = await tx.reviewModerationRequest.findUnique({
+            where: { idempotencyKey },
+          });
+          if (previousRequest && previousRequest.expiresAt > now) {
+            return this.replayModerationRequest(previousRequest, requestHash);
+          }
+          if (previousRequest) {
+            await tx.reviewModerationRequest.deleteMany({
+              where: {
+                idempotencyKey,
+                expiresAt: { lte: now },
+              },
+            });
+          }
+        }
 
-      if (!initialReview) {
-        throw new NotFoundException('Không tìm thấy đánh giá');
-      }
+        const initialReview = await tx.workerReview.findUnique({
+          where: { id: reviewId },
+          select: { id: true, workerUserId: true },
+        });
 
-      // P1-01: Khóa worker_profiles trước khi sửa review và tính lại aggregate,
-      // cùng thứ tự lock với createReview/updateReview (P1-HG-68).
-      await this.lockWorkerProfileForUpdate(tx, initialReview.workerUserId);
+        if (!initialReview) {
+          throw new NotFoundException('Không tìm thấy đánh giá');
+        }
 
-      // Đọc lại trạng thái mới nhất sau khi có khóa để previousStatus chính xác
-      const existing = await tx.workerReview.findUnique({
-        where: { id: reviewId },
-      });
+        if (idempotencyKey && requestHash) {
+          await tx.reviewModerationRequest.create({
+            data: {
+              idempotencyKey,
+              reviewId,
+              requestHash,
+              expiresAt: new Date(
+                now.getTime() + REVIEW_MODERATION_IDEMPOTENCY_TTL_MS,
+              ),
+            },
+          });
+        }
 
-      if (!existing) {
-        throw new NotFoundException('Không tìm thấy đánh giá');
-      }
+        // P1-01: Khóa worker_profiles trước khi sửa review và tính lại aggregate,
+        // cùng thứ tự lock với createReview/updateReview (P1-HG-68).
+        await this.lockWorkerProfileForUpdate(tx, initialReview.workerUserId);
 
-      const updatedReview = await tx.workerReview.update({
-        where: { id: reviewId },
-        data: {
-          status: dto.status,
-          moderatedByUserId: adminUserId,
-          moderationNote: formattedNote,
-        },
-        include: {
-          media: { orderBy: { createdAt: 'asc' } },
-          customer: {
-            select: { id: true, fullName: true, avatarUrl: true },
-          },
-          worker: {
-            select: { id: true, fullName: true, avatarUrl: true },
-          },
-          moderator: {
-            select: { id: true, fullName: true, avatarUrl: true },
-          },
-        },
-      });
+        // Đọc lại trạng thái mới nhất sau khi có khóa để previousStatus chính xác
+        const existing = await tx.workerReview.findUnique({
+          where: { id: reviewId },
+        });
 
-      const agg = await tx.workerReview.aggregate({
-        where: {
-          workerUserId: existing.workerUserId,
-          status: AdminReviewStatus.PUBLISHED,
-        },
-        _avg: { rating: true },
-        _count: { rating: true },
-      });
+        if (!existing) {
+          throw new NotFoundException('Không tìm thấy đánh giá');
+        }
 
-      const ratingCount = agg._count.rating;
-      const averageRatingNum =
-        ratingCount > 0 ? Number(Number(agg._avg.rating || 0).toFixed(2)) : 0;
-
-      await tx.workerProfile.updateMany({
-        where: { userId: existing.workerUserId },
-        data: {
-          ratingCount,
-          averageRating: new Prisma.Decimal(averageRatingNum.toFixed(2)),
-        },
-      });
-
-      await tx.outboxEvent.create({
-        data: {
-          eventType: REVIEW_MODERATED_EVENT_TYPE,
-          payload: {
-            reviewId: updatedReview.id,
-            orderId: updatedReview.orderId,
-            customerUserId: updatedReview.customerUserId,
-            workerUserId: updatedReview.workerUserId,
-            previousStatus: existing.status,
-            newStatus: updatedReview.status,
-            reasonType: dto.reasonType ?? null,
-            moderationNote: updatedReview.moderationNote,
+        const updatedReview = await tx.workerReview.update({
+          where: { id: reviewId },
+          data: {
+            status: dto.status,
             moderatedByUserId: adminUserId,
-            moderatedAt: now.toISOString(),
-            workerAverageRating: averageRatingNum,
-            workerRatingCount: ratingCount,
+            moderationNote: formattedNote,
           },
-        },
+          include: {
+            media: { orderBy: { createdAt: 'asc' } },
+            customer: {
+              select: { id: true, fullName: true, avatarUrl: true },
+            },
+            worker: {
+              select: { id: true, fullName: true, avatarUrl: true },
+            },
+            moderator: {
+              select: { id: true, fullName: true, avatarUrl: true },
+            },
+          },
+        });
+
+        const agg = await tx.workerReview.aggregate({
+          where: {
+            workerUserId: existing.workerUserId,
+            status: AdminReviewStatus.PUBLISHED,
+          },
+          _avg: { rating: true },
+          _count: { rating: true },
+        });
+
+        const ratingCount = agg._count.rating;
+        const averageRatingNum =
+          ratingCount > 0 ? Number(Number(agg._avg.rating || 0).toFixed(2)) : 0;
+
+        await tx.workerProfile.updateMany({
+          where: { userId: existing.workerUserId },
+          data: {
+            ratingCount,
+            averageRating: new Prisma.Decimal(averageRatingNum.toFixed(2)),
+          },
+        });
+
+        await tx.outboxEvent.create({
+          data: {
+            eventType: REVIEW_MODERATED_EVENT_TYPE,
+            payload: {
+              reviewId: updatedReview.id,
+              orderId: updatedReview.orderId,
+              customerUserId: updatedReview.customerUserId,
+              workerUserId: updatedReview.workerUserId,
+              previousStatus: existing.status,
+              newStatus: updatedReview.status,
+              reasonType: dto.reasonType ?? null,
+              moderationNote: updatedReview.moderationNote,
+              moderatedByUserId: adminUserId,
+              moderatedAt: now.toISOString(),
+              workerAverageRating: averageRatingNum,
+              workerRatingCount: ratingCount,
+            },
+          },
+        });
+
+        const response = {
+          statusCode: HttpStatus.OK,
+          message: 'Cập nhật trạng thái kiểm duyệt đánh giá thành công',
+          data: this.mapReviewItem(updatedReview),
+          workerStats: {
+            averageRating: averageRatingNum,
+            ratingCount,
+          },
+        };
+
+        if (idempotencyKey) {
+          await tx.reviewModerationRequest.update({
+            where: { idempotencyKey },
+            data: {
+              response: JSON.parse(
+                JSON.stringify(response),
+              ) as Prisma.InputJsonValue,
+            },
+          });
+        }
+
+        return response;
       });
+    } catch (error) {
+      if (idempotencyKey && this.hasPrismaErrorCode(error, 'P2003')) {
+        throw new NotFoundException('Không tìm thấy đánh giá');
+      }
+      if (idempotencyKey && this.hasPrismaErrorCode(error, 'P2002')) {
+        const previousRequest =
+          await this.db.reviewModerationRequest.findUnique({
+            where: { idempotencyKey },
+          });
+        if (previousRequest && previousRequest.expiresAt > now && requestHash) {
+          return this.replayModerationRequest(previousRequest, requestHash);
+        }
+      }
+      throw error;
+    }
+  }
 
-      return {
-        review: updatedReview,
-        workerStats: {
-          averageRating: averageRatingNum,
-          ratingCount,
-        },
-      };
-    });
+  private normalizeIdempotencyKey(key?: string): string | null {
+    if (key === undefined) return null;
+    const normalized = key.trim();
+    if (normalized.length === 0 || normalized.length > 128) {
+      throw new BadRequestException(
+        'Idempotency-Key phải có độ dài từ 1 đến 128 ký tự',
+      );
+    }
+    return normalized;
+  }
 
-    return {
-      statusCode: HttpStatus.OK,
-      message: 'Cập nhật trạng thái kiểm duyệt đánh giá thành công',
-      data: this.mapReviewItem(result.review),
-      workerStats: result.workerStats,
-    };
+  private replayModerationRequest(
+    previousRequest: {
+      requestHash: string;
+      response: Prisma.JsonValue | null;
+    },
+    requestHash: string,
+  ) {
+    if (previousRequest.requestHash !== requestHash) {
+      throw new ConflictException(
+        'Idempotency-Key đã được sử dụng với admin hoặc nội dung yêu cầu khác',
+      );
+    }
+    if (
+      !previousRequest.response ||
+      typeof previousRequest.response !== 'object' ||
+      Array.isArray(previousRequest.response)
+    ) {
+      throw new InternalServerErrorException(
+        'Không thể phát lại kết quả kiểm duyệt đã lưu',
+      );
+    }
+    return previousRequest.response;
+  }
+
+  private hasPrismaErrorCode(error: unknown, code: string): boolean {
+    return (
+      typeof error === 'object' &&
+      error !== null &&
+      'code' in error &&
+      error.code === code
+    );
   }
 
   private buildWhereClause(
