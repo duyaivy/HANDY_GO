@@ -54,12 +54,14 @@ export async function proxyReview(
         }
       }
     }
+    const idempotencyKey = request.headers.get("idempotency-key")?.trim();
     const result = await fetch(url, {
       method,
       headers: {
         Accept: "application/json",
         Authorization: `Bearer ${token}`,
         ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
       },
       body,
       cache: "no-store",

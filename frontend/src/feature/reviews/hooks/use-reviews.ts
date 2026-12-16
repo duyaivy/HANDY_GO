@@ -66,6 +66,7 @@ export function useReviewAnalysis() {
 
 type UnverifiedAttempt = {
   result: "waiting" | "unchanged" | "different" | "failed";
+  idempotencyKey: string;
   input: ModerateReviewInput;
   draft: ReviewModerationDraft;
   baseline: ReturnType<typeof moderationFields>;
@@ -73,18 +74,102 @@ type UnverifiedAttempt = {
 
 type Verification = UnverifiedAttempt | { result: "verified" } | null;
 
+type ModerationVariables =
+  | {
+      kind: "submit";
+      input: ModerateReviewInput;
+      draft: ReviewModerationDraft;
+      baseline: string;
+      idempotencyKey: string;
+    }
+  | {
+      kind: "retry";
+      attempt: UnverifiedAttempt;
+    };
+
+const VALID_ATTEMPT_RESULTS = new Set<UnverifiedAttempt["result"]>([
+  "waiting",
+  "unchanged",
+  "different",
+  "failed",
+]);
+
+function createModerationIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `rev-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function getPendingStorageKey(adminId: string | undefined, reviewId: string): string | null {
+  if (!adminId?.trim() || !reviewId.trim()) return null;
+  return `handygo:review-moderation-pending:${adminId}:${reviewId}`;
+}
+
+function readPendingAttempt(storageKey: string | null): UnverifiedAttempt | null {
+  if (!storageKey || typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(storageKey);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const candidate = parsed as Partial<UnverifiedAttempt>;
+    if (
+      !candidate.result ||
+      !VALID_ATTEMPT_RESULTS.has(candidate.result) ||
+      typeof candidate.idempotencyKey !== "string" ||
+      candidate.idempotencyKey.trim().length === 0 ||
+      candidate.idempotencyKey.length > 128 ||
+      !candidate.input ||
+      typeof candidate.input.status !== "string" ||
+      !candidate.draft ||
+      typeof candidate.draft.status !== "string" ||
+      !candidate.baseline ||
+      typeof candidate.baseline.updatedAt !== "string"
+    ) {
+      return null;
+    }
+    return candidate as UnverifiedAttempt;
+  } catch {
+    return null;
+  }
+}
+
+function writePendingAttempt(storageKey: string | null, attempt: UnverifiedAttempt | null) {
+  if (!storageKey || typeof window === "undefined") return;
+  try {
+    if (attempt) {
+      window.sessionStorage.setItem(storageKey, JSON.stringify(attempt));
+    } else {
+      window.sessionStorage.removeItem(storageKey);
+    }
+  } catch {
+    // Ignore storage quota or private-mode restrictions
+  }
+}
+
 export function useReviewModeration(id: string) {
   const client = useQueryClient();
   const { id: adminId } = useAuthUser();
+  const pendingStorageKey = getPendingStorageKey(adminId, id);
   const verificationQuery = queryOptions({
     queryKey: ["admin-review-moderation-verification", adminId, id],
-    queryFn: (): Verification => null,
+    queryFn: (): Verification => readPendingAttempt(pendingStorageKey),
+    initialData: () => readPendingAttempt(pendingStorageKey),
     enabled: false,
     gcTime: Infinity,
   });
   const verificationKey = verificationQuery.queryKey;
   const { data: verification } = useQuery(verificationQuery);
   const pending = useIsMutating({ mutationKey: moderationKey }) > 0;
+
+  function setVerification(next: Verification) {
+    client.setQueryData(verificationKey, (): Verification => next);
+    writePendingAttempt(
+      pendingStorageKey,
+      next && next.result !== "verified" ? next : null,
+    );
+  }
 
   async function readLatest() {
     await client.cancelQueries({ queryKey: detailKey(id), exact: true });
@@ -93,6 +178,9 @@ export function useReviewModeration(id: string) {
 
   const checkKey = [...verificationKey, "check"];
   const checking = useIsMutating({ mutationKey: checkKey, exact: true }) > 0;
+  const isChecking = () => client.isMutating({ mutationKey: checkKey, exact: true }) > 0;
+  const isPending = () => client.isMutating({ mutationKey: moderationKey }) > 0;
+
   const check = useMutation({
     mutationKey: checkKey,
     networkMode: "always",
@@ -114,72 +202,143 @@ export function useReviewModeration(id: string) {
       }
     },
     onSuccess: (result, attempt) => {
-      if (client.getQueryData(verificationKey) !== attempt) return;
+      const current = client.getQueryData(verificationKey);
+      if (
+        !current ||
+        current.result === "verified" ||
+        current.idempotencyKey !== attempt.idempotencyKey
+      ) {
+        return;
+      }
       if (result === "verified") {
-        client.setQueryData(verificationKey, (): Verification => ({ result }));
+        setVerification({ result });
         toast.success("Trạng thái yêu cầu đã được ghi nhận.");
         void client.invalidateQueries({ queryKey: reviewKey });
       } else {
-        client.setQueryData(verificationKey, (): Verification => ({ ...attempt, result }));
+        setVerification({ ...attempt, result });
       }
     },
   });
 
-  function verify() {
+  function runVerify(allowWhileSettling = false) {
     const attempt = client.getQueryData(verificationKey);
-    if (!attempt || attempt.result === "verified" || client.isMutating({ mutationKey: checkKey, exact: true })) return;
+    if (
+      !attempt ||
+      attempt.result === "verified" ||
+      isChecking() ||
+      (!allowWhileSettling && isPending())
+    ) {
+      return;
+    }
     check.mutate(attempt);
+  }
+
+  function verify() {
+    runVerify(false);
   }
 
   const mutation = useMutation({
     mutationKey: moderationKey,
     networkMode: "always",
     retry: false,
-    mutationFn: async ({ input, draft, baseline }: {
-      input: ModerateReviewInput;
-      draft: ReviewModerationDraft;
-      baseline: string;
-    }) => {
+    mutationFn: async (variables: ModerationVariables) => {
+      if (variables.kind === "retry") {
+        const { attempt } = variables;
+        try {
+          await reviewsApi.moderate(id, attempt.input, attempt.idempotencyKey);
+          return "saved" as const;
+        } catch (error) {
+          if (error instanceof HttpError && error.status < 500 && ![408, 499].includes(error.status)) {
+            throw error;
+          }
+          setVerification({ ...attempt, result: "waiting" });
+          return "unverified" as const;
+        }
+      }
+
       const latest = await readLatest();
-      if (reviewRevision(latest) !== baseline) return "changed" as const;
+      if (reviewRevision(latest) !== variables.baseline) return "changed" as const;
 
       try {
-        await reviewsApi.moderate(id, input);
+        await reviewsApi.moderate(id, variables.input, variables.idempotencyKey);
         return "saved" as const;
       } catch (error) {
         if (error instanceof HttpError && error.status < 500 && ![408, 499].includes(error.status)) throw error;
-        client.setQueryData(verificationKey, (): Verification => ({
-          result: "waiting", input, draft, baseline: moderationFields(latest),
-        }));
+        setVerification({
+          result: "waiting",
+          idempotencyKey: variables.idempotencyKey,
+          input: variables.input,
+          draft: variables.draft,
+          baseline: moderationFields(latest),
+        });
         return "unverified" as const;
       }
     },
     onSuccess: (result) => {
       if (result === "unverified") {
-        verify();
+        runVerify(true);
         return;
       }
       if (result !== "saved") return;
 
-      client.setQueryData(verificationKey, null);
+      setVerification(null);
       toast.success("Kiểm duyệt đánh giá thành công.");
       void client.invalidateQueries({ queryKey: reviewKey });
     },
-    onError: (error) => {
+    onError: (error, variables) => {
       toast.error(getReviewError(error, "Không thể kiểm duyệt đánh giá."));
       if (error instanceof HttpError && [404, 409, 412].includes(error.status)) {
+        if (variables.kind === "retry") {
+          setVerification(null);
+        }
         void client.invalidateQueries({ queryKey: reviewKey });
       }
     },
   });
 
-  const isPending = () => client.isMutating({ mutationKey: moderationKey }) > 0;
-
   function submit(input: ModerateReviewInput, draft: ReviewModerationDraft, baseline: string) {
     const attempt = client.getQueryData(verificationKey);
-    if (isPending() || (attempt && attempt.result !== "verified")) return;
-    return mutation.mutateAsync({ input, draft, baseline });
+    if (isPending() || isChecking() || (attempt && attempt.result !== "verified")) return;
+    return mutation.mutateAsync({
+      kind: "submit",
+      input,
+      draft,
+      baseline,
+      idempotencyKey: createModerationIdempotencyKey(),
+    });
   }
 
-  return { pending, isPending, submit, verification, verify, checking, error: mutation.error, resetError: mutation.reset };
+  function retry() {
+    const attempt = client.getQueryData(verificationKey);
+    if (
+      !attempt ||
+      attempt.result === "verified" ||
+      attempt.result === "different" ||
+      isPending() ||
+      isChecking()
+    ) {
+      return;
+    }
+    return mutation.mutateAsync({ kind: "retry", attempt });
+  }
+
+  function acknowledgeDifferent() {
+    const attempt = client.getQueryData(verificationKey);
+    if (!attempt || attempt.result !== "different" || isPending() || isChecking()) return;
+    setVerification(null);
+    mutation.reset();
+  }
+
+  return {
+    pending,
+    isPending,
+    submit,
+    retry,
+    acknowledgeDifferent,
+    verification,
+    verify,
+    checking,
+    error: mutation.error,
+    resetError: mutation.reset,
+  };
 }

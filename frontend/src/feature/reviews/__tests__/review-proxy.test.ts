@@ -156,4 +156,22 @@ describe("Proxy quản lý đánh giá", () => {
     expect(response.headers.get("Cache-Control")).toBe("no-store");
     expect(await response.text()).toBe("");
   });
+
+  it("chuyển tiếp header Idempotency-Key khi gửi yêu cầu kiểm duyệt", async () => {
+    const request = new Request(`${origin}/api/reviews/${id}/moderate`, {
+      method: "PATCH",
+      body: JSON.stringify({ status: "flagged", moderationNote: "Kiểm tra" }),
+      headers: {
+        "Content-Type": "application/json",
+        origin,
+        "Idempotency-Key": "  idem-review-key-123  ",
+      },
+    });
+    await moderate(request, context);
+    expect(fetchMock.mock.calls[0][1]?.headers).toMatchObject({
+      Authorization: "Bearer access-token",
+      "Content-Type": "application/json",
+      "Idempotency-Key": "idem-review-key-123",
+    });
+  });
 });

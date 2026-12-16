@@ -49,6 +49,7 @@ const ok = (data: unknown) => Response.json({ statusCode: 200, data });
 const error = (status: number) => Response.json({ message: "Lỗi từ Backend" }, { status });
 
 beforeEach(() => {
+  window.sessionStorage.clear();
   vi.stubEnv("NEXT_PUBLIC_API_ENDPOINT", "http://localhost/api/v1");
   current = { ...review };
   detailError = analysisError = listError = 0;
@@ -575,5 +576,128 @@ describe("Quản lý đánh giá", () => {
     mount();
     const dialog = await openReview();
     expect(await dialog.findByText("Không tìm thấy đánh giá.")).toBeVisible();
+  });
+
+  it("cho phép gửi lại an toàn với cùng Idempotency-Key khi PATCH gặp 503 trước lúc Backend ghi", async () => {
+    mount();
+    const dialog = await openReview();
+    const confirm = await enterDraft(dialog);
+
+    patchReply = Promise.resolve(error(503));
+    fireEvent.click(confirm);
+
+    expect(await dialog.findByText(/Yêu cầu trước vẫn có thể đang xử lý/)).toBeVisible();
+    expect(dialog.getByLabelText("Đánh dấu nghi vấn")).toBeDisabled();
+    expect(dialog.getByLabelText("Ghi chú kiểm duyệt")).toBeDisabled();
+    expect(dialog.getByLabelText("Ghi chú kiểm duyệt")).toHaveValue("  Ghi chú đang nhập  ");
+
+    const retryButton = dialog.getByRole("button", { name: "Thử gửi lại yêu cầu này" });
+    expect(retryButton).toBeEnabled();
+
+    patchReply = undefined;
+    fireEvent.click(retryButton);
+
+    await waitFor(() => {
+      expect(dialog.queryByText(/Chưa xác minh được kết quả kiểm duyệt/)).toBeNull();
+    });
+    expect(await dialog.findAllByText("Nghi vấn")).not.toHaveLength(0);
+
+    const writes = requests.mock.calls.filter(([, options]) => options?.method === "PATCH");
+    expect(writes).toHaveLength(2);
+    const firstHeaders = new Headers(writes[0][1]?.headers);
+    const secondHeaders = new Headers(writes[1][1]?.headers);
+    const firstKey = firstHeaders.get("Idempotency-Key");
+    const secondKey = secondHeaders.get("Idempotency-Key");
+
+    expect(firstKey).toBeTruthy();
+    expect(secondKey).toBe(firstKey);
+    expect(writes[1][1]?.body).toBe(writes[0][1]?.body);
+  });
+
+  it("khôi phục bản nháp và Idempotency-Key qua reload khi đã ghi nhưng mất phản hồi, retry nhận replay 200 không ghi trùng", async () => {
+    const firstMount = mount();
+    const dialog = await openReview();
+    const confirm = await enterDraft(dialog);
+
+    let committedCount = 0;
+    const seenKeys = new Map<string, typeof current>();
+    patchFailure = undefined;
+    requests.mockImplementation(async (input, init) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname.endsWith("/services")) return ok({
+        data: [{ id: "s1", name: "Sửa điện" }, { id: "s2", name: "Sửa nước" }], meta: { page: 1, totalPages: 1 },
+      });
+      if (url.pathname === detailPath) {
+        return detailError ? error(detailError) : ok({ ...current, workerProfile: null });
+      }
+      if (url.pathname === `${detailPath}/moderate`) {
+        const key = new Headers(init?.headers).get("Idempotency-Key") ?? "";
+        const existing = seenKeys.get(key);
+        if (existing) {
+          return ok(existing);
+        }
+        const body = JSON.parse(String(init?.body));
+        committedCount += 1;
+        current = {
+          ...current,
+          status: body.status,
+          moderatedByUserId: "admin-1",
+          moderationNote: `[${body.reasonType}] ${body.moderationNote}`,
+          updatedAt: "2026-08-17T07:00:00Z",
+        };
+        seenKeys.set(key, current);
+        detailError = 503;
+        throw new TypeError("Failed to fetch");
+      }
+      return Response.json({
+        statusCode: 200,
+        data: [current],
+        meta: { total: 1, page: 1, limit: 10, totalPages: 1 },
+      });
+    });
+
+    fireEvent.click(confirm);
+    expect(await dialog.findByText(/Không thể kiểm tra kết quả/)).toBeVisible();
+    firstMount.unmount();
+
+    // Simulate page reload with a brand-new QueryClient reading from sessionStorage
+    detailError = 0;
+    mount(new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } }));
+    const reloaded = await openReview();
+    expect(await reloaded.findByText(/Không thể kiểm tra kết quả/)).toBeVisible();
+    expect(reloaded.getByLabelText("Ghi chú kiểm duyệt")).toHaveValue("  Ghi chú đang nhập  ");
+
+    fireEvent.click(reloaded.getByRole("button", { name: "Thử gửi lại yêu cầu này" }));
+    await waitFor(() => {
+      expect(reloaded.queryByText(/Chưa xác minh được kết quả kiểm duyệt/)).toBeNull();
+    });
+
+    expect(committedCount).toBe(1);
+    const writes = requests.mock.calls.filter(([, options]) => options?.method === "PATCH");
+    expect(writes).toHaveLength(2);
+    expect(new Headers(writes[1][1]?.headers).get("Idempotency-Key")).toBe(
+      new Headers(writes[0][1]?.headers).get("Idempotency-Key"),
+    );
+  });
+
+  it("cho phép xác nhận trạng thái mới khi verify phát hiện kết quả khác trên server", async () => {
+    mount();
+    const dialog = await openReview();
+    const confirm = await enterDraft(dialog);
+
+    patchReply = Promise.resolve(error(503));
+    fireEvent.click(confirm);
+    expect(await dialog.findByText(/Yêu cầu trước vẫn có thể đang xử lý/)).toBeVisible();
+
+    current = { ...current, status: "hidden", moderatedByUserId: "admin-2", updatedAt: "2026-08-17T08:00:00Z" };
+    fireEvent.click(dialog.getByRole("button", { name: "Kiểm tra lại kết quả" }));
+    const acknowledgeButton = await dialog.findByRole("button", { name: "Tôi đã kiểm tra đánh giá mới" });
+    await waitFor(() => expect(acknowledgeButton).toBeEnabled());
+
+    fireEvent.click(acknowledgeButton);
+    await waitFor(() => {
+      expect(dialog.queryByText(/Chưa xác minh được kết quả kiểm duyệt/)).toBeNull();
+    });
+    expect(dialog.getByLabelText("Đánh dấu nghi vấn")).toBeEnabled();
   });
 });

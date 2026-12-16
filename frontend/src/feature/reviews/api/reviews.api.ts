@@ -57,9 +57,13 @@ const reviewsApi = {
     );
     return payload.data;
   },
-  async moderate(id: string, input: ModerateReviewInput) {
+  async moderate(id: string, input: ModerateReviewInput, idempotencyKey?: string) {
     const { payload } = await withReviewTimeout(20_000, (signal) => http.patch<ModerateReviewResponse>(
-      `${path}/${encodeURIComponent(id)}/moderate`, input, { ...options, signal },
+      `${path}/${encodeURIComponent(id)}/moderate`, input, {
+        ...options,
+        signal,
+        ...(idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
+      },
     ),
     );
     if (payload?.data?.id !== id) throw new Error("Phản hồi kiểm duyệt không hợp lệ.");

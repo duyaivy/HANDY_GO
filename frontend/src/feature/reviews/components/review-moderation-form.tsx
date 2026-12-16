@@ -59,6 +59,27 @@ export default function ReviewModerationForm({ review, moderation, unavailable }
     }
   }
 
+  async function handleRetry() {
+    const request = moderation.retry();
+    if (!request) return;
+
+    try {
+      const result = await request;
+      if (result === "saved") {
+        setDraft(emptyDraft);
+        setBaseline(null);
+      }
+    } catch {
+      // Retry error is surfaced via moderation.error.
+    }
+  }
+
+  function handleAcknowledgeDifferent() {
+    moderation.acknowledgeDifferent();
+    setDraft(emptyDraft);
+    setBaseline(null);
+  }
+
   return (
     <form onSubmit={handleSubmit} noValidate className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
       <h3 className="text-[14px] font-semibold text-slate-900">Kiểm duyệt đánh giá</h3>
@@ -68,9 +89,36 @@ export default function ReviewModerationForm({ review, moderation, unavailable }
           {unverified.result === "failed" && <p>Không thể kiểm tra kết quả. Hãy thử lại khi kết nối ổn định.</p>}
           {unverified.result === "unchanged" && <p>Yêu cầu trước vẫn có thể đang xử lý. Hãy kiểm tra lại sau.</p>}
           {unverified.result === "different" && <p>Dữ liệu hiện tại chưa khớp với yêu cầu đã gửi.</p>}
-          <button type="button" disabled={checking} onClick={moderation.verify} className="cursor-pointer font-semibold underline disabled:opacity-50">
-            {checking ? "Đang kiểm tra kết quả…" : "Kiểm tra lại kết quả"}
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              disabled={checking || moderation.pending}
+              onClick={moderation.verify}
+              className="cursor-pointer font-semibold underline disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {checking ? "Đang kiểm tra kết quả…" : "Kiểm tra lại kết quả"}
+            </button>
+            {(unverified.result === "unchanged" || unverified.result === "failed") && (
+              <button
+                type="button"
+                disabled={checking || moderation.pending}
+                onClick={() => void handleRetry()}
+                className="cursor-pointer font-semibold text-[#FF5E14] underline disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {moderation.pending ? "Đang gửi lại…" : "Thử gửi lại yêu cầu này"}
+              </button>
+            )}
+            {unverified.result === "different" && (
+              <button
+                type="button"
+                disabled={checking || moderation.pending}
+                onClick={handleAcknowledgeDifferent}
+                className="cursor-pointer font-semibold underline disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Tôi đã kiểm tra đánh giá mới
+              </button>
+            )}
+          </div>
         </div>
       ) : changed ? (
         <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[13px] text-amber-900">
