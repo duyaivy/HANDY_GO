@@ -14,6 +14,7 @@ const BASE_PATH = "/api/users";
 const usersApiRequest = {
   list: (query: UserListQuery) => {
     const searchParams = queryString.stringify(query, {
+      arrayFormat: "none",
       skipNull: true,
       skipEmptyString: true,
     });

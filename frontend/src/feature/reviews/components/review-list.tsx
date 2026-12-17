@@ -3,11 +3,11 @@
 import { Popover } from "@base-ui/react/popover";
 import { Check } from "lucide-react";
 import { useEffect, useState } from "react";
+import AdminPagination from "@/components/ui/admin-pagination";
 import { useReviewListQuery } from "../hooks/use-reviews";
 import { getReviewError, SORT_OPTIONS } from "../review-utils";
 import type { ReviewFilters, ReviewSort } from "../types";
 import ReviewFilterPanel from "./review-filters";
-import ReviewPagination from "./review-pagination";
 import ReviewTable from "./review-table";
 import { ReviewError } from "./review-ui";
 
@@ -106,6 +106,11 @@ export default function ReviewList({ scope, onOpen }: {
       <ReviewFilterPanel
         filters={filters}
         search={search}
+        pageSize={pageSize}
+        onPageSizeChange={(limit) => {
+          setPageSize(limit);
+          setPage(1);
+        }}
         onReset={reset}
         onSearch={onOpen && ((value) => {
           setSearch(value);
@@ -129,15 +134,12 @@ export default function ReviewList({ scope, onOpen }: {
         />
       )}
       {meta && !outOfRange && (
-        <ReviewPagination
+        <AdminPagination
           meta={meta}
+          itemLabel="đánh giá"
           pending={changingResults}
           updating={list.isFetching && !list.isPending}
           onPage={setPage}
-          onLimit={(limit) => {
-            setPageSize(limit);
-            setPage(1);
-          }}
         />
       )}
     </section>

@@ -1,12 +1,15 @@
 "use client";
 
+import PageSizeSelect from "@/components/ui/page-size-select";
+
+import MultiSelectDropdown from "@/components/ui/multi-select-dropdown";
+
 import { useEffect, useState } from "react";
 import {
   Users,
   UserCheck,
   Ban,
   Search,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   RefreshCw,
@@ -196,10 +199,11 @@ export function CustomerTable() {
   // FILTER STATES
   const [searchTerm, setSearchTerm] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState<string[]>([]);
 
   // PAGINATION STATE
   const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE);
 
   // DETAIL MODAL STATE
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(
@@ -219,9 +223,9 @@ export function CustomerTable() {
   const query = {
     role: "customer" as const,
     page: currentPage,
-    limit: PAGE_SIZE,
+    limit: pageSize,
     search: debouncedSearch || undefined,
-    status: statusFilter === "all" ? undefined : statusFilter,
+    status: statusFilter,
   };
 
   // API
@@ -371,8 +375,8 @@ export function CustomerTable() {
       <div className="relative overflow-visible rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="space-y-4 p-4 sm:p-5">
           {/* TITLE + RESET */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
+          <div className="flex items-start justify-between gap-2 sm:gap-3">
+            <div className="min-w-0">
               <h2 className="text-[16px] font-semibold text-[#0F172A]">
                 Danh sách khách hàng
               </h2>
@@ -388,13 +392,20 @@ export function CustomerTable() {
               onClick={() => {
                 setSearchTerm("");
                 setDebouncedSearch("");
-                setStatusFilter("all");
+                setStatusFilter([]);
                 setCurrentPage(1);
               }}
               className="text-[13px] font-medium text-slate-500 transition-colors hover:text-[#FF5E14] disabled:opacity-50"
             >
               Xóa lọc
             </button>
+            <PageSizeSelect
+              value={pageSize}
+              onChange={(size) => {
+                setPageSize(size);
+                setCurrentPage(1);
+              }}
+            />
           </div>
 
           {/* FILTERS */}
@@ -418,23 +429,19 @@ export function CustomerTable() {
             </div>
 
             <div className="relative min-w-0">
-              <select
+              <MultiSelectDropdown
+                label="Lọc theo trạng thái tài khoản"
+                placeholder="Tất cả trạng thái"
                 value={statusFilter}
-                onChange={(event) => {
-                  setStatusFilter(event.target.value);
+                options={[
+                  { value: "active", label: "Đang hoạt động" },
+                  { value: "suspended", label: "Tạm khóa" },
+                  { value: "deleted", label: "Đã xóa" },
+                ]}
+                onChange={(value) => {
+                  setStatusFilter(value);
                   setCurrentPage(1);
                 }}
-                className={`h-10 w-full cursor-pointer appearance-none rounded-xl border border-slate-200 bg-white pr-8 pl-3 text-[13px] text-[#0F172A] outline-none transition-colors focus:border-[#FF5E14] focus:ring-1 focus:ring-[#FF5E14] ${FOCUS_RING}`}
-              >
-                <option value="all">Tất cả trạng thái</option>
-                <option value="active">Đang hoạt động</option>
-                <option value="suspended">Tạm khóa</option>
-                <option value="deleted">Đã xóa</option>
-              </select>
-
-              <ChevronDown
-                size={16}
-                className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-slate-400"
               />
             </div>
 

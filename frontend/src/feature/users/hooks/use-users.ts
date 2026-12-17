@@ -1,4 +1,5 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
+import { normalizeFilterValues } from "@/shared/api/filter-values";
 import usersApiRequest from "../api/users.api";
 import { UserListQuery } from "../types";
 
@@ -24,7 +25,8 @@ export const useOrderUsersQuery = (userIds: string[]) =>
       (id) => getUserQueryOptions(id),
     ),
   });
-  export const useUsersQuery = (query: UserListQuery) => {
+export const useUsersQuery = (filters: UserListQuery) => {
+  const query = { ...filters, status: normalizeFilterValues(filters.status) };
   return useQuery({
     queryKey: ["users", "list", query],
     queryFn: () => usersApiRequest.list(query),

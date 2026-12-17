@@ -34,7 +34,7 @@ export type ReviewKycResponse = {
 const kycApiRequest = {
   list: (queryParams: KycListConfig) =>
     http.get<KycListResponse>(
-      "/api/kyc-cases?" + queryString.stringify(queryParams),
+      "/api/kyc-cases?" + queryString.stringify(queryParams, { arrayFormat: "none" }),
       { baseUrl: "" },
     ),
 

@@ -13,11 +13,12 @@ export interface ReviewFilters {
   status?: ReviewStatus[];
   rating?: number[];
   serviceId?: string[];
+  serviceSelectAll?: boolean;
   isModerated?: boolean;
   sortBy: ReviewSort;
 }
 
-export interface ReviewQuery extends ReviewFilters {
+export interface ReviewQuery extends Omit<ReviewFilters, "serviceSelectAll"> {
   page: number;
   limit: number;
   search?: string;

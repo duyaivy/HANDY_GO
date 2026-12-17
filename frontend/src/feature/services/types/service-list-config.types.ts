@@ -3,5 +3,5 @@ export type ServiceListConfig = {
   limit?: string;
   search?: string;
   isActive?: string;
-  categoryId?: string;
+  categoryId?: string | string[];
 };

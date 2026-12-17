@@ -6,13 +6,15 @@ import {
 } from "@tanstack/react-query";
 
 import workerApplicationsApiRequest from "../api/worker-applications.api";
+import { normalizeFilterValues } from "@/shared/api/filter-values";
 import { ReviewWorkerApplicationBody, WorkerApplicationQuery } from "../types/type";
 
 
 
 export const useWorkerApplications = (
-  queryConfig: WorkerApplicationQuery,
+  filters: WorkerApplicationQuery,
 ) => {
+  const queryConfig = { ...filters, status: normalizeFilterValues(filters.status) };
   return useQuery({
     queryKey: ["worker-registrations", queryConfig],
 

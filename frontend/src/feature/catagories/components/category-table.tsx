@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { usePathname, useRouter } from "next/navigation";
 import {
   Search,
   Plus,
@@ -24,6 +23,8 @@ import {
   useDeleteCategoryPermanently,
 } from "../hooks/use-categories";
 import { useCategoryQueryConfig } from "../hooks/use-category-query-config";
+import AdminPagination from "@/components/ui/admin-pagination";
+import PageSizeSelect from "@/components/ui/page-size-select";
 import { Skeleton } from "@/components/ui/skeleton";
 
 type StatusFilter = "all" | "active" | "disabled";
@@ -61,11 +62,8 @@ const SkeletonRow = () => (
 );
 
 export const CategoryTable = () => {
-  const router = useRouter();
-  const pathname = usePathname();
   const queryConfig = useCategoryQueryConfig();
 
-  const page = Math.max(1, Number(queryConfig.page) || 1);
   const limit = Math.max(1, Number(queryConfig.limit) || 5);
 
   const statusFilter: StatusFilter =
@@ -75,7 +73,7 @@ export const CategoryTable = () => {
         ? "disabled"
         : "all";
 
-  const { data, isPending, isError, error, refetch } =
+  const { data, isPending, isFetching, isError, error, refetch } =
     useCategoryListQuery(queryConfig);
 
   const categories: CategoryItem[] = (data?.data ?? []).map((category) => ({
@@ -92,7 +90,6 @@ export const CategoryTable = () => {
   }));
 
   const total = data?.meta.total ?? 0;
-  const totalPages = Math.max(1, data?.meta.totalPages ?? 1);
 
   const [selectedCategory, setSelectedCategory] = useState<CategoryItem | null>(
     null,
@@ -167,21 +164,17 @@ export const CategoryTable = () => {
   const deleteCategory = useDeleteCategoryPermanently();
 
   const updateQuery = (params: Record<string, string | undefined>) => {
-    const searchParams = new URLSearchParams(window.location.search);
+    const url = new URL(window.location.href);
 
     Object.entries(params).forEach(([key, value]) => {
       if (value) {
-        searchParams.set(key, value);
+        url.searchParams.set(key, value);
       } else {
-        searchParams.delete(key);
+        url.searchParams.delete(key);
       }
     });
 
-    const query = searchParams.toString();
-
-    router.replace(query ? `${pathname}?${query}` : pathname, {
-      scroll: false,
-    });
+    window.history.replaceState(null, "", url);
   };
 
   const formatDate = (date: string) => {
@@ -257,9 +250,12 @@ export const CategoryTable = () => {
           </select>
         </div>
 
-        <p className="mt-4 text-sm font-semibold text-gray-800">
-          Danh sách danh mục ({total})
-        </p>
+        <div className="mt-4 flex items-center justify-between gap-2">
+          <h2 className="min-w-0 text-sm font-semibold text-gray-800">
+            Danh sách danh mục ({total})
+          </h2>
+          <PageSizeSelect value={limit} onChange={(size) => updateQuery({ limit: String(size), page: "1" })} />
+        </div>
 
         {/* Table */}
         <div className="mt-3 hidden overflow-x-auto md:block">
@@ -296,7 +292,7 @@ export const CategoryTable = () => {
                   </td>
                 </tr>
               ) : isPending ? (
-                Array.from({ length: limit }, (_, index) => (
+                Array.from({ length: Math.min(limit, 5) }, (_, index) => (
                   <SkeletonRow key={index} />
                 ))
               ) : categories.length ? (
@@ -423,7 +419,7 @@ export const CategoryTable = () => {
               </button>
             </div>
           ) : isPending ? (
-            Array.from({ length: limit }, (_, index) => (
+            Array.from({ length: Math.min(limit, 5) }, (_, index) => (
               <div
                 key={index}
                 className="space-y-3 rounded-xl border border-slate-200 p-3"
@@ -509,51 +505,14 @@ export const CategoryTable = () => {
           )}
         </div>
 
-        {/* Pagination */}
-        <div className="mt-4 flex flex-col gap-3 border-t border-gray-100 pt-4 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-[14px] text-[#64748B]">
-            Hiển thị {total === 0 ? 0 : (page - 1) * limit + 1}
-            {" - "}
-            {Math.min(page * limit, total)} trong tổng số {total} danh mục
-          </p>
-
-          <div className="flex max-w-full items-center gap-1 overflow-x-auto pb-1">
-            <button
-              type="button"
-              disabled={page === 1}
-              onClick={() => updateQuery({ page: String(page - 1) })}
-              className="shrink-0 rounded-lg border border-gray-200 px-2 sm:px-3 py-2 text-xs sm:text-sm text-gray-600 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              Trước
-            </button>
-
-            {Array.from({ length: totalPages }, (_, index) => index + 1).map(
-              (item) => (
-                <button
-                  type="button"
-                  key={item}
-                  onClick={() => updateQuery({ page: String(item) })}
-                  className={`h-8 min-w-8 shrink-0 rounded-lg px-2 text-xs sm:h-9 sm:min-w-9 sm:px-3 sm:text-sm ${
-                    page === item
-                      ? "bg-[#FF5E14] text-white"
-                      : "border border-gray-200 text-gray-600 hover:bg-gray-50"
-                  }`}
-                >
-                  {item}
-                </button>
-              ),
-            )}
-
-            <button
-              type="button"
-              disabled={page >= totalPages}
-              onClick={() => updateQuery({ page: String(page + 1) })}
-              className="shrink-0 rounded-lg border border-gray-200 px-2 sm:px-3 py-2 text-xs sm:text-sm text-gray-600 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              Sau
-            </button>
-          </div>
-        </div>
+        {!isError && data?.meta && (
+          <AdminPagination
+            meta={data.meta}
+            itemLabel="danh mục"
+            pending={isFetching}
+            onPage={(page) => updateQuery({ page: String(page) })}
+          />
+        )}
       </div>
 
       {/* FE-02: Menu render tại document.body, tránh bị bảng cắt mất. */}

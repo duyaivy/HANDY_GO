@@ -1,15 +1,17 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import PageSizeSelect from "@/components/ui/page-size-select";
+
+import MultiSelectDropdown from "@/components/ui/multi-select-dropdown";
+
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
-  ChevronDown,
   ArrowRight,
   ChevronLeft,
   ChevronRight,
   RotateCcw,
-  Check,
 } from "lucide-react";
 
 import OrderDetailModal from "./order-detail-modal";
@@ -68,44 +70,12 @@ export default function OrderManagement() {
 
   // FILTER STATE
   const [selectedStatuses, setSelectedStatuses] = useState<OrderStatus[]>([]);
-  const [statusDropdownOpen, setStatusDropdownOpen] = useState(false);
-  const statusDropdownRef = useRef<HTMLDivElement>(null);
-  const [payment, setPayment] = useState<PaymentState | "all">("all");
+  const [payment, setPayment] = useState<PaymentState[]>([]);
   const [customerUserId, setCustomerUserId] = useState("");
   const [workerUserId, setWorkerUserId] = useState("");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE);
 
-  // Đóng dropdown khi click ra ngoài hoặc nhấn Escape.
-  useEffect(() => {
-    if (!statusDropdownOpen) return;
-
-    const handlePointerDown = (event: PointerEvent) => {
-      if (!statusDropdownRef.current?.contains(event.target as Node)) {
-        setStatusDropdownOpen(false);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setStatusDropdownOpen(false);
-    };
-
-    document.addEventListener("pointerdown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [statusDropdownOpen]);
-
-  const toggleStatus = (value: OrderStatus) => {
-    setSelectedStatuses((previous) =>
-      previous.includes(value)
-        ? previous.filter((item) => item !== value)
-        : [...previous, value],
-    );
-    setPage(1);
-  };
-
-  // MODAL STATE
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [selectedSnapshot, setSelectedSnapshot] = useState<Order | null>(null);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(
@@ -125,12 +95,12 @@ export default function OrderManagement() {
   // QUERY PARAMS
   const query: OrderQuery = {
     page,
-    limit: PAGE_SIZE,
+    limit: pageSize,
 
     ...(selectedStatuses.length > 0
       ? { status: selectedStatuses.join(",") }
       : {}),
-    ...(payment !== "all" ? { paymentState: payment } : {}),
+    paymentState: payment,
 
     ...(customerUserId.trim() && isValidCustomerId
       ? { customerUserId: customerUserId.trim() }
@@ -260,8 +230,7 @@ export default function OrderManagement() {
   // HANDLERS
   const resetFilters = () => {
     setSelectedStatuses([]);
-    setStatusDropdownOpen(false);
-    setPayment("all");
+    setPayment([]);
     setCustomerUserId("");
     setWorkerUserId("");
     setPage(1);
@@ -298,12 +267,6 @@ export default function OrderManagement() {
     "h-10 w-full min-w-0 truncate rounded-xl border border-slate-200 " +
     "bg-white px-3 text-[13px] text-[#0F172A] " +
     "placeholder:text-slate-400 outline-none transition-colors " +
-    "focus:border-[#FF5E14] focus:ring-1 focus:ring-[#FF5E14]";
-
-  const selectClassName =
-    "h-10 w-full min-w-0 appearance-none cursor-pointer truncate " +
-    "rounded-xl border border-slate-200 bg-white pl-3 pr-8 " +
-    "text-[13px] text-[#0F172A] outline-none transition-colors " +
     "focus:border-[#FF5E14] focus:ring-1 focus:ring-[#FF5E14]";
 
   return (
@@ -361,8 +324,8 @@ export default function OrderManagement() {
         {/* DANH SÁCH ĐƠN HÀNG */}
         <div className="relative overflow-visible rounded-2xl border border-slate-200 bg-white shadow-sm">
           <div className="space-y-4 p-4 sm:p-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
+            <div className="flex items-start justify-between gap-2 sm:gap-3">
+              <div className="min-w-0">
                 <h2 className="text-[16px] font-semibold text-[#0F172A]">
                   Danh sách đơn hàng
                 </h2>
@@ -380,6 +343,13 @@ export default function OrderManagement() {
                 <RotateCcw className="h-3.5 w-3.5" />
                 Xóa lọc
               </button>
+              <PageSizeSelect
+                value={pageSize}
+                onChange={(size) => {
+                  setPageSize(size);
+                  setPage(1);
+                }}
+              />
             </div>
 
             {/* BỘ LỌC: 2 cột x 2 hàng trên mobile, 1 hàng 4 ô từ tablet (md) */}
@@ -422,122 +392,35 @@ export default function OrderManagement() {
                 />
               </div>
 
-              {/* TRẠNG THÁI ĐƠN HÀNG: CHỌN NHIỀU */}
-              <div
-                ref={statusDropdownRef}
-                className={`relative min-w-0 ${statusDropdownOpen ? "z-50" : ""
-                  }`}
-              >
-                <button
-                  type="button"
-                  aria-label="Lọc theo trạng thái đơn hàng"
-                  aria-haspopup="true"
-                  aria-expanded={statusDropdownOpen}
-                  onClick={() => setStatusDropdownOpen((open) => !open)}
-                  className={`${selectClassName} flex items-center justify-between gap-2 text-left ${statusDropdownOpen
-                      ? "border-[#FF5E14] ring-1 ring-[#FF5E14]"
-                      : ""
-                    }`}
-                >
-                  <span className="min-w-0 flex-1 truncate">
-                    {selectedStatuses.length === 0
-                      ? "Tất cả trạng thái"
-                      : selectedStatuses.length === 1
-                        ? STATUS_LABELS[selectedStatuses[0]]
-                        : `Đã chọn ${selectedStatuses.length} trạng thái`}
-                  </span>
-                  <ChevronDown
-                    className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${statusDropdownOpen ? "rotate-180" : ""
-                      }`}
-                  />
-                </button>
-
-                {statusDropdownOpen && (
-                  <div className="absolute right-0 top-full z-50 mt-2 w-[min(300px,calc(100vw-32px))] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl sm:left-0 sm:right-auto sm:w-[300px]">
-                    <div className="flex items-center justify-between border-b border-slate-100 px-3 py-2.5">
-                      <span className="text-[12px] font-semibold text-slate-700">
-                        Chọn trạng thái
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedStatuses([]);
-                          setPage(1);
-                        }}
-                        disabled={selectedStatuses.length === 0}
-                        className="text-[12px] font-medium text-[#FF5E14] hover:text-orange-700 disabled:cursor-not-allowed disabled:text-slate-300"
-                      >
-                        Xóa chọn
-                      </button>
-                    </div>
-
-                    <div className="max-h-64 overflow-y-auto p-1.5">
-                      {(
-                        Object.entries(STATUS_LABELS) as [OrderStatus, string][]
-                      ).map(([value, label]) => {
-                        const checked = selectedStatuses.includes(value);
-                        return (
-                          <label
-                            key={value}
-                            className={`flex min-h-10 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors hover:bg-orange-50 ${checked
-                                ? "bg-orange-50/60 text-slate-900"
-                                : "text-slate-700"
-                              }`}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() => toggleStatus(value)}
-                              className="h-4 w-4 shrink-0 cursor-pointer accent-[#FF5E14]"
-                            />
-                            <span className="min-w-0 flex-1">{label}</span>
-                            {checked && (
-                              <Check className="h-3.5 w-3.5 text-[#FF5E14]" />
-                            )}
-                          </label>
-                        );
-                      })}
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 border-t border-slate-100 px-3 py-2.5">
-                      <span className="text-[11px] text-slate-500">
-                        {selectedStatuses.length === 0
-                          ? "Hiển thị tất cả"
-                          : `${selectedStatuses.length} trạng thái được chọn`}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setStatusDropdownOpen(false)}
-                        className="rounded-lg bg-[#FF5E14] px-3.5 py-1.5 text-[12px] font-semibold text-white hover:bg-[#E65310] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FF5E14]"
-                      >
-                        Xong
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
+              <MultiSelectDropdown
+                label="Lọc theo trạng thái đơn hàng"
+                placeholder="Tất cả trạng thái"
+                value={selectedStatuses}
+                options={(Object.keys(STATUS_LABELS) as OrderStatus[]).map((value) => ({
+                  value,
+                  label: STATUS_LABELS[value],
+                }))}
+                onChange={(value) => {
+                  setSelectedStatuses(value);
+                  setPage(1);
+                }}
+              />
 
               {/* TRẠNG THÁI THANH TOÁN */}
               <div className="relative min-w-0">
-                <select
+                <MultiSelectDropdown
+                  label="Trạng thái thanh toán"
+                  placeholder="Tất cả thanh toán"
                   value={payment}
-                  onChange={(event) => {
-                    setPayment(event.target.value as PaymentState | "all");
+                  options={(Object.keys(PAYMENT_LABELS) as PaymentState[]).map((value) => ({
+                    value,
+                    label: PAYMENT_LABELS[value],
+                  }))}
+                  onChange={(value) => {
+                    setPayment(value);
                     setPage(1);
                   }}
-                  aria-label="Trạng thái thanh toán"
-                  className={selectClassName}
-                >
-                  <option value="all">Tất cả thanh toán</option>
-
-                  {Object.entries(PAYMENT_LABELS).map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-
-                <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                />
               </div>
             </div>
 

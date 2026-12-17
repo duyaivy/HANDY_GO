@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import OrderDetailModal from "../components/order-detail-modal";
@@ -77,6 +78,25 @@ vi.mock("@/feature/users/workers/components/worker-detail", () => ({
 }));
 
 describe("Order dispute integration", () => {
+  it("uses the shared interaction for the order status filter", async () => {
+    render(<OrderManagement />);
+
+    const trigger = screen.getByRole("button", { name: "Lọc theo trạng thái đơn hàng" });
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Mới tạo" }));
+    expect(trigger).toHaveTextContent("Mới tạo");
+
+    fireEvent.click(screen.getByRole("button", { name: "Chọn tất cả" }));
+    expect(trigger).toHaveTextContent("7 lựa chọn");
+    expect(screen.getByRole("checkbox", { name: "Tranh chấp" })).toBeChecked();
+
+    fireEvent.click(screen.getByRole("button", { name: "Bỏ chọn tất cả" }));
+    expect(trigger).toHaveTextContent("Tất cả trạng thái");
+
+    await userEvent.click(screen.getByRole("button", { name: "Trạng thái thanh toán" }));
+    expect(screen.queryByRole("checkbox", { name: "Mới tạo" })).not.toBeInTheDocument();
+  });
+
   it("navigates to /manager/complainits when clicking Xem tranh chấp", () => {
     render(<OrderManagement />);
 
