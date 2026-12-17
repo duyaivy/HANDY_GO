@@ -1,20 +1,27 @@
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import AddCatalogModal from "../components/add-catagory";
 import EditCatalogModal from "../components/edit-catagory";
 import DetailCatalogModal from "../components/detail-catagory";
+import { CategoryTable } from "../components/category-table";
 import { CategoryItem } from "../types";
 
 const {
   mockCreateMutateAsync,
   mockUpdateMutateAsync,
   mockUseCategoryDetailQuery,
+  mockCategoryList,
 } = vi.hoisted(() => ({
   mockCreateMutateAsync: vi.fn(),
   mockUpdateMutateAsync: vi.fn(),
   mockUseCategoryDetailQuery: vi.fn(),
+  mockCategoryList: vi.fn(),
+}));
+
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(window.location.search),
 }));
 
 vi.mock("@/feature/uploads/hooks/use-upload", () => ({
@@ -34,6 +41,9 @@ vi.mock("../hooks/use-categories", () => ({
     mutateAsync: mockUpdateMutateAsync,
   }),
   useCategoryDetailQuery: mockUseCategoryDetailQuery,
+  useCategoryListQuery: mockCategoryList,
+  useUpdateCategoryStatus: () => ({ isPending: false }),
+  useDeleteCategoryPermanently: () => ({ isPending: false }),
 }));
 
 function renderWithClient(ui: React.ReactElement) {
@@ -69,6 +79,38 @@ const sampleCategory: CategoryItem = {
 describe("Category suggestionGroups UI (HG-95)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("uses bounded pagination on the last category page and retains the filters", () => {
+    mockUseCategoryDetailQuery.mockReturnValue({ data: undefined });
+    mockCategoryList.mockReturnValue({
+      data: {
+        data: [{ ...sampleCategory, _count: { services: sampleCategory.servicesCount } }],
+        meta: { page: 100, limit: 5, total: 496, totalPages: 100 },
+      },
+    });
+    const previousUrl = window.location.href;
+    window.history.replaceState(null, "", "?search=May&isActive=true&page=100");
+
+    try {
+      renderWithClient(<CategoryTable />);
+      const pagination = within(screen.getByRole("navigation", { name: "Phân trang danh mục" }));
+      expect(pagination.getByRole("button", { name: "Trang sau" })).toBeDisabled();
+      expect(pagination.getByRole("button", { name: "Trang 100" })).toHaveAttribute("aria-current", "page");
+      expect(pagination.getByRole("button", { name: "Trang 1" })).toBeVisible();
+      expect(pagination.queryByRole("button", { name: "Trang 50" })).not.toBeInTheDocument();
+
+      fireEvent.click(pagination.getByRole("button", { name: "Trang trước" }));
+      expect(Object.fromEntries(new URLSearchParams(window.location.search))).toEqual({ page: "99", search: "May", isActive: "true" });
+
+      fireEvent.change(screen.getByRole("combobox", { name: "Số bản ghi mỗi trang" }), { target: { value: "50" } });
+      expect(Object.fromEntries(new URLSearchParams(window.location.search))).toEqual({ page: "1", limit: "50", search: "May", isActive: "true" });
+
+      fireEvent.change(screen.getByPlaceholderText("Tìm kiếm danh mục..."), { target: { value: "Điện" } });
+      expect(Object.fromEntries(new URLSearchParams(window.location.search))).toEqual({ page: "1", limit: "50", search: "Điện", isActive: "true" });
+    } finally {
+      window.history.replaceState(null, "", previousUrl);
+    }
   });
 
   it("creates category with manual groups + chips and with null when no groups added", async () => {

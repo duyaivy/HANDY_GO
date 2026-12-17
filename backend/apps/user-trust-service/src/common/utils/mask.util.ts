@@ -15,7 +15,10 @@ export function isAdminRole(roles?: readonly string[] | null): boolean {
     return false;
   }
   const adminRole = Role.ADMIN.toLowerCase();
-  return roles.some((role) => typeof role === 'string' && role.trim().toLowerCase() === adminRole);
+  return roles.some(
+    (role) =>
+      typeof role === 'string' && role.trim().toLowerCase() === adminRole,
+  );
 }
 
 /**
@@ -123,6 +126,63 @@ export function sanitizePublicText(text?: string | null): string | null {
     .replace(EMAIL_PATTERN, (match) => maskEmail(match) ?? '***')
     .replace(PHONE_IN_TEXT_PATTERN, (match) => maskPhone(match) ?? '***')
     .replace(URL_PATTERN, '[đã ẩn liên hệ]')
-    .replace(SOCIAL_HANDLE_PATTERN, (_, prefix: string) => `${prefix}[đã ẩn liên hệ]`)
+    .replace(
+      SOCIAL_HANDLE_PATTERN,
+      (_, prefix: string) => `${prefix}[đã ẩn liên hệ]`,
+    )
     .replace(OFF_PLATFORM_CHANNEL_PATTERN, '[đã ẩn liên hệ]');
+}
+
+const ADMIN_DIVISION_PREFIX_PATTERN =
+  /^(?:quận\b|q\.|huyện\b|thị xã\b|tx\.|thành phố\b|tp\.?|tỉnh\b|phường\b|p\.|xã\b)/i;
+
+/**
+ * Masks a worker's full name for public guest display (e.g. "Nguyễn Văn An" -> "N*** V*** A***").
+ */
+export function maskFullName(fullName?: string | null): string {
+  if (!fullName || !fullName.trim()) {
+    return 'Thợ HandyGo';
+  }
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) {
+    return 'Thợ HandyGo';
+  }
+  return parts
+    .map((part) => {
+      const chars = Array.from(part);
+      return `${chars[0] ?? '*'}***`;
+    })
+    .join(' ');
+}
+
+/**
+ * Returns an anonymized display label for public review authors.
+ */
+export function anonymizeReviewerName(): string {
+  return 'Khách hàng ẩn danh';
+}
+
+/**
+ * Extracts an area label only when every retained segment explicitly names an
+ * administrative division. Free-form addresses and unknown area names return null.
+ */
+export function extractGeneralAreaLabel(
+  address?: string | null,
+): string | null {
+  if (!address || !address.trim()) {
+    return null;
+  }
+  const segments = address
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .filter((seg) => ADMIN_DIVISION_PREFIX_PATTERN.test(seg));
+
+  if (segments.length === 0) {
+    return null;
+  }
+
+  const generalized = segments.join(', ');
+  const sanitized = sanitizePublicText(generalized)?.trim();
+  return sanitized || null;
 }

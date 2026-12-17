@@ -60,6 +60,7 @@ export async function proxyDisputeRequest(
     const incomingUrl = new URL(request.url);
     for (const key of queryKeys) {
       for (const value of incomingUrl.searchParams.getAll(key)) {
+        if ((key === "previousStatus" || key === "status") && !value) continue;
         backendUrl.searchParams.append(key, value);
       }
     }

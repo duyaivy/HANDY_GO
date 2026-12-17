@@ -366,6 +366,7 @@ model WorkerServiceArea {
   id              String        @id @default(uuid()) @db.Uuid
   workerProfileId String        @map("worker_profile_id") @db.Uuid
   address         String?       @db.VarChar(255)
+  areaLabel       String?       @map("area_label") @db.VarChar(255)
   latitude        Decimal       @db.Decimal(9, 6)
   longitude       Decimal       @db.Decimal(9, 6)
   radiusKm        Decimal       @map("radius_km") @db.Decimal(6, 2)

@@ -7,6 +7,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import disputesApiRequest from "../api/disputes.api";
+import { normalizeFilterValues } from "@/shared/api/filter-values";
 import type {
   DisputeQuery,
   DisputeReconciliationQuery,
@@ -15,14 +16,19 @@ import type {
 
 export const DISPUTE_QUERY_KEY = ["disputes"] as const;
 
-export const useDisputeListQuery = (queryConfig: DisputeQuery, enabled = true) =>
-  useQuery({
+export const useDisputeListQuery = (filters: DisputeQuery, enabled = true) => {
+  const queryConfig = {
+    ...filters,
+    previousStatus: normalizeFilterValues(filters.previousStatus),
+  };
+  return useQuery({
     queryKey: [...DISPUTE_QUERY_KEY, "list", queryConfig],
     queryFn: async ({ signal }) =>
       (await disputesApiRequest.list(queryConfig, { signal })).payload.data,
     placeholderData: keepPreviousData,
     enabled,
   });
+};
 
 // Tìm chính xác khiếu nại khi điều hướng từ Quản lý đơn hàng.
 export const useDisputeByOrderQuery = (
@@ -172,10 +178,11 @@ export const useResolveDisputeMutation = () => {
 };
 
 export const useDisputeReconciliationListQuery = (
-  queryConfig: DisputeReconciliationQuery,
+  filters: DisputeReconciliationQuery,
   enabled = true,
-) =>
-  useQuery({
+) => {
+  const queryConfig = { ...filters, status: normalizeFilterValues(filters.status) };
+  return useQuery({
     queryKey: [...DISPUTE_QUERY_KEY, "reconciliations", queryConfig],
     queryFn: async ({ signal }) =>
       (await disputesApiRequest.listReconciliations(queryConfig, { signal }))
@@ -183,6 +190,7 @@ export const useDisputeReconciliationListQuery = (
     placeholderData: keepPreviousData,
     enabled,
   });
+};
 
 export const useReplayDisputeReconciliationMutation = () => {
   const queryClient = useQueryClient();
