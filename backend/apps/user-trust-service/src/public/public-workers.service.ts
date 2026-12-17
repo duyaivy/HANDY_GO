@@ -3,6 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/user-trust-client';
 import { UserTrustPrismaService } from '@app/database';
 import {
   anonymizeReviewerName,
@@ -23,25 +24,6 @@ interface RatingGroupRow {
   workerUserId?: string;
   rating: number;
   _count?: { rating?: number };
-}
-
-function haversineDistanceKm(
-  lat1: number,
-  lon1: number,
-  lat2: number,
-  lon2: number,
-): number {
-  const earthRadiusKm = 6371;
-  const dLat = (lat2 - lat1) * (Math.PI / 180);
-  const dLon = (lon2 - lon1) * (Math.PI / 180);
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(lat1 * (Math.PI / 180)) *
-      Math.cos(lat2 * (Math.PI / 180)) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return earthRadiusKm * c;
 }
 
 function computeRatingStats(groups: RatingGroupRow[]): {
@@ -202,24 +184,34 @@ export class PublicWorkersService {
         ? Number(query.minRating)
         : null;
     const sortBy = query.sortBy ?? 'rating';
-    const dbSortDir = query.sortOrder === 'asc' ? 'asc' : 'desc';
-
-    const dbWhere: Record<string, unknown> = {
-      ...this.buildEligibleWorkerWhere(serviceId),
-    };
-    const dbAnd: Record<string, unknown>[] = [];
+    const sortDir =
+      query.sortOrder === 'asc' ? Prisma.sql`ASC` : Prisma.sql`DESC`;
+    const conditions: Prisma.Sql[] = [
+      Prisma.sql`wp.status = 'verified'`,
+      Prisma.sql`u.status = 'active'`,
+      Prisma.sql`wso.service_id = ${serviceId}::uuid`,
+      Prisma.sql`wso.is_active = TRUE`,
+      Prisma.sql`EXISTS (
+        SELECT 1
+        FROM user_trust_service.kyc_cases kc
+        WHERE kc.worker_profile_id = wp.id
+          AND kc.status = 'approved'
+      )`,
+      Prisma.sql`EXISTS (
+        SELECT 1
+        FROM user_trust_service.worker_service_registrations wsr
+        WHERE wsr.worker_profile_id = wp.id
+          AND wsr.status = 'approved'
+      )`,
+    ];
     if (areaKeyword) {
-      dbAnd.push({
-        serviceAreas: {
-          some: {
-            isActive: true,
-            areaLabel: { contains: areaKeyword, mode: 'insensitive' },
-          },
-        },
-      });
-    }
-    if (minRating !== null) {
-      dbWhere.averageRating = { gte: minRating };
+      conditions.push(Prisma.sql`EXISTS (
+        SELECT 1
+        FROM user_trust_service.worker_service_areas wsa
+        WHERE wsa.worker_profile_id = wp.id
+          AND wsa.is_active = TRUE
+          AND wsa.area_label ILIKE ${`%${areaKeyword}%`}
+      )`);
     }
     if (hasLat && hasLon) {
       const targetLat = Number(query.latitude);
@@ -227,60 +219,76 @@ export class PublicWorkersService {
       const latDelta = 500 / 111;
       const lonDelta =
         500 / (111 * Math.max(Math.cos((targetLat * Math.PI) / 180), 0.01));
-      dbAnd.push({
-        serviceAreas: {
-          some: {
-            isActive: true,
-            latitude: {
-              gte: targetLat - latDelta,
-              lte: targetLat + latDelta,
-            },
-            longitude: {
-              gte: targetLon - lonDelta,
-              lte: targetLon + lonDelta,
-            },
-          },
-        },
-      });
+      conditions.push(Prisma.sql`EXISTS (
+        SELECT 1
+        FROM user_trust_service.worker_service_areas wsa
+        WHERE wsa.worker_profile_id = wp.id
+          AND wsa.is_active = TRUE
+          AND wsa.latitude BETWEEN ${targetLat - latDelta} AND ${targetLat + latDelta}
+          AND wsa.longitude BETWEEN ${targetLon - lonDelta} AND ${targetLon + lonDelta}
+          AND 2 * 6371 * ASIN(SQRT(LEAST(1::double precision, GREATEST(
+            0::double precision,
+            POWER(SIN(RADIANS(wsa.latitude::double precision - ${targetLat}) / 2), 2)
+            + COS(RADIANS(${targetLat}))
+            * COS(RADIANS(wsa.latitude::double precision))
+            * POWER(SIN(RADIANS(wsa.longitude::double precision - ${targetLon}) / 2), 2)
+          )))) <= wsa.radius_km::double precision
+      )`);
     }
-    if (dbAnd.length > 0) {
-      dbWhere.AND = dbAnd;
+    if (minRating !== null) {
+      conditions.push(
+        Prisma.sql`COALESCE(review_stats.average_rating, 0) >= ${minRating}`,
+      );
     }
 
-    const dbOrderBy: Array<Record<string, 'asc' | 'desc'>> =
-      sortBy === 'completedOrders'
-        ? [
-            { completedOrderCount: dbSortDir },
-            { averageRating: 'desc' },
-            { ratingCount: 'desc' },
-            { id: 'asc' },
-          ]
-        : sortBy === 'rating'
-          ? [
-              { averageRating: dbSortDir },
-              { ratingCount: dbSortDir },
-              { completedOrderCount: 'desc' },
-              { id: 'asc' },
-            ]
-          : [
-              { completedOrderCount: 'desc' },
-              { averageRating: 'desc' },
-              { ratingCount: 'desc' },
-              { id: 'asc' },
-            ];
-
-    let total: number | null = null;
-    if (typeof this.db.workerProfile?.count === 'function') {
-      const counted = await this.db.workerProfile.count({ where: dbWhere });
-      if (Number.isFinite(Number(counted))) {
-        total = Number(counted);
-      }
-    }
+    const eligibleWorkers = Prisma.sql`
+      WITH review_stats AS (
+        SELECT worker_user_id,
+          AVG(rating)::double precision AS average_rating,
+          COUNT(*)::integer AS rating_count
+        FROM user_trust_service.worker_reviews
+        WHERE status = 'published'
+        GROUP BY worker_user_id
+      )
+      SELECT wp.id, wp.user_id,
+        COALESCE(wso.experience_years, 0) AS experience_years,
+        wp.completed_order_count,
+        COALESCE(review_stats.average_rating, 0) AS average_rating,
+        COALESCE(review_stats.rating_count, 0) AS rating_count
+      FROM user_trust_service.worker_profiles wp
+      JOIN user_trust_service.users u ON u.id = wp.user_id
+      JOIN user_trust_service.worker_service_offerings wso
+        ON wso.worker_profile_id = wp.id
+      LEFT JOIN review_stats ON review_stats.worker_user_id = wp.user_id
+      WHERE ${Prisma.join(conditions, ' AND ')}
+    `;
+    const orderBy =
+      sortBy === 'experience'
+        ? Prisma.sql`experience_years`
+        : sortBy === 'completedOrders'
+          ? Prisma.sql`completed_order_count`
+          : Prisma.sql`average_rating`;
+    const orderSql = Prisma.sql`
+      ORDER BY ${orderBy} ${sortDir},
+        completed_order_count DESC,
+        rating_count DESC,
+        id ASC
+    `;
+    const [countRows, pageRows] = await Promise.all([
+      this.db.$queryRaw<Array<{ total: bigint }>>(Prisma.sql`
+        SELECT COUNT(*)::bigint AS total FROM (${eligibleWorkers}) eligible
+      `),
+      this.db.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+        SELECT id FROM (${eligibleWorkers}) eligible
+        ${orderSql}
+        LIMIT ${limit} OFFSET ${skip}
+      `),
+    ]);
+    const total = Number(countRows[0]?.total ?? 0);
+    const pageIds = pageRows.map((row) => row.id);
 
     const workers = await this.db.workerProfile.findMany({
-      where: dbWhere,
-      ...(total !== null ? { skip, take: limit } : {}),
-      ...(total !== null ? { orderBy: dbOrderBy } : {}),
+      where: { id: { in: pageIds } },
       select: {
         id: true,
         userId: true,
@@ -312,7 +320,11 @@ export class PublicWorkersService {
       },
     });
 
-    const workerUserIds = workers.map((w) => w.userId);
+    const workerById = new Map(workers.map((worker) => [worker.id, worker]));
+    const orderedWorkers = pageIds
+      .map((id) => workerById.get(id))
+      .filter((worker): worker is NonNullable<typeof worker> => !!worker);
+    const workerUserIds = orderedWorkers.map((w) => w.userId);
     const ratingGroupsByWorker = new Map<string, RatingGroupRow[]>();
 
     if (
@@ -340,41 +352,13 @@ export class PublicWorkersService {
 
     const filtered: PublicServiceWorkerItemDto[] = [];
 
-    for (const worker of workers) {
+    for (const worker of orderedWorkers) {
       const offering = worker.serviceOfferings[0];
       if (!offering) continue;
-
-      if (areaKeyword) {
-        const matchesAreaText = worker.serviceAreas.some((area) => {
-          return (
-            area.areaLabel?.toLowerCase().includes(areaKeyword.toLowerCase()) ??
-            false
-          );
-        });
-        if (!matchesAreaText) continue;
-      }
-
-      if (hasLat && hasLon) {
-        const targetLat = Number(query.latitude);
-        const targetLon = Number(query.longitude);
-        const matchesGeo = worker.serviceAreas.some((area) => {
-          const dist = haversineDistanceKm(
-            targetLat,
-            targetLon,
-            Number(area.latitude),
-            Number(area.longitude),
-          );
-          return dist <= Number(area.radiusKm);
-        });
-        if (!matchesGeo) continue;
-      }
 
       const stats = computeRatingStats(
         ratingGroupsByWorker.get(worker.userId) ?? [],
       );
-      if (minRating !== null && stats.averageRating < minRating) {
-        continue;
-      }
 
       const rawHeadline = offering.title || 'Thợ kỹ thuật chuyên nghiệp';
       const headline =
@@ -395,44 +379,13 @@ export class PublicWorkersService {
       });
     }
 
-    const sortDir = query.sortOrder === 'asc' ? 1 : -1;
-
-    filtered.sort((a, b) => {
-      let primary = 0;
-      if (sortBy === 'experience') {
-        primary = (a.experienceYears - b.experienceYears) * sortDir;
-      } else if (sortBy === 'completedOrders') {
-        primary = (a.completedOrderCount - b.completedOrderCount) * sortDir;
-      } else {
-        primary = (a.averageRating - b.averageRating) * sortDir;
-      }
-      if (primary !== 0) return primary;
-
-      const byOrders = b.completedOrderCount - a.completedOrderCount;
-      if (byOrders !== 0) return byOrders;
-
-      const byRatingCount = b.ratingCount - a.ratingCount;
-      if (byRatingCount !== 0) return byRatingCount;
-
-      return a.id.localeCompare(b.id);
-    });
-    if (total === null) {
-      total = filtered.length;
-    }
-    const items =
-      total === filtered.length && skip === 0 && filtered.length <= limit
-        ? filtered
-        : total === filtered.length
-          ? filtered.slice(skip, skip + limit)
-          : filtered;
-
     return {
       statusCode: 200,
       message: 'Lấy danh sách thợ theo dịch vụ thành công',
       data: {
         serviceId,
         total,
-        items,
+        items: filtered,
         pagination: {
           page,
           limit,

@@ -2362,6 +2362,7 @@ describe('UserTrustServiceService', () => {
         ],
         serviceArea: {
           address: 'Quận Cẩm Lệ',
+          areaLabel: 'Unverified client supplied label',
           latitude: 16.0544,
           longitude: 108.2022,
           radiusKm: 15,
@@ -2388,6 +2389,9 @@ describe('UserTrustServiceService', () => {
       expect(res.data.status).toBe('approved');
       expect(dbMock.workerServiceOffering.upsert).toHaveBeenCalled();
       expect(dbMock.workerServiceArea.create).toHaveBeenCalled();
+      expect(
+        dbMock.workerServiceArea.create.mock.calls[0][0].data.areaLabel,
+      ).toBe(null);
       expect(dbMock.workerProfile.update).not.toHaveBeenCalled();
     });
 

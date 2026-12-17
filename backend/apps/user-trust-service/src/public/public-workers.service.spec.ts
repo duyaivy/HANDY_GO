@@ -26,6 +26,13 @@ describe('PublicWorkersService', () => {
         findFirst: vi.fn(),
         count: vi.fn(),
       },
+      $queryRaw: vi
+        .fn()
+        .mockImplementation((query: { sql: string }) =>
+          query.sql.includes('COUNT(*)::bigint AS total')
+            ? [{ total: 2n }]
+            : [{ id: WORKER_PROFILE_1 }, { id: WORKER_PROFILE_2 }],
+        ),
       workerReview: {
         groupBy: vi.fn(),
         findMany: vi.fn(),
@@ -75,6 +82,14 @@ describe('PublicWorkersService', () => {
 
   describe('listPublicWorkersByService', () => {
     it('filters by area and minRating, sorts by experience/completedOrders/rating, paginates, and masks PII', async () => {
+      dbMock.$queryRaw
+        .mockResolvedValueOnce([{ total: 2n }])
+        .mockResolvedValueOnce([
+          { id: WORKER_PROFILE_2 },
+          { id: WORKER_PROFILE_1 },
+        ])
+        .mockResolvedValueOnce([{ total: 1n }])
+        .mockResolvedValueOnce([{ id: WORKER_PROFILE_1 }]);
       dbMock.workerProfile.findMany.mockResolvedValue([
         {
           id: WORKER_PROFILE_1,
@@ -168,7 +183,11 @@ describe('PublicWorkersService', () => {
     });
 
     it('does not expose or filter by a raw address when areaLabel is not verified', async () => {
-      dbMock.workerProfile.count.mockResolvedValue(1);
+      dbMock.$queryRaw
+        .mockResolvedValueOnce([{ total: 1n }])
+        .mockResolvedValueOnce([{ id: WORKER_PROFILE_1 }])
+        .mockResolvedValueOnce([{ total: 0n }])
+        .mockResolvedValueOnce([]);
       dbMock.workerProfile.findMany.mockResolvedValue([
         {
           id: WORKER_PROFILE_1,
@@ -206,19 +225,6 @@ describe('PublicWorkersService', () => {
         },
       );
 
-      expect(dbMock.workerProfile.count).toHaveBeenCalledWith({
-        where: expect.objectContaining({
-          AND: expect.arrayContaining([
-            expect.objectContaining({
-              serviceAreas: expect.objectContaining({
-                some: expect.objectContaining({
-                  areaLabel: expect.any(Object),
-                }),
-              }),
-            }),
-          ]),
-        }),
-      });
       expect(filteredResult.data.items).toHaveLength(0);
       expect(result.data.items).toHaveLength(1);
       expect(result.data.items[0].serviceAreas).toEqual([
@@ -230,7 +236,9 @@ describe('PublicWorkersService', () => {
     });
 
     it('paginates at the database and limits review aggregation to the page', async () => {
-      dbMock.workerProfile.count.mockResolvedValue(50);
+      dbMock.$queryRaw
+        .mockResolvedValueOnce([{ total: 50n }])
+        .mockResolvedValueOnce([{ id: WORKER_PROFILE_1 }]);
       dbMock.workerProfile.findMany.mockResolvedValue([
         {
           id: WORKER_PROFILE_1,
@@ -260,12 +268,12 @@ describe('PublicWorkersService', () => {
         sortOrder: 'desc',
       });
 
+      const pageQuery = dbMock.$queryRaw.mock.calls[1][0];
+      expect(pageQuery.sql).toContain('LIMIT');
+      expect(pageQuery.values).toContain(10);
+      expect(pageQuery.values).toContain(20);
       expect(dbMock.workerProfile.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          skip: 20,
-          take: 10,
-          orderBy: expect.any(Array),
-        }),
+        expect.objectContaining({ where: { id: { in: [WORKER_PROFILE_1] } } }),
       );
       expect(dbMock.workerReview.groupBy).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -274,6 +282,54 @@ describe('PublicWorkersService', () => {
           }),
         }),
       );
+    });
+
+    it('applies exact radius and service-specific experience ordering before page and total', async () => {
+      dbMock.$queryRaw
+        .mockResolvedValueOnce([{ total: 2n }])
+        .mockResolvedValueOnce([{ id: WORKER_PROFILE_2 }]);
+      dbMock.workerProfile.findMany.mockResolvedValue([
+        {
+          id: WORKER_PROFILE_2,
+          userId: WORKER_USER_2,
+          status: 'verified',
+          completedOrderCount: 30,
+          user: { fullName: 'Trần Thị Bình', avatarUrl: null },
+          serviceOfferings: [
+            { title: 'Thợ điện lạnh chuyên nghiệp', experienceYears: 8 },
+          ],
+          serviceAreas: [
+            {
+              areaLabel: null,
+              latitude: 16.06,
+              longitude: 108.22,
+              radiusKm: 15,
+            },
+          ],
+        },
+      ]);
+      dbMock.workerReview.groupBy.mockResolvedValue([]);
+
+      const result = await service.listPublicWorkersByService(SERVICE_1, {
+        page: 2,
+        limit: 1,
+        sortBy: 'experience',
+        sortOrder: 'desc',
+        latitude: 16.06,
+        longitude: 108.22,
+      });
+
+      expect(result.data.total).toBe(2);
+      expect(result.data.items.map((item) => item.id)).toEqual([
+        WORKER_PROFILE_2,
+      ]);
+      const countQuery = dbMock.$queryRaw.mock.calls[0][0];
+      const pageQuery = dbMock.$queryRaw.mock.calls[1][0];
+      const sql = pageQuery.sql;
+      expect(countQuery.sql).toContain('ASIN(SQRT');
+      expect(sql).toContain('ASIN(SQRT');
+      expect(sql).toContain('ORDER BY experience_years DESC');
+      expect(pageQuery.values.slice(-2)).toEqual([1, 1]);
     });
 
     it('rejects partial coordinates when only latitude or longitude is provided', async () => {

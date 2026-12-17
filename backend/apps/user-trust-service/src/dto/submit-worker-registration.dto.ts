@@ -9,7 +9,6 @@ import {
   IsUrl,
   IsUUID,
   Max,
-  MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -63,15 +62,6 @@ export class WorkerServiceAreaDto {
   @IsOptional()
   @IsString({ message: 'Địa chỉ phải là chuỗi ký tự' })
   address?: string;
-
-  @ApiPropertyOptional({
-    description: 'Nhãn khu vực hành chính công khai đã xác minh',
-    example: 'Quận Cẩm Lệ, Thành phố Đà Nẵng',
-  })
-  @IsOptional()
-  @IsString({ message: 'areaLabel phải là chuỗi ký tự' })
-  @MaxLength(255, { message: 'areaLabel tối đa 255 ký tự' })
-  areaLabel?: string;
 
   @ApiProperty({
     description: 'Vĩ độ (Latitude) của tâm khu vực nhận việc (-90 đến 90)',

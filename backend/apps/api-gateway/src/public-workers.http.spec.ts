@@ -133,6 +133,10 @@ describe('API Gateway -> user-trust-service Public Guest HTTP flow & PII protect
           ],
         }),
       },
+      $queryRaw: vi
+        .fn()
+        .mockResolvedValueOnce([{ total: 1n }])
+        .mockResolvedValueOnce([{ id: WORKER_PROFILE_ID }]),
       workerReview: {
         groupBy: vi.fn().mockResolvedValue([
           { workerUserId: WORKER_USER_ID, rating: 5, _count: { rating: 2 } },
