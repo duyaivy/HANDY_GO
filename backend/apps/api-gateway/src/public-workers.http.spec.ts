@@ -91,7 +91,7 @@ describe('API Gateway -> user-trust-service Public Guest HTTP flow & PII protect
             ],
             serviceAreas: [
               {
-                areaLabel: 'Quận 1',
+                areaLabel: null,
                 address: `${RAW_STREET}, Quận 1, TP. Hồ Chí Minh`,
                 latitude: 10.7769,
                 longitude: 106.7009,
@@ -126,7 +126,7 @@ describe('API Gateway -> user-trust-service Public Guest HTTP flow & PII protect
           ],
           serviceAreas: [
             {
-              areaLabel: 'Quận 1',
+              areaLabel: null,
               address: `${RAW_STREET}, Quận 1, TP. Hồ Chí Minh`,
               radiusKm: 10,
             },
@@ -267,13 +267,21 @@ describe('API Gateway -> user-trust-service Public Guest HTTP flow & PII protect
     assertNoPiiLeaked(countsJson);
 
     const listRes = await fetch(
-      `${gatewayOrigin}/api/v1/public/services/${SERVICE_ID}/workers?area=Qu%E1%BA%ADn%201&sortBy=rating&page=1&limit=10`,
+      `${gatewayOrigin}/api/v1/public/services/${SERVICE_ID}/workers?latitude=10.7769&longitude=106.7009&sortBy=rating&page=1&limit=10`,
     );
     expect(listRes.status).toBe(200);
     const listJson = (await listRes.json()) as any;
     expect(listJson.data.total).toBe(1);
     expect(listJson.data.items[0].displayName).toBe('T*** V*** T***');
+    expect(listJson.data.items[0].serviceAreas).toEqual([
+      { areaLabel: null, radiusKm: 10 },
+    ]);
     assertNoPiiLeaked(listJson);
+
+    const areaFilterRes = await fetch(
+      `${gatewayOrigin}/api/v1/public/services/${SERVICE_ID}/workers?area=Qu%E1%BA%ADn%201`,
+    );
+    expect(areaFilterRes.status).toBe(400);
 
     const profileRes = await fetch(
       `${gatewayOrigin}/api/v1/public/workers/${WORKER_PROFILE_ID}`,

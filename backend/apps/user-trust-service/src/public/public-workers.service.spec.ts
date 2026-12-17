@@ -81,15 +81,13 @@ describe('PublicWorkersService', () => {
   });
 
   describe('listPublicWorkersByService', () => {
-    it('filters by area and minRating, sorts by experience/completedOrders/rating, paginates, and masks PII', async () => {
+    it('filters by minRating, sorts by experience/completedOrders/rating, paginates, and masks PII', async () => {
       dbMock.$queryRaw
         .mockResolvedValueOnce([{ total: 2n }])
         .mockResolvedValueOnce([
           { id: WORKER_PROFILE_2 },
           { id: WORKER_PROFILE_1 },
-        ])
-        .mockResolvedValueOnce([{ total: 1n }])
-        .mockResolvedValueOnce([{ id: WORKER_PROFILE_1 }]);
+        ]);
       dbMock.workerProfile.findMany.mockResolvedValue([
         {
           id: WORKER_PROFILE_1,
@@ -109,7 +107,7 @@ describe('PublicWorkersService', () => {
           serviceAreas: [
             {
               address: '123 Nguyễn Trãi, Quận 1, TP. Hồ Chí Minh',
-              areaLabel: 'Quận 1, TP. Hồ Chí Minh',
+              areaLabel: null,
               latitude: 10.77,
               longitude: 106.7,
               radiusKm: 10,
@@ -134,7 +132,7 @@ describe('PublicWorkersService', () => {
           serviceAreas: [
             {
               address: '45 Lê Lợi, Hải Châu, Đà Nẵng',
-              areaLabel: 'Hải Châu, Đà Nẵng',
+              areaLabel: null,
               latitude: 16.06,
               longitude: 108.22,
               radiusKm: 15,
@@ -152,6 +150,7 @@ describe('PublicWorkersService', () => {
       const allSorted = await service.listPublicWorkersByService(SERVICE_1, {
         sortBy: 'experience',
         sortOrder: 'desc',
+        minRating: 4.5,
         page: 1,
         limit: 10,
       });
@@ -168,26 +167,17 @@ describe('PublicWorkersService', () => {
       expect(worker1Item.averageRating).toBe(4.5);
       expect(worker1Item.ratingCount).toBe(4);
       expect(worker1Item.serviceAreas).toEqual([
-        { areaLabel: 'Quận 1, TP. Hồ Chí Minh', radiusKm: 10 },
+        { areaLabel: null, radiusKm: 10 },
       ]);
       expect(JSON.stringify(worker1Item)).not.toContain('123 Nguyễn Trãi');
       expect(JSON.stringify(worker1Item)).not.toContain('10.77');
       expect(JSON.stringify(worker1Item)).not.toContain('106.7');
-
-      const areaFiltered = await service.listPublicWorkersByService(SERVICE_1, {
-        area: 'Quận 1',
-        minRating: 4.5,
-      });
-      expect(areaFiltered.data.total).toBe(1);
-      expect(areaFiltered.data.items[0].id).toBe(WORKER_PROFILE_1);
     });
 
-    it('does not expose or filter by a raw address when areaLabel is not verified', async () => {
+    it('does not expose a raw address when areaLabel is unavailable', async () => {
       dbMock.$queryRaw
         .mockResolvedValueOnce([{ total: 1n }])
-        .mockResolvedValueOnce([{ id: WORKER_PROFILE_1 }])
-        .mockResolvedValueOnce([{ total: 0n }])
-        .mockResolvedValueOnce([]);
+        .mockResolvedValueOnce([{ id: WORKER_PROFILE_1 }]);
       dbMock.workerProfile.findMany.mockResolvedValue([
         {
           id: WORKER_PROFILE_1,
@@ -218,14 +208,7 @@ describe('PublicWorkersService', () => {
       dbMock.workerReview.groupBy.mockResolvedValue([]);
 
       const result = await service.listPublicWorkersByService(SERVICE_1, {});
-      const filteredResult = await service.listPublicWorkersByService(
-        SERVICE_1,
-        {
-          area: 'Nguyễn Trãi',
-        },
-      );
 
-      expect(filteredResult.data.items).toHaveLength(0);
       expect(result.data.items).toHaveLength(1);
       expect(result.data.items[0].serviceAreas).toEqual([
         { areaLabel: null, radiusKm: 10 },
@@ -251,7 +234,7 @@ describe('PublicWorkersService', () => {
           ],
           serviceAreas: [
             {
-              areaLabel: 'Quận 1, TP. Hồ Chí Minh',
+              areaLabel: null,
               latitude: 10.77,
               longitude: 106.7,
               radiusKm: 10,
@@ -368,7 +351,7 @@ describe('PublicWorkersService', () => {
         serviceAreas: [
           {
             address: '123 Nguyễn Trãi, Quận 1, TP. Hồ Chí Minh',
-            areaLabel: 'Quận 1, TP. Hồ Chí Minh',
+            areaLabel: null,
             radiusKm: 10,
           },
         ],
@@ -395,7 +378,7 @@ describe('PublicWorkersService', () => {
         ratingDistribution: { 1: 0, 2: 0, 3: 0, 4: 1, 5: 3 },
       });
       expect(result.data.serviceAreas).toEqual([
-        { areaLabel: 'Quận 1, TP. Hồ Chí Minh', radiusKm: 10 },
+        { areaLabel: null, radiusKm: 10 },
       ]);
       expect((result.data as any).phone).toBeUndefined();
       expect((result.data as any).email).toBeUndefined();

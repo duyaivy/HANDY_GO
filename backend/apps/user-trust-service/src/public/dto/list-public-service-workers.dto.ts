@@ -1,12 +1,10 @@
-import { Transform, Type } from 'class-transformer';
+import { Type } from 'class-transformer';
 import {
   IsIn,
   IsInt,
   IsNumber,
   IsOptional,
-  IsString,
   Max,
-  MaxLength,
   Min,
 } from 'class-validator';
 import { ApiPropertyOptional } from '@nestjs/swagger';
@@ -22,18 +20,6 @@ export const PUBLIC_SORT_ORDERS = ['asc', 'desc'] as const;
 export type PublicSortOrder = (typeof PUBLIC_SORT_ORDERS)[number];
 
 export class ListPublicServiceWorkersDto {
-  @ApiPropertyOptional({
-    description: 'Lọc theo tên khu vực (quận/huyện, tỉnh/thành phố)',
-    example: 'Quận 1',
-  })
-  @IsOptional()
-  @Transform(({ value }) =>
-    typeof value === 'string' ? value.trim() : value,
-  )
-  @IsString({ message: 'Khu vực phải là chuỗi ký tự' })
-  @MaxLength(100, { message: 'Khu vực tối đa 100 ký tự' })
-  area?: string;
-
   @ApiPropertyOptional({
     description: 'Vĩ độ để lọc thợ phục vụ khu vực này (tùy chọn)',
     example: 10.7769,

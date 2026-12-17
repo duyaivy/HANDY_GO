@@ -178,7 +178,6 @@ export class PublicWorkersService {
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.max(1, Math.min(50, Number(query.limit) || 10));
     const skip = (page - 1) * limit;
-    const areaKeyword = query.area?.trim() || null;
     const minRating =
       query.minRating !== undefined && query.minRating !== null
         ? Number(query.minRating)
@@ -204,15 +203,6 @@ export class PublicWorkersService {
           AND wsr.status = 'approved'
       )`,
     ];
-    if (areaKeyword) {
-      conditions.push(Prisma.sql`EXISTS (
-        SELECT 1
-        FROM user_trust_service.worker_service_areas wsa
-        WHERE wsa.worker_profile_id = wp.id
-          AND wsa.is_active = TRUE
-          AND wsa.area_label ILIKE ${`%${areaKeyword}%`}
-      )`);
-    }
     if (hasLat && hasLon) {
       const targetLat = Number(query.latitude);
       const targetLon = Number(query.longitude);
