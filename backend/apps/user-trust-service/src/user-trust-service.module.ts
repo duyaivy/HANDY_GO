@@ -11,6 +11,8 @@ import { CloudinaryModule } from '@app/cloudinary';
 import { KycModule } from './kyc/kyc.module.js';
 import { WorkersModule } from './workers/index.js';
 import { ReviewsModule } from './reviews/reviews.module.js';
+import { PublicWorkersController } from './public/public-workers.controller.js';
+import { PublicWorkersService } from './public/public-workers.service.js';
 
 import { InternalServiceGuard } from './common/guards/internal-service.guard.js';
 import { CatalogClient } from './clients/catalog.client.js';
@@ -33,8 +35,8 @@ import { AuthClient } from './clients/auth.client.js';
     WorkersModule,
     ReviewsModule,
   ],
-  controllers: [UserTrustServiceController],
-  providers: [UserTrustServiceService, InternalServiceGuard, CatalogClient, OrderClient, AuthClient],
+  controllers: [UserTrustServiceController, PublicWorkersController],
+  providers: [UserTrustServiceService, PublicWorkersService, InternalServiceGuard, CatalogClient, OrderClient, AuthClient],
   exports: [UserTrustServiceService, InternalServiceGuard, CatalogClient, OrderClient],
 })
 export class UserTrustServiceModule {}

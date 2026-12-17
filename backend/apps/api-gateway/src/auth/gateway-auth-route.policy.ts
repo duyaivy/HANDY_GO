@@ -1,7 +1,8 @@
 export interface PublicRouteRule {
   path: string;
   methods?: readonly string[];
-  match: 'exact' | 'prefix';
+  match: 'exact' | 'prefix' | 'regex';
+  pattern?: RegExp;
 }
 
 export const PUBLIC_ROUTE_RULES: readonly PublicRouteRule[] = [
@@ -23,6 +24,31 @@ export const PUBLIC_ROUTE_RULES: readonly PublicRouteRule[] = [
   { path: '/api/v1/categories', methods: ['GET', 'HEAD'], match: 'prefix' },
   { path: '/api/v1/services', methods: ['GET', 'HEAD'], match: 'prefix' },
 
+  // Public Guest Worker Discovery & Profiles (exact/regex match, GET/HEAD only)
+  {
+    path: '/api/v1/public/services/worker-counts',
+    methods: ['GET', 'HEAD'],
+    match: 'exact',
+  },
+  {
+    path: '/api/v1/public/services/:serviceId/workers',
+    methods: ['GET', 'HEAD'],
+    match: 'regex',
+    pattern: /^\/api\/v1\/public\/services\/[^/]+\/workers$/,
+  },
+  {
+    path: '/api/v1/public/workers/:id',
+    methods: ['GET', 'HEAD'],
+    match: 'regex',
+    pattern: /^\/api\/v1\/public\/workers\/[^/]+$/,
+  },
+  {
+    path: '/api/v1/public/workers/:id/reviews',
+    methods: ['GET', 'HEAD'],
+    match: 'regex',
+    pattern: /^\/api\/v1\/public\/workers\/[^/]+\/reviews$/,
+  },
+
   // Infrastructure & Dev Tooling
   // Only the exact GET/HEAD /health liveness probe is public; subroutes like /health/ai require auth.
   { path: '/health', methods: ['GET', 'HEAD'], match: 'exact' },
@@ -40,8 +66,10 @@ export function isPublicRoute(pathname: string, method: string): boolean {
     const matchesPath =
       rule.match === 'exact'
         ? normalizedPath === rule.path
-        : normalizedPath === rule.path ||
-          normalizedPath.startsWith(`${rule.path}/`);
+        : rule.match === 'regex'
+          ? Boolean(rule.pattern?.test(normalizedPath))
+          : normalizedPath === rule.path ||
+            normalizedPath.startsWith(`${rule.path}/`);
 
     if (!matchesPath) {
       continue;
