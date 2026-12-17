@@ -467,6 +467,9 @@ class OnboardingMigrationProofTests(unittest.TestCase):
                 "apps/payment-service/prisma/migrations/20261203150000_hg99_scanner_lease_fencing/migration.sql",
                 "apps/user-trust-service/prisma/migrations/20261125000001_add_worker_order_contributions/migration.sql",
                 "apps/user-trust-service/prisma/migrations/20261213000000_add_review_service_fields/migration.sql",
+                "apps/user-trust-service/prisma/migrations/20261215000000_add_review_moderation_idempotency/migration.sql",
+                "apps/user-trust-service/prisma/migrations/20261216000000_add_worker_service_area_label/migration.sql",
+                "apps/user-trust-service/prisma/migrations/20261217000000_clear_unverified_worker_service_area_labels/migration.sql",
             }
             for source in PROD.parents[1].glob(
                 "apps/*/prisma/migrations/**/migration.sql"

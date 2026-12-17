@@ -1,10 +1,12 @@
+import type { Request } from 'express';
 import { describe, expect, it } from 'vitest';
-import { SERVICE_ROUTES } from './proxy.constants.js';
+import {
+  rewriteIdentityVerifyPath,
+  SERVICE_ROUTES,
+} from './proxy.constants.js';
 
 describe('AI identity proxy route', () => {
-  const route = SERVICE_ROUTES.find(
-    (serviceRoute) => serviceRoute.upstreamName === 'ai-service',
-  );
+  const route = SERVICE_ROUTES.find((serviceRoute) => serviceRoute.upstreamName === 'ai-service');
 
   it('configures direct 1:1 passthrough without path rewriting', () => {
     expect(route).toBeDefined();
@@ -27,6 +29,8 @@ describe('AI identity proxy route', () => {
     expect(userTrustRoute?.prefixes).toContain('/api/v1/admin/reviews');
     expect(userTrustRoute?.prefixes).toContain('/api/v1/workers');
     expect(userTrustRoute?.prefixes).toContain('/api/v1/reviews');
+    expect(userTrustRoute?.prefixes).toContain('/api/v1/public/services');
+    expect(userTrustRoute?.prefixes).toContain('/api/v1/public/workers');
     expect(
       userTrustRoute?.customMatch?.('/api/v1/orders/a0000000-0000-4000-8000-000000000001/reviews'),
     ).toBe(true);
@@ -133,9 +137,9 @@ describe('AI identity proxy route', () => {
       ),
     ).toBe(false);
     expect(
-      trackingSseRoute?.customMatch?.(
-        '/api/v1/tracking/requests/69b2d3c0-21a4-4a25-83c9-9486c9da391b/timeline',
-      ),
-    ).toBe(false);
+      rewriteIdentityVerifyPath('/api/v1/identity/verify?source=mobile', {
+        headers: { 'x-user-id': 'user/id' },
+      } as Request),
+    ).toBe('/api/identity/user%2Fid/verify?source=mobile');
   });
 });

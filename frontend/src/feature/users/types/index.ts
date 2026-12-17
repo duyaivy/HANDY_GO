@@ -41,7 +41,7 @@ export interface UserListQuery {
   limit?: number;
   search?: string;
   role?: UserRole;
-  status?: string;
+  status?: string[];
 }
 
 export interface UserPagination {

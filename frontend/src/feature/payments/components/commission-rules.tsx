@@ -3,26 +3,27 @@
 import { useState } from "react";
 import { ChevronLeft, ChevronRight, Inbox } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import PageSizeSelect from "@/components/ui/page-size-select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { HttpError } from "@/shared/api/http";
 import { useCommissionRulesQuery } from "../hooks/use-commission-rules";
 import { formatPaymentDate } from "../payment-utils";
 import CreateCommissionRuleDialog from "./create-commission-rule-dialog";
 
-const PAGE_SIZE = 20;
 const rateFormatter = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 2 });
 
 export default function CommissionRules() {
   const [page, setPage] = useState(1);
-  const rulesQuery = useCommissionRulesQuery({ page, limit: PAGE_SIZE });
+  const [pageSize, setPageSize] = useState(20);
+  const rulesQuery = useCommissionRulesQuery({ page, limit: pageSize });
   const { data, error, isFetching, isPending } = rulesQuery;
   const noAccess = error instanceof HttpError && error.status === 403;
   const totalPages = data?.totalPages ?? 0;
 
   return (
     <section aria-labelledby="commission-rules-title" className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-4 sm:p-5">
-        <div>
+      <div className="flex items-start justify-between gap-2 border-b border-slate-100 p-4 sm:p-5">
+        <div className="min-w-0">
           <h2 id="commission-rules-title" className="text-base font-semibold">Quy tắc hoa hồng</h2>
           {data && !error && (
             <p className="mt-1 text-xs text-slate-500" aria-live="polite">
@@ -31,6 +32,10 @@ export default function CommissionRules() {
           )}
         </div>
         <CreateCommissionRuleDialog disabled={noAccess} onCreated={() => setPage(1)} />
+        <PageSizeSelect value={pageSize} onChange={(size) => {
+          setPageSize(size);
+          setPage(1);
+        }} />
       </div>
 
       {error ? (

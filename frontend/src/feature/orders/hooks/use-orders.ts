@@ -5,18 +5,21 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import ordersApiRequest from "../api/orders.api";
+import { normalizeFilterValues } from "@/shared/api/filter-values";
 import type { OrderQuery } from "../types";
 
 const ORDER_QUERY_KEY = ["orders"] as const;
 
-export const useOrderListQuery = (queryConfig: OrderQuery, enabled = true) =>
-  useQuery({
+export const useOrderListQuery = (filters: OrderQuery, enabled = true) => {
+  const queryConfig = { ...filters, paymentState: normalizeFilterValues(filters.paymentState) };
+  return useQuery({
     queryKey: [...ORDER_QUERY_KEY, "list", queryConfig],
     queryFn: async () =>
       (await ordersApiRequest.list(queryConfig)).payload.data,
     placeholderData: keepPreviousData,
     enabled,
   });
+};
 
 export const useOrderDetailQuery = (id?: string) =>
   useQuery({

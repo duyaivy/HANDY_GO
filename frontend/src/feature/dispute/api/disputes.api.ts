@@ -109,6 +109,7 @@ const disputesApiRequest = {
   list: (query: DisputeQuery, options?: DisputeApiRequestOptions) =>
     http.get<SuccessResponse<AdminDisputeListResponse>>(
       `${BASE_PATH}?${queryString.stringify(query, {
+        arrayFormat: "none",
         skipEmptyString: true,
         skipNull: true,
       })}`,
@@ -143,6 +144,7 @@ const disputesApiRequest = {
   ) => {
     const response = await http.get<SuccessResponse<unknown>>(
       `${BASE_PATH}/reconciliations?${queryString.stringify(query, {
+        arrayFormat: "none",
         skipEmptyString: true,
         skipNull: true,
       })}`,

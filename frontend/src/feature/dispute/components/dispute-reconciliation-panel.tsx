@@ -1,10 +1,13 @@
 "use client";
 
+import PageSizeSelect from "@/components/ui/page-size-select";
+
+import MultiSelectDropdown from "@/components/ui/multi-select-dropdown";
+
 import { useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Inbox,
@@ -41,11 +44,10 @@ const FOCUS_RING =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FF5E14]";
 
 export default function DisputeReconciliationPanel() {
-  const [status, setStatus] = useState<DisputeReconciliationStatus | "all">(
-    "all",
-  );
+  const [status, setStatus] = useState<DisputeReconciliationStatus[]>([]);
   const [orderId, setOrderId] = useState("");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE);
 
   const [replayTarget, setReplayTarget] =
     useState<DisputeReconciliationItem | null>(null);
@@ -60,8 +62,8 @@ export default function DisputeReconciliationPanel() {
 
   const query: DisputeReconciliationQuery = {
     page,
-    limit: PAGE_SIZE,
-    ...(status !== "all" ? { status } : {}),
+    limit: pageSize,
+    status,
     ...(trimmedOrderId && isValidOrderId ? { orderId: trimmedOrderId } : {}),
   };
 
@@ -98,7 +100,7 @@ export default function DisputeReconciliationPanel() {
   }
 
   const resetFilters = () => {
-    setStatus("all");
+    setStatus([]);
     setOrderId("");
     setPage(1);
     setReplayFeedback(null);
@@ -134,12 +136,6 @@ export default function DisputeReconciliationPanel() {
     "h-10 w-full min-w-0 truncate rounded-xl border border-slate-200 " +
     "bg-white px-3 text-[13px] text-[#0F172A] " +
     "placeholder:text-slate-400 outline-none transition-colors " +
-    "focus:border-[#FF5E14] focus:ring-1 focus:ring-[#FF5E14]";
-
-  const selectClassName =
-    "h-10 w-full min-w-0 appearance-none cursor-pointer truncate " +
-    "rounded-xl border border-slate-200 bg-white pl-3 pr-8 " +
-    "text-[13px] text-[#0F172A] outline-none transition-colors " +
     "focus:border-[#FF5E14] focus:ring-1 focus:ring-[#FF5E14]";
 
   const renderStatusBadge = (value: string) => {
@@ -187,8 +183,8 @@ export default function DisputeReconciliationPanel() {
   return (
     <div className="relative overflow-visible rounded-2xl border border-slate-200 bg-white shadow-sm">
       <div className="space-y-4 p-4 sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+        <div className="flex items-start justify-between gap-2 sm:gap-3">
+          <div className="min-w-0">
             <h2 className="text-[16px] font-semibold text-[#0F172A]">
               Đối soát sự kiện hoàn tiền tranh chấp
             </h2>
@@ -206,6 +202,13 @@ export default function DisputeReconciliationPanel() {
             <RotateCcw className="h-3.5 w-3.5" />
             Xóa lọc
           </button>
+          <PageSizeSelect
+            value={pageSize}
+            onChange={(size) => {
+              setPageSize(size);
+              setPage(1);
+            }}
+          />
         </div>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -229,30 +232,19 @@ export default function DisputeReconciliationPanel() {
           </div>
 
           <div className="relative min-w-0">
-            <select
+            <MultiSelectDropdown
+              label="Trạng thái đối soát"
+              placeholder="Tất cả trạng thái đối soát"
               value={status}
-              onChange={(event) => {
-                setStatus(
-                  event.target.value as DisputeReconciliationStatus | "all",
-                );
+              options={(Object.keys(RECONCILIATION_STATUS_LABELS) as DisputeReconciliationStatus[]).map((value) => ({
+                value,
+                label: RECONCILIATION_STATUS_LABELS[value],
+              }))}
+              onChange={(value) => {
+                setStatus(value);
                 setPage(1);
               }}
-              aria-label="Trạng thái đối soát"
-              className={selectClassName}
-            >
-              <option value="all">Tất cả trạng thái đối soát</option>
-              {(
-                Object.entries(RECONCILIATION_STATUS_LABELS) as [
-                  DisputeReconciliationStatus,
-                  string,
-                ][]
-              ).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            />
           </div>
         </div>
 

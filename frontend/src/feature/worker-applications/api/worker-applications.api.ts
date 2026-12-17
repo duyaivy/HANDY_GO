@@ -25,6 +25,7 @@ const workerApplicationsApiRequest = {
     http.get<WorkerApplicationListResponse>(
       "/api/worker-registrations?" +
         queryString.stringify(queryParams, {
+          arrayFormat: "none",
           skipNull: true,
           skipEmptyString: true,
         }),

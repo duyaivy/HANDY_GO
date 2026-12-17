@@ -14,7 +14,7 @@ const BASE_PATH = "/api/orders";
 const ordersApiRequest = {
   list: (query: OrderQuery) =>
     http.get<SuccessResponse<OrderListResponse>>(
-      `${BASE_PATH}?${queryString.stringify(query)}`,
+      `${BASE_PATH}?${queryString.stringify(query, { arrayFormat: "none" })}`,
       { baseUrl: "", cache: "no-store" },
     ),
 

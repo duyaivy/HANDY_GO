@@ -54,7 +54,7 @@ export interface WorkerApplication {
 export interface WorkerApplicationQuery {
   page: number;
   limit: number;
-  status?: WorkerApplicationStatus;
+  status?: WorkerApplicationStatus[];
   search?: string;
   sortBy?: WorkerApplicationSort;
 }

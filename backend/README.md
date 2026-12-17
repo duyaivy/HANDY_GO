@@ -36,7 +36,7 @@ Trong môi trường local và Docker Compose, `api-gateway` đóng vai trò là
 | **`wallet-service`** | `apps/wallet-service` | `3009` | HTTP scaffold cho domain ví điện tử (wallet - scaffold mở rộng) |
 | **`tracking-service`** | `apps/tracking-service` | `3010` | Consumer event, timeline/summary và SSE; nghiệm thu hạ tầng thật còn chờ |
 
-AI identity service (FastAPI, thư mục `ai/` tại root repository) chạy trong Docker Compose, lắng nghe tại port `8000` theo `AI_SERVICE_PORT`; API Gateway truy cập qua `http://ai-service:8000`.
+AI identity service (FastAPI, thư mục `ai/` tại root repository) chạy độc lập ngoài `backend/docker-compose.yml`, lắng nghe mặc định tại port `8000`; API Gateway và các service trong Compose truy cập qua `AI_SERVICE_URL` (mặc định `http://host.docker.internal:8000`).
 
 ### 1.2. Thư viện dùng chung (`libs/`)
 
@@ -124,7 +124,7 @@ docker compose down
 ### 4.2. Cơ chế tự động reload mã nguồn
 
 - Thư mục `apps/`, `libs/`, `nest-cli.json` và `tsconfig*.json` được bind-mount vào container. Khi file `.ts`/`.json` thay đổi, `nodemon` sẽ tự động trigger NestJS restart ứng dụng tương ứng (delay 300ms).
-- AI-service được build riêng từ `ai/Dockerfile`, không chạy Python trên host; khi thay đổi source hoặc dependencies của AI, chạy `docker compose up --build -d ai-service api-gateway`.
+- AI-service có `Dockerfile` tại `ai/Dockerfile` ở root repository (không nằm trong `backend/docker-compose.yml`); khi thay đổi cấu hình `AI_SERVICE_URL` cho Gateway, cập nhật env và chạy `docker compose up -d api-gateway`.
 - Thư mục `node_modules` nằm hoàn toàn trong image. Khi thay đổi `package.json` hoặc `pnpm-lock.yaml`, bắt buộc phải rebuild lại image:
 
   ```bash
@@ -136,7 +136,7 @@ docker compose down
 
 ## 5. Chạy trực tiếp trên máy host (Local Development)
 
-API Gateway/NestJS có thể chạy trên host theo các bước bên dưới; AI identity service vẫn chạy trong Docker bằng `docker compose up --build -d ai-service`.
+API Gateway/NestJS có thể chạy trên host theo các bước bên dưới; AI identity service chạy riêng từ thư mục `ai/` tại root repository (lắng nghe tại `AI_SERVICE_URL`, mặc định `http://localhost:8000` khi chạy trên host).
 
 ```bash
 # 1. Cài đặt dependencies
