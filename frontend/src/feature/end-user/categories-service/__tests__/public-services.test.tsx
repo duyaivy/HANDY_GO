@@ -281,6 +281,7 @@ describe("PublicServiceCard", () => {
     expect(screen.queryByText("Xem chi tiết")).not.toBeInTheDocument();
 
     const img = screen.getByRole("img", { name: "Vệ sinh máy lạnh" });
+    expect(img.className).not.toContain("scale-[1.2]");
     fireEvent.error(img);
     expect(screen.getByText("Chưa có hình ảnh")).toBeInTheDocument();
 
@@ -538,6 +539,29 @@ describe("ServiceDetail", () => {
       "Đã sao chép liên kết dịch vụ",
     );
 
+    // Scroll to workers CTA in Section 1
+    const scrollIntoViewMock = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    try {
+      const viewWorkersButton = screen.getByRole("button", {
+        name: /Xem danh sách thợ/i,
+      });
+      fireEvent.click(viewWorkersButton);
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({
+        behavior: "smooth",
+        block: "start",
+      });
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
+
+    // Updated booking-oriented download CTA copy
+    expect(
+      screen.getByText(/Tải ứng dụng HandyGo để đặt thợ/i),
+    ).toBeInTheDocument();
+
     // Download action opens existing DownloadModal
     const heroDownloadButton = screen.getAllByRole("button", {
       name: /Tải ứng dụng/i,
@@ -623,6 +647,34 @@ describe("ServiceDetail", () => {
         data: {
           ...sampleService,
           isActive: false,
+        },
+      },
+    });
+
+    renderWithQuery(<ServiceDetail />);
+
+    expect(
+      await screen.findByText(
+        "Dịch vụ hiện không khả dụng hoặc đã ngừng cung cấp.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Thợ cung cấp dịch vụ" }),
+    ).not.toBeInTheDocument();
+    expect(mockListWorkersByService).not.toHaveBeenCalled();
+    expect(mockServiceList).not.toHaveBeenCalled();
+  });
+
+  it("blocks direct public access when service is active but parent category is inactive", async () => {
+    mockServiceDetail.mockResolvedValue({
+      payload: {
+        data: {
+          ...sampleService,
+          isActive: true,
+          category: {
+            ...sampleService.category,
+            isActive: false,
+          },
         },
       },
     });

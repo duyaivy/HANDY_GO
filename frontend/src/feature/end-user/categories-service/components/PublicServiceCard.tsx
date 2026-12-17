@@ -42,13 +42,13 @@ export function PublicServiceCard({
       className="group flex h-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-left shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-orange-300 hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FF5E14]"
     >
       {/* IMAGE */}
-      <div className="relative aspect-[4/3] w-full shrink-0 overflow-hidden bg-white">
+      <div className="relative aspect-[4/3] w-full shrink-0 overflow-hidden bg-white p-2">
         <SafeServiceImage
           src={service.iconUrl}
           alt={service.name}
           fallbackText="Chưa có hình ảnh"
           iconSize={28}
-          className="h-full w-full scale-[1.2] object-contain transition-transform duration-300 group-hover:scale-[1.25]"
+          className="h-full w-full object-contain transition-transform duration-300 group-hover:scale-[1.03]"
         />
       </div>
 
@@ -86,18 +86,18 @@ export function PublicServiceCard({
             Giá tham khảo
           </p>
 
-          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+          <div className="flex items-end justify-between gap-2">
             {priceRange ? (
-              <p className="min-w-0 break-words text-sm font-bold tabular-nums text-[#FF5E14]">
+              <p className="min-w-0 flex-1 break-words text-sm font-bold tabular-nums text-[#FF5E14]">
                 {priceRange}
               </p>
             ) : (
-              <p className="min-w-0 break-words text-xs font-medium text-slate-500">
+              <p className="min-w-0 flex-1 break-words text-xs font-medium text-slate-500">
                 {PUBLIC_PRICE_CONTACT_LABEL}
               </p>
             )}
 
-            <span className="ml-auto inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap text-[11px] font-medium text-[#FF5E14]">
+            <span className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap text-[11px] font-medium text-[#FF5E14]">
               Chi tiết
               <ChevronRight
                 size={13}

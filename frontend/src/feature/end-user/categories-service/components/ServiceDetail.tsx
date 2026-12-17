@@ -13,6 +13,7 @@ import {
   Share2,
   Smartphone,
   Sparkles,
+  Users,
   Wrench,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -104,10 +105,11 @@ export const ServiceDetail: React.FC = () => {
     refetch,
   } = useServiceDetailQuery(id);
 
-  const isActiveService = Boolean(service?.isActive);
+  const isCategoryActive = service?.category?.isActive !== false;
+  const isActiveService = Boolean(service?.isActive) && isCategoryActive;
   const isUnavailableService = isError || !service || !isActiveService;
 
-  // Lấy danh sách dịch vụ cùng danh mục (chỉ gọi khi dịch vụ đang hoạt động)
+  // Lấy danh sách dịch vụ cùng danh mục (chỉ gọi khi dịch vụ và danh mục đang hoạt động)
   const relatedQuery = useServiceListQuery(
     {
       page: "1",
@@ -115,7 +117,7 @@ export const ServiceDetail: React.FC = () => {
       isActive: "true",
       ...(service?.categoryId ? { categoryId: service.categoryId } : {}),
     },
-    Boolean(service?.isActive && service?.categoryId),
+    Boolean(isActiveService && service?.categoryId),
   );
 
   // Chỉ giữ dịch vụ cùng danh mục,
@@ -161,6 +163,13 @@ export const ServiceDetail: React.FC = () => {
 
   const handleScrollToDownloadSection = () => {
     document.getElementById("download-app")?.scrollIntoView({
+      behavior: "smooth",
+      block: "start",
+    });
+  };
+
+  const handleScrollToWorkersSection = () => {
+    document.getElementById("service-workers")?.scrollIntoView({
       behavior: "smooth",
       block: "start",
     });
@@ -235,7 +244,7 @@ export const ServiceDetail: React.FC = () => {
                 </h1>
 
                 <p className="mt-3 max-w-md text-sm leading-6 text-slate-500">
-                  {service && !service.isActive
+                  {service && (!service.isActive || service.category?.isActive === false)
                     ? "Dịch vụ hiện không khả dụng hoặc đã ngừng cung cấp."
                     : "Dịch vụ không tồn tại hoặc đã xảy ra lỗi khi tải dữ liệu."}
                 </p>
@@ -404,8 +413,8 @@ export const ServiceDetail: React.FC = () => {
                             </h3>
 
                             <p className="mt-1.5 text-sm leading-6 text-slate-600">
-                              Tải ứng dụng HandyGo để tìm thợ, đặt dịch vụ và
-                              theo dõi tiến độ ngay trên điện thoại của bạn.
+                              Tải ứng dụng HandyGo để đặt thợ, quản lý lịch hẹn
+                              và theo dõi tiến độ ngay trên điện thoại của bạn.
                             </p>
                           </div>
                         </div>
@@ -426,6 +435,17 @@ export const ServiceDetail: React.FC = () => {
                             </span>
                             <span className="whitespace-nowrap">
                               Tải ứng dụng
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={handleScrollToWorkersSection}
+                            className="inline-flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-full border border-orange-200 bg-white px-5 text-sm font-bold text-[#FF5E14] transition-colors hover:border-[#FF5E14] hover:bg-orange-50 sm:w-auto"
+                          >
+                            <Users size={17} aria-hidden="true" />
+                            <span className="whitespace-nowrap">
+                              Xem danh sách thợ
                             </span>
                           </button>
                         </div>

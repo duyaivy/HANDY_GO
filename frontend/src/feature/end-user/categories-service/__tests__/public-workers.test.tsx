@@ -277,8 +277,20 @@ describe("ServiceWorkersSection", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.getAllByText("Đã xác minh").length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText("6 năm kinh nghiệm")).toBeInTheDocument();
-    expect(screen.getByText("42 đơn hoàn thành")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        (_, element) =>
+          element?.tagName === "SPAN" &&
+          element.textContent?.trim() === "6 năm kinh nghiệm",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        (_, element) =>
+          element?.tagName === "SPAN" &&
+          element.textContent?.trim() === "42 đơn hoàn thành",
+      ),
+    ).toBeInTheDocument();
     expect(screen.getByText("Quận 1, TP. Hồ Chí Minh (10 km)")).toBeInTheDocument();
     expect(screen.getByText("Phục vụ bán kính 8 km")).toBeInTheDocument();
 
@@ -316,7 +328,9 @@ describe("ServiceWorkersSection", () => {
     });
 
     // Geo filter sends lat/lon to API without ever displaying raw coordinates in DOM
-    fireEvent.click(screen.getByRole("button", { name: "Gần vị trí của tôi" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Thợ phục vụ khu vực của tôi" }),
+    );
     await waitFor(() => {
       const url = new URL(String(mockFetch.mock.calls.at(-1)?.[0]));
       expect(url.searchParams.get("latitude")).toBe("10.7769");
@@ -348,6 +362,165 @@ describe("ServiceWorkersSection", () => {
     expect(
       await screen.findByText("Hiện chưa có thợ cung cấp dịch vụ này."),
     ).toBeInTheDocument();
+  });
+
+  it("supports hundreds of workers pagination with range + ellipsis, in-flight updating indicator, and geolocation permission denial", async () => {
+    const getCurrentPosition = vi.fn(
+      (_success: PositionCallback, error?: PositionErrorCallback | null) => {
+        error?.({
+          code: 1,
+          message: "User denied Geolocation",
+          PERMISSION_DENIED: 1,
+          POSITION_UNAVAILABLE: 2,
+          TIMEOUT: 3,
+        } as GeolocationPositionError);
+      },
+    );
+    Object.defineProperty(navigator, "geolocation", {
+      configurable: true,
+      value: { getCurrentPosition },
+    });
+
+    let resolveFilterRequest!: (res: Response) => void;
+    mockFetch.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.searchParams.get("minRating") === "4") {
+        return new Promise<Response>((resolve) => {
+          resolveFilterRequest = resolve;
+        });
+      }
+      const page = Number(url.searchParams.get("page") ?? 1);
+      return Response.json(buildWorkersResponse([worker1Item], page, 128, 22));
+    });
+
+    renderWithQuery(
+      <ServiceWorkersSection serviceId={SERVICE_ID} onSelectWorker={vi.fn()} />,
+    );
+
+    expect(
+      await screen.findByText("Hiển thị 1–6 / 128 thợ"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("…")).toBeInTheDocument();
+
+    // Geolocation denied message shown cleanly without adding coords
+    fireEvent.click(
+      screen.getByRole("button", { name: "Thợ phục vụ khu vực của tôi" }),
+    );
+    expect(
+      await screen.findByText(
+        "Không thể truy cập vị trí hiện tại. Bạn có thể kiểm tra quyền vị trí của trình duyệt.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      mockFetch.mock.calls.some(([u]) =>
+        new URL(String(u)).searchParams.has("latitude"),
+      ),
+    ).toBe(false);
+
+    // Changing filter shows updating state while in-flight, then settles
+    fireEvent.change(
+      screen.getByLabelText("Lọc theo điểm đánh giá tối thiểu"),
+      { target: { value: "4" } },
+    );
+    expect(await screen.findByText(/Đang cập nhật/i)).toBeInTheDocument();
+
+    await act(async () => {
+      resolveFilterRequest(
+        Response.json(buildWorkersResponse([worker2Item], 1, 1, 1)),
+      );
+    });
+    expect(await screen.findByText("T*** T*** B***")).toBeInTheDocument();
+  });
+
+  it("ignores delayed geolocation success and error callbacks after clicking Đặt lại (PR #139 P2 regression)", async () => {
+    const callbacks: Array<{
+      success: PositionCallback;
+      error?: PositionErrorCallback | null;
+    }> = [];
+    const getCurrentPosition = vi.fn(
+      (success: PositionCallback, error?: PositionErrorCallback | null) => {
+        callbacks.push({ success, error });
+      },
+    );
+    Object.defineProperty(navigator, "geolocation", {
+      configurable: true,
+      value: { getCurrentPosition },
+    });
+
+    mockFetch.mockImplementation(async () =>
+      Response.json(buildWorkersResponse([worker1Item], 1, 1, 1)),
+    );
+
+    renderWithQuery(
+      <ServiceWorkersSection serviceId={SERVICE_ID} onSelectWorker={vi.fn()} />,
+    );
+    expect(await screen.findByText("N*** V*** A***")).toBeInTheDocument();
+
+    // Activate another filter so "Đặt lại" is visible while geolocation is pending
+    fireEvent.change(
+      screen.getByLabelText("Lọc theo điểm đánh giá tối thiểu"),
+      { target: { value: "4" } },
+    );
+    await waitFor(() => {
+      expect(mockFetch.mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+
+    // Request 1: pending geolocation -> user clicks Đặt lại before it resolves
+    fireEvent.click(
+      screen.getByRole("button", { name: "Thợ phục vụ khu vực của tôi" }),
+    );
+    expect(callbacks).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Đặt lại" }));
+
+    // Late success from stale geolocation request 1 must be ignored
+    await act(async () => {
+      callbacks[0].success({
+        coords: { latitude: 10.77, longitude: 106.7 },
+      } as GeolocationPosition);
+    });
+
+    expect(
+      screen.queryByRole("button", { name: "Đang lọc theo khu vực của bạn" }),
+    ).not.toBeInTheDocument();
+    expect(
+      mockFetch.mock.calls.some(([u]) => {
+        const params = new URL(String(u)).searchParams;
+        return params.has("latitude") || params.has("longitude");
+      }),
+    ).toBe(false);
+
+    // Repeat test for late error callback after reset
+    fireEvent.change(
+      screen.getByLabelText("Lọc theo điểm đánh giá tối thiểu"),
+      { target: { value: "4.5" } },
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Thợ phục vụ khu vực của tôi" }),
+    );
+    expect(callbacks).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Đặt lại" }));
+
+    await act(async () => {
+      callbacks[1].error?.({
+        code: 1,
+        message: "Denied",
+        PERMISSION_DENIED: 1,
+        POSITION_UNAVAILABLE: 2,
+        TIMEOUT: 3,
+      } as GeolocationPositionError);
+    });
+
+    expect(
+      screen.queryByText(/Không thể truy cập vị trí hiện tại/i),
+    ).not.toBeInTheDocument();
+    expect(
+      mockFetch.mock.calls.some(([u]) => {
+        const params = new URL(String(u)).searchParams;
+        return params.has("latitude") || params.has("longitude");
+      }),
+    ).toBe(false);
   });
 });
 
@@ -537,5 +710,241 @@ describe("WorkerProfileModal", () => {
     });
 
     expect(await screen.findByText("N*** V*** A***")).toBeInTheDocument();
+  });
+
+  it("handles 0, 1, 6, 7, and 42 specialties (with prefix stripping, search, expand/collapse, reset), missing currentServiceId, and >2 areas", async () => {
+    const manyServices = Array.from({ length: 42 }, (_, idx) => ({
+      id: `svc-off-${idx}`,
+      serviceId: idx === 10 ? SERVICE_ID : `other-svc-${idx}`,
+      title:
+        idx === 10
+          ? "Thợ chuyên: Vệ sinh máy lạnh"
+          : idx === 1
+            ? "Thợ chuyên: Bảo dưỡng hệ thống điện lạnh công nghiệp công suất lớn siêu dài"
+            : `Thợ chuyên: Dịch vụ số ${idx + 1}`,
+      description: null,
+      experienceYears: idx === 10 ? 7 : (idx % 5) + 1,
+      isActive: true,
+    }));
+
+    const buildProfileWithServices = (
+      id: string,
+      services: PublicWorkerProfile["services"],
+      areasCount = 4,
+    ): PublicWorkerProfile => ({
+      ...sampleProfile,
+      id,
+      services,
+      serviceAreas: Array.from({ length: areasCount }, (_, idx) => ({
+        areaLabel: `Quận ${idx + 1}, TP.HCM`,
+        radiusKm: 5 + idx,
+      })),
+    });
+
+    mockFetch.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith(`/public/workers/${WORKER_1_ID}`)) {
+        return Response.json({
+          statusCode: 200,
+          message: "OK",
+          data: buildProfileWithServices(WORKER_1_ID, manyServices, 4),
+        });
+      }
+      if (url.pathname.endsWith(`/public/workers/${WORKER_2_ID}`)) {
+        return Response.json({
+          statusCode: 200,
+          message: "OK",
+          data: buildProfileWithServices(
+            WORKER_2_ID,
+            manyServices.filter((s) => s.serviceId !== SERVICE_ID).slice(0, 7),
+            1,
+          ),
+        });
+      }
+      if (url.pathname.endsWith("/public/workers/zero-svc-worker")) {
+        return Response.json({
+          statusCode: 200,
+          message: "OK",
+          data: buildProfileWithServices("zero-svc-worker", [], 0),
+        });
+      }
+      if (url.pathname.endsWith("/public/workers/six-svc-worker")) {
+        return Response.json({
+          statusCode: 200,
+          message: "OK",
+          data: buildProfileWithServices(
+            "six-svc-worker",
+            [manyServices[10], ...manyServices.slice(0, 5)],
+            2,
+          ),
+        });
+      }
+      if (url.pathname.endsWith(`/reviews`)) {
+        const page = Number(url.searchParams.get("page") ?? 1);
+        return Response.json({
+          ...sampleReviewsResponse,
+          data: sampleReviewsResponse.data.map((r) => ({
+            ...r,
+            id: `${r.id}-p${page}`,
+            comment: `Nhận xét trang ${page}`,
+          })),
+          pagination: { page, limit: 5, total: 12, totalPages: 3 },
+        });
+      }
+      return Response.json({ message: "Not found" }, { status: 404 });
+    });
+
+    const { rerender, client } = renderWithQuery(
+      <WorkerProfileModal
+        key="w1"
+        workerId={WORKER_1_ID}
+        currentServiceId={SERVICE_ID}
+        currentServiceName="Vệ sinh máy lạnh"
+        open
+        onClose={vi.fn()}
+      />,
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("42 dịch vụ")).toBeInTheDocument();
+
+    // Service areas: max 2 initially + "+2 khu vực", expands & collapses cleanly
+    expect(within(dialog).getByText("+2 khu vực")).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Quận 4, TP\.HCM/)).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "+2 khu vực" }));
+    expect(within(dialog).getByText(/Quận 4, TP\.HCM/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Thu gọn" }));
+    expect(within(dialog).queryByText(/Quận 4, TP\.HCM/)).not.toBeInTheDocument();
+
+    // Current service pinned with experience; "Thợ chuyên:" prefix stripped; 36 more hidden
+    expect(within(dialog).getByText("Dịch vụ đang xem")).toBeInTheDocument();
+    expect(within(dialog).getByText("7 năm kinh nghiệm")).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Thợ chuyên:/)).not.toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: "Xem thêm 36 dịch vụ" }),
+    ).toBeInTheDocument();
+
+    // Expand all 42 services -> shows search box & filters without touching "Dịch vụ đang xem"
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Xem thêm 36 dịch vụ" }),
+    );
+    const searchInput = within(dialog).getByPlaceholderText(
+      "Tìm kiếm chuyên môn...",
+    );
+    fireEvent.change(searchInput, { target: { value: "công suất lớn" } });
+    const expandedSpecialtyList = within(dialog).getByRole("list");
+    expect(
+      within(expandedSpecialtyList).getByText(
+        "Bảo dưỡng hệ thống điện lạnh công nghiệp công suất lớn siêu dài",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(expandedSpecialtyList).getByText("2 năm"),
+    ).toBeInTheDocument();
+
+    // Paginate reviews to page 2 & verify modal-internal scroll (not window scroll)
+    const modalScrollContainer = dialog.querySelector(
+      ".overflow-y-auto",
+    ) as HTMLElement | null;
+    const modalScrollSpy = vi.fn();
+    if (modalScrollContainer) {
+      modalScrollContainer.scrollTo = modalScrollSpy;
+    }
+    const windowScrollSpy = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    try {
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Trang đánh giá 2" }),
+      );
+      expect(
+        await within(dialog).findByText("Nhận xét trang 2"),
+      ).toBeInTheDocument();
+      await waitFor(() => {
+        expect(modalScrollSpy).toHaveBeenCalled();
+      });
+      expect(windowScrollSpy).not.toHaveBeenCalled();
+    } finally {
+      windowScrollSpy.mockRestore();
+    }
+
+    // Switch to WORKER_2 (7 services without currentServiceId -> max 6 shown, only 1 extra -> "Xem thêm 1 dịch vụ", no fake currentServiceId)
+    rerender(
+      <QueryClientProvider client={client}>
+        <WorkerProfileModal
+          key="w2"
+          workerId={WORKER_2_ID}
+          currentServiceId={SERVICE_ID}
+          currentServiceName="Vệ sinh máy lạnh"
+          open
+          onClose={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("7 dịch vụ")).toBeInTheDocument();
+    expect(screen.queryByText("Dịch vụ đang xem")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Xem thêm 1 dịch vụ" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByPlaceholderText("Tìm kiếm chuyên môn..."),
+    ).not.toBeInTheDocument();
+
+    // Switch to 6-service worker -> exact 6 fit without "Xem thêm" button
+    rerender(
+      <QueryClientProvider client={client}>
+        <WorkerProfileModal
+          key="w6"
+          workerId="six-svc-worker"
+          currentServiceId={SERVICE_ID}
+          open
+          onClose={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("6 dịch vụ")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Xem thêm/ })).not.toBeInTheDocument();
+
+    // Switch to 0-service worker -> empty specialties state
+    rerender(
+      <QueryClientProvider client={client}>
+        <WorkerProfileModal
+          key="w0"
+          workerId="zero-svc-worker"
+          currentServiceId={SERVICE_ID}
+          open
+          onClose={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+    expect(
+      await screen.findByText("Chưa có dịch vụ đang hoạt động."),
+    ).toBeInTheDocument();
+  });
+
+  it("shows review API error with retry instead of fake 0", async () => {
+    mockFetch.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith(`/public/workers/${WORKER_1_ID}`)) {
+        return Response.json({
+          statusCode: 200,
+          message: "OK",
+          data: sampleProfile,
+        });
+      }
+      return Response.json({ message: "Review failure" }, { status: 500 });
+    });
+
+    renderWithQuery(
+      <WorkerProfileModal
+        workerId={WORKER_1_ID}
+        currentServiceId={SERVICE_ID}
+        open
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(
+      await screen.findByText("Không thể tải danh sách đánh giá."),
+    ).toBeInTheDocument();
   });
 });
