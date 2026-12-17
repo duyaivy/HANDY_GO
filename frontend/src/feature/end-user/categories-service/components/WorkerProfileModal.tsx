@@ -5,8 +5,10 @@ import {
   AlertCircle,
   ChevronDown,
   MapPin,
+  MessageSquare,
   Search,
   ShieldCheck,
+  Smartphone,
   Star,
   X,
 } from "lucide-react";
@@ -66,6 +68,7 @@ interface WorkerProfileModalProps {
   currentServiceName?: string;
   open: boolean;
   onClose: () => void;
+  onOpenDownload?: () => void;
 }
 
 function ReviewStars({ rating }: { rating: number }) {
@@ -230,6 +233,7 @@ export function WorkerProfileModal({
   currentServiceName,
   open,
   onClose,
+  onOpenDownload,
 }: WorkerProfileModalProps) {
   const [ratingFilter, setRatingFilter] = useState<number | undefined>(
     undefined,
@@ -330,10 +334,10 @@ export function WorkerProfileModal({
   const trimmedServiceSearch = serviceSearch.trim().toLowerCase();
   const filteredExpandedServices = trimmedServiceSearch
     ? otherServices.filter((item) =>
-        getDisplaySpecialtyName(item)
-          .toLowerCase()
-          .includes(trimmedServiceSearch),
-      )
+      getDisplaySpecialtyName(item)
+        .toLowerCase()
+        .includes(trimmedServiceSearch),
+    )
     : otherServices;
 
   const allAreas = formatPublicWorkerAreaList(profile?.serviceAreas ?? []);
@@ -367,8 +371,14 @@ export function WorkerProfileModal({
   const isUpdatingReviews = reviewsQuery.isFetching && !reviewsQuery.isPending;
   const reviewPageItems = getPaginationRange(reviewPage, reviewsTotalPages);
 
-  const stats = profile?.stats;
+  // Review API stats are global, even when the review list is filtered.
+  // Keep the profile snapshot while a new filtered result is loading.
+  const stats =
+    reviewsQuery.isSuccess && !reviewsQuery.isPlaceholderData
+      ? reviewsQuery.data?.stats ?? profile?.stats
+      : profile?.stats;
   const ratingCount = stats?.ratingCount ?? 0;
+  const hasAnyReviews = ratingCount > 0 || reviewsTotal > 0;
 
   return (
     <Dialog
@@ -405,7 +415,7 @@ export function WorkerProfileModal({
         {/* SCROLLABLE BODY */}
         <div
           ref={modalBodyRef}
-          className="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain px-5 py-5 sm:px-6"
+          className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 py-4 sm:px-6"
         >
           {profileQuery.isPending ? (
             <div
@@ -541,7 +551,7 @@ export function WorkerProfileModal({
                       <>
                         <span>
                           {formatWorkerAverageRating(
-                            profile.stats.averageRating,
+                            stats?.averageRating ?? profile.stats.averageRating,
                             ratingCount,
                           )}
                         </span>
@@ -579,7 +589,7 @@ export function WorkerProfileModal({
               </section>
 
               {/* C. CHUYÊN MÔN (THU GỌN MẶC ĐỊNH TỐI ĐA 6 DỊCH VỤ) */}
-              <section className="space-y-3 border-t border-slate-100 pt-5">
+              <section className="space-y-3 border-t border-slate-100 pt-4">
                 <div className="flex items-center justify-between gap-2">
                   <h4 className="text-sm font-bold text-slate-900">
                     Chuyên môn
@@ -639,24 +649,24 @@ export function WorkerProfileModal({
                           <div className="space-y-2.5">
                             {activeServices.length >
                               SPECIALTY_SEARCH_THRESHOLD && (
-                              <div className="relative">
-                                <Search
-                                  size={14}
-                                  aria-hidden="true"
-                                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
-                                />
-                                <input
-                                  type="search"
-                                  value={serviceSearch}
-                                  onChange={(event) =>
-                                    setServiceSearch(event.target.value)
-                                  }
-                                  placeholder="Tìm kiếm chuyên môn..."
-                                  aria-label="Tìm kiếm chuyên môn"
-                                  className="h-9 w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 text-xs text-slate-800 outline-none focus:border-[#FF5E14]"
-                                />
-                              </div>
-                            )}
+                                <div className="relative">
+                                  <Search
+                                    size={14}
+                                    aria-hidden="true"
+                                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                                  />
+                                  <input
+                                    type="search"
+                                    value={serviceSearch}
+                                    onChange={(event) =>
+                                      setServiceSearch(event.target.value)
+                                    }
+                                    placeholder="Tìm kiếm chuyên môn..."
+                                    aria-label="Tìm kiếm chuyên môn"
+                                    className="h-9 w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 text-xs text-slate-800 outline-none focus:border-[#FF5E14]"
+                                  />
+                                </div>
+                              )}
 
                             {filteredExpandedServices.length === 0 ? (
                               <p className="text-xs text-slate-500">
@@ -717,46 +727,62 @@ export function WorkerProfileModal({
                 )}
               </section>
 
-              {/* D. THỐNG KÊ ĐÁNH GIÁ TỔNG QUAN */}
-              <section className="space-y-3 border-t border-slate-100 pt-5">
+              {/* D. ĐÁNH GIÁ: TỔNG QUAN VÀ NHẬN XÉT */}
+              <section
+                ref={reviewsSectionRef}
+                aria-labelledby="worker-reviews-heading"
+                className="space-y-3 border-t border-slate-100 pt-4"
+              >
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <h4 className="text-sm font-bold text-slate-900">
-                    Thống kê đánh giá tổng quan
+                  <h4
+                    id="worker-reviews-heading"
+                    className="text-sm font-bold text-slate-900"
+                  >
+                    Đánh giá từ khách hàng
                   </h4>
-                  <span className="text-xs text-slate-500">
-                    Tổng hợp tất cả dịch vụ ({ratingCount} đánh giá)
-                  </span>
+                  {hasAnyReviews && (
+                    <span className="text-xs text-slate-500">
+                      Tổng hợp tất cả dịch vụ ({ratingCount} đánh giá)
+                    </span>
+                  )}
                 </div>
 
-                {ratingCount === 0 ? (
-                  <p className="rounded-xl bg-slate-50 px-4 py-3 text-xs text-slate-500">
-                    Thợ chưa có đánh giá nào từ khách hàng.
-                  </p>
-                ) : (
-                  <div className="space-y-2">
+                {ratingCount > 0 && (
+                  <div
+                    role="group"
+                    aria-label="Phân bố đánh giá tổng quan"
+                    className="space-y-1.5 rounded-xl bg-slate-50 px-4 py-3"
+                  >
                     {[5, 4, 3, 2, 1].map((star) => {
                       const count = Number(
-                        profile.stats.ratingDistribution?.[String(star)] ?? 0,
+                        stats?.ratingDistribution?.[String(star)] ?? 0,
                       );
-                      const percent =
-                        ratingCount > 0
-                          ? Math.round((count / ratingCount) * 100)
-                          : 0;
+                      const percent = Math.min(
+                        100,
+                        Math.max(0, Math.round((count / ratingCount) * 100)),
+                      );
 
                       return (
                         <div
                           key={star}
                           className="flex items-center gap-3 text-xs"
                         >
-                          <span className="inline-flex w-11 shrink-0 items-center justify-end gap-1 font-medium text-slate-700">
-                            <span>{star}</span>
+                          <span className="inline-flex w-8 shrink-0 items-center gap-1 font-medium text-slate-700">
+                            {star}
                             <Star
                               size={12}
                               aria-hidden="true"
                               className="fill-amber-400 text-amber-500"
                             />
                           </span>
-                          <div className="h-2 flex-1 overflow-hidden rounded-full bg-slate-100">
+                          <div
+                            role="meter"
+                            aria-label={`${star} sao: ${count} đánh giá`}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-valuenow={percent}
+                            className="h-2 flex-1 overflow-hidden rounded-full bg-slate-200"
+                          >
                             <div
                               className="h-full rounded-full bg-amber-400 transition-all"
                               style={{ width: `${percent}%` }}
@@ -770,119 +796,114 @@ export function WorkerProfileModal({
                     })}
                   </div>
                 )}
-              </section>
 
-              {/* E. DANH SÁCH REVIEW & BỘ LỌC REVIEW */}
-              <section
-                ref={reviewsSectionRef}
-                className="space-y-4 border-t border-slate-100 pt-5"
-              >
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <h4 className="text-sm font-bold text-slate-900">
-                    Đánh giá từ khách hàng
-                  </h4>
-                  {!reviewsQuery.isPending && !reviewsQuery.isError && (
-                    <span className="text-xs text-slate-500">
-                      {activeServiceFilter
-                        ? `${reviewsTotal} đánh giá theo dịch vụ đang lọc`
-                        : `${reviewsTotal} đánh giá của tất cả dịch vụ`}
-                      {isUpdatingReviews && (
-                        <span
-                          role="status"
-                          className="ml-2 text-slate-400"
-                        >
-                          · Đang cập nhật...
+                {hasAnyReviews && (
+                  <>
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <h5 className="text-xs font-semibold text-slate-700">
+                        Nhận xét
+                      </h5>
+                      {!reviewsQuery.isPending && !reviewsQuery.isError && (
+                        <span className="text-xs text-slate-500">
+                          {reviewsTotal} đánh giá phù hợp
+                          {isUpdatingReviews && (
+                            <span
+                              role="status"
+                              className="ml-2 text-slate-400"
+                            >
+                              · Đang cập nhật...
+                            </span>
+                          )}
                         </span>
                       )}
-                    </span>
-                  )}
-                </div>
-
-                {/* FILTER PILLS + DROPDOWNS */}
-                <div className="space-y-3">
-                  <div
-                    role="group"
-                    aria-label="Lọc đánh giá theo số sao"
-                    className="flex flex-wrap gap-1.5"
-                  >
-                    {STAR_FILTER_OPTIONS.map((option) => {
-                      const active = ratingFilter === option.value;
-                      return (
-                        <button
-                          key={option.label}
-                          type="button"
-                          onClick={() => {
-                            setRatingFilter(option.value);
-                            setReviewPage(1);
-                          }}
-                          aria-pressed={active}
-                          className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-                            active
-                              ? "border-[#FF5E14] bg-[#FFF4EB] text-[#FF5E14]"
-                              : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                          }`}
-                        >
-                          {option.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="grid gap-2.5 sm:grid-cols-2">
-                    <div className="relative">
-                      <select
-                        aria-label="Lọc đánh giá theo dịch vụ"
-                        value={serviceFilter}
-                        onChange={(event) => {
-                          setServiceFilter(event.target.value);
-                          setReviewPage(1);
-                        }}
-                        className="h-9 w-full cursor-pointer appearance-none rounded-xl border border-slate-200 bg-white pl-3 pr-8 text-xs font-medium text-slate-700 outline-none focus:border-[#FF5E14]"
-                      >
-                        <option value="">Tất cả dịch vụ</option>
-                        {serviceFilterOptions.map((option) => (
-                          <option key={option.value} value={option.value}>
-                            {option.label}
-                          </option>
-                        ))}
-                      </select>
-                      <ChevronDown
-                        size={14}
-                        aria-hidden="true"
-                        className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400"
-                      />
                     </div>
 
-                    <div className="relative">
-                      <select
-                        aria-label="Sắp xếp đánh giá"
-                        value={reviewSortBy}
-                        onChange={(event) => {
-                          setReviewSortBy(
-                            event.target.value as PublicReviewSortBy,
+                    {/* FILTER PILLS + DROPDOWNS */}
+                    <div className="space-y-3">
+                      <div
+                        role="group"
+                        aria-label="Lọc đánh giá theo số sao"
+                        className="flex flex-wrap gap-1.5"
+                      >
+                        {STAR_FILTER_OPTIONS.map((option) => {
+                          const active = ratingFilter === option.value;
+                          return (
+                            <button
+                              key={option.label}
+                              type="button"
+                              onClick={() => {
+                                setRatingFilter(option.value);
+                                setReviewPage(1);
+                              }}
+                              aria-pressed={active}
+                              className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition-colors ${active
+                                  ? "border-[#FF5E14] bg-[#FFF4EB] text-[#FF5E14]"
+                                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                                }`}
+                            >
+                              {option.label}
+                            </button>
                           );
-                          setReviewPage(1);
-                        }}
-                        className="h-9 w-full cursor-pointer appearance-none rounded-xl border border-slate-200 bg-white pl-3 pr-8 text-xs font-medium text-slate-700 outline-none focus:border-[#FF5E14]"
-                      >
-                        {(
-                          Object.keys(
-                            REVIEW_SORT_LABELS,
-                          ) as PublicReviewSortBy[]
-                        ).map((key) => (
-                          <option key={key} value={key}>
-                            {REVIEW_SORT_LABELS[key]}
-                          </option>
-                        ))}
-                      </select>
-                      <ChevronDown
-                        size={14}
-                        aria-hidden="true"
-                        className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400"
-                      />
+                        })}
+                      </div>
+
+                      <div className="grid gap-2.5 sm:grid-cols-2">
+                        <div className="relative">
+                          <select
+                            aria-label="Lọc đánh giá theo dịch vụ"
+                            value={serviceFilter}
+                            onChange={(event) => {
+                              setServiceFilter(event.target.value);
+                              setReviewPage(1);
+                            }}
+                            className="h-9 w-full cursor-pointer appearance-none rounded-xl border border-slate-200 bg-white pl-3 pr-8 text-xs font-medium text-slate-700 outline-none focus:border-[#FF5E14]"
+                          >
+                            <option value="">Tất cả dịch vụ</option>
+                            {serviceFilterOptions.map((option) => (
+                              <option key={option.value} value={option.value}>
+                                {option.label}
+                              </option>
+                            ))}
+                          </select>
+                          <ChevronDown
+                            size={14}
+                            aria-hidden="true"
+                            className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400"
+                          />
+                        </div>
+
+                        <div className="relative">
+                          <select
+                            aria-label="Sắp xếp đánh giá"
+                            value={reviewSortBy}
+                            onChange={(event) => {
+                              setReviewSortBy(
+                                event.target.value as PublicReviewSortBy,
+                              );
+                              setReviewPage(1);
+                            }}
+                            className="h-9 w-full cursor-pointer appearance-none rounded-xl border border-slate-200 bg-white pl-3 pr-8 text-xs font-medium text-slate-700 outline-none focus:border-[#FF5E14]"
+                          >
+                            {(
+                              Object.keys(
+                                REVIEW_SORT_LABELS,
+                              ) as PublicReviewSortBy[]
+                            ).map((key) => (
+                              <option key={key} value={key}>
+                                {REVIEW_SORT_LABELS[key]}
+                              </option>
+                            ))}
+                          </select>
+                          <ChevronDown
+                            size={14}
+                            aria-hidden="true"
+                            className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400"
+                          />
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                </div>
+                  </>
+                )}
 
                 {/* REVIEWS LIST STATES */}
                 {reviewsQuery.isPending ? (
@@ -917,10 +938,17 @@ export function WorkerProfileModal({
                   </div>
                 ) : reviews.length === 0 ? (
                   <div className="rounded-xl bg-slate-50 px-4 py-6 text-center">
-                    {ratingCount === 0 ? (
-                      <p className="text-xs font-medium text-slate-600">
-                        Thợ chưa có đánh giá nào từ khách hàng.
-                      </p>
+                    {!hasAnyReviews ? (
+                      <>
+                        <MessageSquare
+                          size={23}
+                          aria-hidden="true"
+                          className="mx-auto mb-2 text-slate-400"
+                        />
+                        <p className="text-sm font-medium text-slate-600">
+                          Thợ chưa có đánh giá nào từ khách hàng.
+                        </p>
+                      </>
                     ) : (
                       <>
                         <p className="text-xs font-medium text-slate-600">
@@ -944,9 +972,8 @@ export function WorkerProfileModal({
                   </div>
                 ) : (
                   <div
-                    className={`divide-y divide-slate-200 transition-opacity ${
-                      isUpdatingReviews ? "opacity-60" : ""
-                    }`}
+                    className={`divide-y divide-slate-200 transition-opacity ${isUpdatingReviews ? "opacity-60" : ""
+                      }`}
                   >
                     {reviews.map((review) => (
                       <ReviewRow key={review.id} review={review} />
@@ -954,7 +981,8 @@ export function WorkerProfileModal({
                   </div>
                 )}
 
-                {!reviewsQuery.isPending &&
+                {hasAnyReviews &&
+                  !reviewsQuery.isPending &&
                   !reviewsQuery.isError &&
                   reviewsTotalPages > 1 && (
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs text-slate-600">
@@ -987,11 +1015,10 @@ export function WorkerProfileModal({
                                   handleChangeReviewPage(item);
                                 }
                               }}
-                              className={`h-7 min-w-7 cursor-pointer rounded-lg px-1.5 font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-                                reviewPage === item
+                              className={`h-7 min-w-7 cursor-pointer rounded-lg px-1.5 font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${reviewPage === item
                                   ? "bg-[#FF5E14] text-white"
                                   : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                              }`}
+                                }`}
                             >
                               {item}
                             </button>
@@ -1027,7 +1054,27 @@ export function WorkerProfileModal({
             </>
           )}
         </div>
+
+        {profile && !profileQuery.isError && onOpenDownload && (
+          <div className="flex shrink-0 flex-col gap-2 border-t border-slate-100 bg-white px-5 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+            <p className="text-xs text-slate-500">
+              Đặt dịch vụ thông qua ứng dụng HandyGo.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                handleCloseModal();
+                onOpenDownload();
+              }}
+              className="inline-flex min-h-10 w-full shrink-0 cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#FF5E14] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#E95112] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FF5E14] sm:w-auto"
+            >
+              <Smartphone size={16} aria-hidden="true" />
+              Đặt dịch vụ trên ứng dụng
+            </button>
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   );
 }
+

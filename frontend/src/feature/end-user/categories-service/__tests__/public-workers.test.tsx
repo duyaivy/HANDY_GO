@@ -119,6 +119,13 @@ const sampleProfile: PublicWorkerProfile = {
   serviceAreas: [{ areaLabel: "Quận 1, TP. Hồ Chí Minh", radiusKm: 10 }],
 };
 
+const unratedStats: PublicWorkerProfile["stats"] = {
+  averageRating: 0,
+  ratingCount: 0,
+  completedOrderCount: 0,
+  ratingDistribution: { "1": 0, "2": 0, "3": 0, "4": 0, "5": 0 },
+};
+
 const sampleReviewsResponse: PublicWorkerReviewsResponse = {
   statusCode: 200,
   message: "OK",
@@ -543,13 +550,22 @@ describe("WorkerProfileModal", () => {
             ...sampleProfile,
             id: WORKER_2_ID,
             displayName: "T*** T*** B***",
-            stats: {
-              averageRating: 0,
-              ratingCount: 0,
-              completedOrderCount: 0,
-              ratingDistribution: { "1": 0, "2": 0, "3": 0, "4": 0, "5": 0 },
-            },
+            stats: unratedStats,
           },
+        });
+      }
+      if (url.pathname.endsWith(`/public/workers/${WORKER_2_ID}/reviews`)) {
+        return Response.json({
+          ...sampleReviewsResponse,
+          worker: {
+            id: WORKER_2_ID,
+            userId: worker2Item.userId,
+            displayName: worker2Item.displayName,
+            avatarUrl: worker2Item.avatarUrl,
+          },
+          stats: unratedStats,
+          data: [],
+          pagination: { page: 1, limit: 5, total: 0, totalPages: 0 },
         });
       }
       if (url.pathname.endsWith(`/reviews`)) {
@@ -608,6 +624,9 @@ describe("WorkerProfileModal", () => {
       within(dialog).getByText("Tổng hợp tất cả dịch vụ (15 đánh giá)"),
     ).toBeInTheDocument();
     expect(within(dialog).getByText("12")).toBeInTheDocument();
+    expect(within(dialog).getByRole("heading", { name: "Đánh giá từ khách hàng" })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("heading", { name: "Thống kê đánh giá tổng quan" })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole("group", { name: "Phân bố đánh giá tổng quan" })).toBeInTheDocument();
 
     // Reviews API called with currentServiceId prioritized on initial open
     const firstReviewsCall = mockFetch.mock.calls.find(([u]) =>
@@ -631,6 +650,11 @@ describe("WorkerProfileModal", () => {
         "Chưa có đánh giá nào phù hợp với bộ lọc hiện tại.",
       ),
     ).toBeInTheDocument();
+
+    // Global reviews still exist: keep the distribution and filters available.
+    expect(within(dialog).getByRole("group", { name: "Phân bố đánh giá tổng quan" })).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Lọc đánh giá theo dịch vụ")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "1 sao" })).toHaveAttribute("aria-pressed", "true");
 
     // Switch to all services & reset star filter
     fireEvent.click(
@@ -679,9 +703,94 @@ describe("WorkerProfileModal", () => {
 
     expect(await screen.findByText("T*** T*** B***")).toBeInTheDocument();
     expect(
-      screen.getByText("Thợ chưa có đánh giá nào từ khách hàng."),
+      await screen.findByText("Thợ chưa có đánh giá nào từ khách hàng."),
     ).toBeInTheDocument();
+    expect(screen.getAllByText("Thợ chưa có đánh giá nào từ khách hàng.")).toHaveLength(1);
+    expect(screen.queryByRole("group", { name: "Phân bố đánh giá tổng quan" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Lọc đánh giá theo số sao" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Lọc đánh giá theo dịch vụ")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Sắp xếp đánh giá")).not.toBeInTheDocument();
     expect(screen.queryByText("N*** V*** A***")).not.toBeInTheDocument();
+  });
+
+  it("keeps filters when the current service has no reviews but the worker has reviews overall", async () => {
+    mockFetch.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith(`/public/workers/${WORKER_1_ID}`)) {
+        return Response.json({ statusCode: 200, message: "OK", data: sampleProfile });
+      }
+      if (url.pathname.endsWith("/reviews") && url.searchParams.get("serviceId") === SERVICE_ID) {
+        return Response.json({
+          ...sampleReviewsResponse,
+          data: [],
+          pagination: { page: 1, limit: 5, total: 0, totalPages: 0 },
+        });
+      }
+      return Response.json(sampleReviewsResponse);
+    });
+
+    renderWithQuery(
+      <WorkerProfileModal
+        workerId={WORKER_1_ID}
+        currentServiceId={SERVICE_ID}
+        open
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Chưa có đánh giá nào phù hợp với bộ lọc hiện tại.")).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Phân bố đánh giá tổng quan" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Lọc đánh giá theo dịch vụ")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Xem đánh giá của tất cả dịch vụ" }));
+    expect(await screen.findByText("Thợ làm sạch sẽ, cẩn thận.")).toBeInTheDocument();
+  });
+
+  it("closes the worker profile before opening the existing download modal", async () => {
+    const calls: string[] = [];
+    const onClose = vi.fn(() => calls.push("close"));
+    const onOpenDownload = vi.fn(() => calls.push("download"));
+
+    renderWithQuery(
+      <WorkerProfileModal
+        workerId={WORKER_1_ID}
+        currentServiceId={SERVICE_ID}
+        open
+        onClose={onClose}
+        onOpenDownload={onOpenDownload}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Đặt dịch vụ trên ứng dụng" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onOpenDownload).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual(["close", "download"]);
+  });
+
+  it("shows the review API error rather than the empty state for an unrated profile", async () => {
+    mockFetch.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith(`/public/workers/${WORKER_2_ID}`)) {
+        return Response.json({
+          statusCode: 200,
+          message: "OK",
+          data: { ...sampleProfile, stats: unratedStats },
+        });
+      }
+      return Response.json({ message: "Review failure" }, { status: 500 });
+    });
+
+    renderWithQuery(
+      <WorkerProfileModal
+        workerId={WORKER_2_ID}
+        currentServiceId={SERVICE_ID}
+        open
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Không thể tải danh sách đánh giá.")).toBeInTheDocument();
+    expect(screen.queryByText("Thợ chưa có đánh giá nào từ khách hàng.")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Thử lại" })).toBeInTheDocument();
   });
 
   it("shows profile error state with retry and works on 0ms unmount safety", async () => {
@@ -850,7 +959,7 @@ describe("WorkerProfileModal", () => {
     if (modalScrollContainer) {
       modalScrollContainer.scrollTo = modalScrollSpy;
     }
-    const windowScrollSpy = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    const windowScrollSpy = vi.spyOn(window, "scrollTo").mockImplementation(() => { });
     try {
       fireEvent.click(
         within(dialog).getByRole("button", { name: "Trang đánh giá 2" }),
@@ -948,3 +1057,4 @@ describe("WorkerProfileModal", () => {
     ).toBeInTheDocument();
   });
 });
+

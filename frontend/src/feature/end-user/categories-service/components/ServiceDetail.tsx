@@ -583,6 +583,7 @@ export const ServiceDetail: React.FC = () => {
           currentServiceName={service.name}
           open={Boolean(selectedWorkerId)}
           onClose={() => setSelectedWorkerId(null)}
+          onOpenDownload={handleDownloadApp}
         />
       )}
     </div>
@@ -590,3 +591,4 @@ export const ServiceDetail: React.FC = () => {
 };
 
 export default ServiceDetail;
+
