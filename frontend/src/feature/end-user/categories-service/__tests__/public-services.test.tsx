@@ -6,7 +6,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CategoryResType } from "@/feature/catagories/schema/category.schema";
 import type { ServiceResType } from "@/feature/services/schema/service.schema";
 import {
@@ -56,6 +56,21 @@ vi.mock("@/feature/services/api/service.api", () => ({
   },
 }));
 
+const mockGetServiceWorkerCounts = vi.fn();
+const mockListWorkersByService = vi.fn();
+const mockGetWorkerProfile = vi.fn();
+const mockGetWorkerReviews = vi.fn();
+vi.mock("../api/public-workers.api", () => ({
+  default: {
+    getServiceWorkerCounts: (...args: unknown[]) =>
+      mockGetServiceWorkerCounts(...args),
+    listWorkersByService: (...args: unknown[]) =>
+      mockListWorkersByService(...args),
+    getWorkerProfile: (...args: unknown[]) => mockGetWorkerProfile(...args),
+    getWorkerReviews: (...args: unknown[]) => mockGetWorkerReviews(...args),
+  },
+}));
+
 vi.mock("lenis/react", () => ({
   useLenis: () => null,
 }));
@@ -92,6 +107,10 @@ if (typeof window !== "undefined") {
   window.scrollTo = vi.fn();
   Element.prototype.scrollIntoView = vi.fn();
 }
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 function renderWithQuery(ui: React.ReactElement) {
   const queryClient = new QueryClient({
@@ -279,6 +298,36 @@ describe("PublicServiceCard", () => {
 
     expect(screen.getByText(PUBLIC_PRICE_CONTACT_LABEL)).toBeInTheDocument();
   });
+
+  it("renders real worker count, zero-state label, and hides count on error instead of showing fake 0", () => {
+    const { rerender } = render(
+      <PublicServiceCard
+        service={sampleService}
+        workerCount={12}
+        onSelect={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("12 thợ cung cấp")).toBeInTheDocument();
+
+    rerender(
+      <PublicServiceCard
+        service={sampleService}
+        workerCount={0}
+        onSelect={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Chưa có thợ cung cấp")).toBeInTheDocument();
+
+    rerender(
+      <PublicServiceCard
+        service={sampleService}
+        workerCount={undefined}
+        workerCountLoading={false}
+        onSelect={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText(/thợ cung cấp/)).not.toBeInTheDocument();
+  });
 });
 
 describe("CategoryService discovery integration", () => {
@@ -287,6 +336,12 @@ describe("CategoryService discovery integration", () => {
     window.sessionStorage.clear();
     mockPathname = "/services";
     mockSearchParamsString = "";
+
+    mockGetServiceWorkerCounts.mockResolvedValue({
+      "svc-1": 12,
+      "svc-2": 0,
+      "svc-3": 4,
+    });
 
     mockCategoryList.mockResolvedValue({
       payload: {
@@ -365,6 +420,52 @@ describe("CategoryService discovery integration", () => {
     );
     vi.useRealTimers();
   });
+
+  it("batches worker counts once for displayed cards and hides counts without fake 0 if counts API fails", async () => {
+    const firstRender = renderWithQuery(<CategoryService />);
+
+    expect(await screen.findByText("12 thợ cung cấp")).toBeInTheDocument();
+    expect(screen.getByText("Chưa có thợ cung cấp")).toBeInTheDocument();
+    expect(mockGetServiceWorkerCounts).toHaveBeenCalledTimes(1);
+    expect(mockGetServiceWorkerCounts.mock.calls[0][0]).toEqual([
+      "svc-1",
+      "svc-2",
+      "svc-3",
+    ]);
+
+    firstRender.unmount();
+    vi.clearAllMocks();
+    mockGetServiceWorkerCounts.mockRejectedValueOnce(new Error("Network error"));
+    renderWithQuery(<CategoryService />);
+
+    expect(await screen.findByText("Bơm gas máy lạnh")).toBeInTheDocument();
+    expect(screen.queryByText(/thợ cung cấp/)).not.toBeInTheDocument();
+  });
+
+  it("preserves both search keyword and category when selecting a category during debounce (PR #139)", async () => {
+    renderWithQuery(<CategoryService />);
+
+    await screen.findByRole("option", { name: "Điện lạnh" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    const searchInput = screen.getByLabelText("Tìm kiếm dịch vụ");
+    fireEvent.change(searchInput, { target: { value: "điều hòa" } });
+
+    const categorySelect = screen.getByLabelText("Lọc theo danh mục");
+    fireEvent.change(categorySelect, { target: { value: "cat-ac" } });
+
+    expect(mockReplace).toHaveBeenCalledWith(
+      "/services?search=%C4%91i%E1%BB%81u+h%C3%B2a&categoryId=cat-ac",
+      { scroll: false },
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+
+    // Debounce timer must not fire later to overwrite categoryId back to null
+    expect(mockReplace).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("ServiceDetail", () => {
@@ -379,6 +480,16 @@ describe("ServiceDetail", () => {
       payload: {
         data: sampleCategory,
       },
+    });
+    mockGetServiceWorkerCounts.mockResolvedValue({
+      "svc-2": 5,
+      "svc-3": 0,
+    });
+    mockListWorkersByService.mockResolvedValue({
+      serviceId: "svc-1",
+      total: 0,
+      items: [],
+      pagination: { page: 1, limit: 6, total: 0, totalPages: 0 },
     });
   });
 
@@ -447,6 +558,8 @@ describe("ServiceDetail", () => {
     ).toBeInTheDocument();
     expect(await screen.findByText("Bơm gas máy lạnh")).toBeInTheDocument();
     expect(screen.getByText("Tháo lắp máy lạnh")).toBeInTheDocument();
+    expect(await screen.findByText("5 thợ cung cấp")).toBeInTheDocument();
+    expect(screen.getByText("Chưa có thợ cung cấp")).toBeInTheDocument();
     expect(screen.getByText("200.000 – 450.000đ")).toBeInTheDocument();
     expect(screen.getAllByText("Giá tham khảo")).toHaveLength(2);
     expect(screen.getAllByText(/Chi tiết/)).toHaveLength(2);
@@ -502,5 +615,29 @@ describe("ServiceDetail", () => {
     expect(
       await screen.findByText("Chưa có dịch vụ liên quan trong danh mục này."),
     ).toBeInTheDocument();
+  });
+
+  it("blocks direct public access to inactive services and skips loading workers or related services", async () => {
+    mockServiceDetail.mockResolvedValue({
+      payload: {
+        data: {
+          ...sampleService,
+          isActive: false,
+        },
+      },
+    });
+
+    renderWithQuery(<ServiceDetail />);
+
+    expect(
+      await screen.findByText(
+        "Dịch vụ hiện không khả dụng hoặc đã ngừng cung cấp.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Thợ cung cấp dịch vụ" }),
+    ).not.toBeInTheDocument();
+    expect(mockListWorkersByService).not.toHaveBeenCalled();
+    expect(mockServiceList).not.toHaveBeenCalled();
   });
 });

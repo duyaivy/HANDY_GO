@@ -1,8 +1,7 @@
-
 "use client";
 
 import React from "react";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Users } from "lucide-react";
 
 import { Skeleton } from "@/components/ui/skeleton";
 import type { ServiceResType } from "@/feature/services/schema/service.schema";
@@ -15,12 +14,16 @@ import { SafeServiceImage } from "./SafeServiceImage";
 interface PublicServiceCardProps {
   service: ServiceResType;
   fallbackCategoryName?: string | null;
+  workerCount?: number | null;
+  workerCountLoading?: boolean;
   onSelect: (id: string) => void;
 }
 
 export function PublicServiceCard({
   service,
   fallbackCategoryName,
+  workerCount,
+  workerCountLoading = false,
   onSelect,
 }: PublicServiceCardProps) {
   const categoryName =
@@ -29,6 +32,8 @@ export function PublicServiceCard({
     null;
 
   const priceRange = formatPublicServicePriceRange(service);
+  const hasWorkerCount =
+    typeof workerCount === "number" && Number.isFinite(workerCount);
 
   return (
     <button
@@ -55,9 +60,25 @@ export function PublicServiceCard({
           </p>
         )}
 
-        <h3 className="mb-3 line-clamp-2 break-words text-sm font-semibold leading-snug text-slate-900 transition-colors group-hover:text-[#FF5E14] sm:text-base">
+        <h3 className="mb-2 line-clamp-2 break-words text-sm font-semibold leading-snug text-slate-900 transition-colors group-hover:text-[#FF5E14] sm:text-base">
           {service.name}
         </h3>
+
+        {/* WORKER COUNT */}
+        {workerCountLoading && !hasWorkerCount ? (
+          <div className="mb-3 flex items-center gap-1.5">
+            <Skeleton className="h-3.5 w-28 rounded-md" />
+          </div>
+        ) : hasWorkerCount ? (
+          <p className="mb-3 inline-flex items-center gap-1.5 text-xs font-medium text-slate-600">
+            <Users size={13} aria-hidden="true" className="shrink-0 text-slate-400" />
+            <span>
+              {workerCount > 0
+                ? `${workerCount} thợ cung cấp`
+                : "Chưa có thợ cung cấp"}
+            </span>
+          </p>
+        ) : null}
 
         {/* PRICE & DETAIL */}
         <div className="mt-auto rounded-xl bg-[#FFF4EB] px-3 py-2.5">
@@ -78,7 +99,6 @@ export function PublicServiceCard({
 
             <span className="ml-auto inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap text-[11px] font-medium text-[#FF5E14]">
               Chi tiết
-
               <ChevronRight
                 size={13}
                 aria-hidden="true"
@@ -95,7 +115,6 @@ export function PublicServiceCard({
 export function PublicServiceCardSkeleton() {
   return (
     <div className="flex h-full min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-
       {/* IMAGE SKELETON */}
       <Skeleton className="aspect-[4/3] w-full rounded-none" />
 
@@ -103,7 +122,9 @@ export function PublicServiceCardSkeleton() {
       <div className="flex flex-1 flex-col px-3 pb-3 pt-2 sm:px-4 sm:pb-4">
         <Skeleton className="mb-1.5 h-3 w-24 rounded-md" />
 
-        <Skeleton className="mb-3 h-5 w-4/5 rounded-md" />
+        <Skeleton className="mb-2 h-5 w-4/5 rounded-md" />
+
+        <Skeleton className="mb-3 h-3.5 w-28 rounded-md" />
 
         {/* PRICE SKELETON */}
         <div className="mt-auto rounded-xl bg-slate-50 px-3 py-2.5">

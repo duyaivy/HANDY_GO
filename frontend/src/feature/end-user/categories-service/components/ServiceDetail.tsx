@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import {
   AlertCircle,
@@ -21,6 +21,7 @@ import {
   useServiceDetailQuery,
   useServiceListQuery,
 } from "@/feature/services/hooks/use-services";
+import { usePublicServiceWorkerCountsQuery } from "../hooks/use-public-workers";
 
 import { Skeleton } from "@/components/ui/skeleton";
 import { CategoryServiceNavbar } from "./CategoryServiceNavbar";
@@ -32,6 +33,8 @@ import {
   PublicServiceCardSkeleton,
 } from "./PublicServiceCard";
 import { SafeServiceImage } from "./SafeServiceImage";
+import { ServiceWorkersSection } from "./ServiceWorkersSection";
+import { WorkerProfileModal } from "./WorkerProfileModal";
 import {
   formatPublicServicePriceRange,
   PUBLIC_PRICE_CONTACT_LABEL,
@@ -74,9 +77,16 @@ export const ServiceDetail: React.FC = () => {
 
   const id = params.id;
 
+  const [prevServiceId, setPrevServiceId] = useState(id);
+  const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
   const [isDownloadModalOpen, setIsDownloadModalOpen] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+
+  if (prevServiceId !== id) {
+    setPrevServiceId(id);
+    setSelectedWorkerId(null);
+  }
 
   useEffect(() => {
     return () => {
@@ -94,7 +104,10 @@ export const ServiceDetail: React.FC = () => {
     refetch,
   } = useServiceDetailQuery(id);
 
-  // Lấy danh sách dịch vụ cùng danh mục
+  const isActiveService = Boolean(service?.isActive);
+  const isUnavailableService = isError || !service || !isActiveService;
+
+  // Lấy danh sách dịch vụ cùng danh mục (chỉ gọi khi dịch vụ đang hoạt động)
   const relatedQuery = useServiceListQuery(
     {
       page: "1",
@@ -102,14 +115,28 @@ export const ServiceDetail: React.FC = () => {
       isActive: "true",
       ...(service?.categoryId ? { categoryId: service.categoryId } : {}),
     },
-    Boolean(service?.categoryId),
+    Boolean(service?.isActive && service?.categoryId),
   );
 
   // Chỉ giữ dịch vụ cùng danh mục,
   // loại bỏ dịch vụ hiện tại
-  const relatedServices = (relatedQuery.data?.data ?? [])
-    .filter((item) => item.id !== id && item.categoryId === service?.categoryId)
-    .slice(0, 4);
+  const relatedServices = useMemo(
+    () =>
+      (relatedQuery.data?.data ?? [])
+        .filter((item) => item.id !== id && item.categoryId === service?.categoryId)
+        .slice(0, 4),
+    [id, relatedQuery.data?.data, service?.categoryId],
+  );
+
+  const relatedServiceIds = useMemo(
+    () => relatedServices.map((item) => item.id),
+    [relatedServices],
+  );
+
+  const relatedWorkerCountsQuery = usePublicServiceWorkerCountsQuery(
+    relatedServiceIds,
+    isActiveService && relatedServiceIds.length > 0,
+  );
 
   const handleNavigateHome = () => {
     router.push("/");
@@ -196,8 +223,8 @@ export const ServiceDetail: React.FC = () => {
                   </div>
                 </div>
               </div>
-            ) : isError || !service ? (
-              // ERROR
+            ) : isUnavailableService ? (
+              // ERROR OR INACTIVE
               <div className="flex min-h-[420px] flex-col items-center justify-center rounded-3xl border border-slate-100 bg-white p-5 text-center shadow-sm sm:p-8">
                 <div className="mb-5 flex h-16 w-16 items-center justify-center rounded-full bg-red-50 text-red-500">
                   <AlertCircle size={30} />
@@ -208,7 +235,9 @@ export const ServiceDetail: React.FC = () => {
                 </h1>
 
                 <p className="mt-3 max-w-md text-sm leading-6 text-slate-500">
-                  Dịch vụ không tồn tại hoặc đã xảy ra lỗi khi tải dữ liệu.
+                  {service && !service.isActive
+                    ? "Dịch vụ hiện không khả dụng hoặc đã ngừng cung cấp."
+                    : "Dịch vụ không tồn tại hoặc đã xảy ra lỗi khi tải dữ liệu."}
                 </p>
 
                 <div className="mt-6 flex flex-wrap justify-center gap-3">
@@ -419,8 +448,17 @@ export const ServiceDetail: React.FC = () => {
           </div>
         </section>
 
+        {/* DANH SÁCH THỢ CUNG CẤP DỊCH VỤ */}
+        {!isUnavailableService && service && (
+          <ServiceWorkersSection
+            key={service.id}
+            serviceId={service.id}
+            onSelectWorker={setSelectedWorkerId}
+          />
+        )}
+
         {/* DỊCH VỤ LIÊN QUAN - CÙNG DANH MỤC */}
-        {service && !isError && (
+        {!isUnavailableService && service && (
           <section className="border-t border-slate-100 bg-[#F8F9FB] py-10 sm:py-14 lg:py-20">
             <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
               {/* HEADER */}
@@ -493,6 +531,11 @@ export const ServiceDetail: React.FC = () => {
                       key={item.id}
                       service={item}
                       fallbackCategoryName={categoryName}
+                      workerCount={relatedWorkerCountsQuery.data?.[item.id]}
+                      workerCountLoading={
+                        relatedWorkerCountsQuery.isPending &&
+                        relatedServiceIds.length > 0
+                      }
                       onSelect={handleSelectService}
                     />
                   ))}
@@ -511,6 +554,17 @@ export const ServiceDetail: React.FC = () => {
         isOpen={isDownloadModalOpen}
         onClose={() => setIsDownloadModalOpen(false)}
       />
+
+      {!isUnavailableService && service && (
+        <WorkerProfileModal
+          key={`${selectedWorkerId ?? "closed"}:${service.id}`}
+          workerId={selectedWorkerId}
+          currentServiceId={service.id}
+          currentServiceName={service.name}
+          open={Boolean(selectedWorkerId)}
+          onClose={() => setSelectedWorkerId(null)}
+        />
+      )}
     </div>
   );
 };

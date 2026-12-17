@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useCallback, useEffect } from "react";
+import React, { useCallback, useEffect, useMemo, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import { useCategoryListQuery } from "@/feature/catagories/hooks/use-categories";
 import { useServiceListQuery } from "@/feature/services/hooks/use-services";
+import { usePublicServiceWorkerCountsQuery } from "../hooks/use-public-workers";
 
 import {
   buildServicesListHref,
@@ -32,9 +33,15 @@ export const CategoryService: React.FC<CategoryServiceProps> = ({
   const listState = parseServicesListStateFromSearchParams(searchParams);
   const { page, search, categoryId } = listState;
   const trimmedSearch = search.trim();
+  const listStateRef = useRef(listState);
+
+  useEffect(() => {
+    listStateRef.current = listState;
+  }, [listState]);
 
   const updateListState = useCallback(
     (nextState: PublicServicesListState) => {
+      listStateRef.current = nextState;
       const nextQueryString = buildServicesListQueryString(nextState);
       saveServicesListReturnQuery(nextQueryString);
       router.replace(buildServicesListHref(nextState), { scroll: false });
@@ -73,6 +80,20 @@ export const CategoryService: React.FC<CategoryServiceProps> = ({
     Boolean(trimmedSearch),
   );
 
+  const displayedServices = useMemo(
+    () => servicesQuery.data?.data ?? [],
+    [servicesQuery.data?.data],
+  );
+  const displayedServiceIds = useMemo(
+    () => displayedServices.map((item) => item.id),
+    [displayedServices],
+  );
+
+  const workerCountsQuery = usePublicServiceWorkerCountsQuery(
+    displayedServiceIds,
+    !servicesQuery.isPending && displayedServiceIds.length > 0,
+  );
+
   const totalPages = servicesQuery.data?.meta?.totalPages ?? 0;
 
   useEffect(() => {
@@ -96,27 +117,35 @@ export const CategoryService: React.FC<CategoryServiceProps> = ({
 
   const handleSearchChange = useCallback(
     (value: string) => {
-      updateListState({ search: value, categoryId, page: 1 });
+      updateListState({
+        search: value,
+        categoryId: listStateRef.current.categoryId,
+        page: 1,
+      });
     },
-    [categoryId, updateListState],
+    [updateListState],
   );
 
   const handleCategoryChange = useCallback(
-    (id: string | null) => {
-      updateListState({ search, categoryId: id, page: 1 });
+    (id: string | null, pendingSearch?: string) => {
+      updateListState({
+        search: pendingSearch ?? listStateRef.current.search,
+        categoryId: id,
+        page: 1,
+      });
     },
-    [search, updateListState],
+    [updateListState],
   );
 
   const handlePageChange = useCallback(
-    (nextPage: number) => {
+    (nextPage: number, pendingSearch?: string) => {
       updateListState({
-        search,
-        categoryId,
+        search: pendingSearch ?? listStateRef.current.search,
+        categoryId: listStateRef.current.categoryId,
         page: Math.max(1, nextPage),
       });
     },
-    [search, categoryId, updateListState],
+    [updateListState],
   );
 
   const handleResetFilters = useCallback(() => {
@@ -157,11 +186,15 @@ export const CategoryService: React.FC<CategoryServiceProps> = ({
           categoriesHasMore={
             (categoriesQuery.data?.meta?.totalPages ?? 0) > 1
           }
-          services={servicesQuery.data?.data ?? []}
+          services={displayedServices}
           servicesLoading={
             servicesQuery.isPending || servicesQuery.isFetching
           }
           servicesError={servicesQuery.isError}
+          workerCounts={workerCountsQuery.data}
+          workerCountsLoading={
+            workerCountsQuery.isPending && displayedServices.length > 0
+          }
           suggestions={suggestionsQuery.data?.data ?? []}
           suggestionsLoading={
             Boolean(trimmedSearch) &&

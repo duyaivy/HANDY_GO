@@ -38,6 +38,8 @@ export interface ServiceDiscoveryProps {
   services: ServiceResType[];
   servicesLoading: boolean;
   servicesError: boolean;
+  workerCounts?: Record<string, number>;
+  workerCountsLoading?: boolean;
 
   suggestions?: ServiceResType[];
   suggestionsLoading?: boolean;
@@ -46,13 +48,13 @@ export interface ServiceDiscoveryProps {
   total: number;
   totalPages: number;
   page: number;
-  onPageChange: (page: number) => void;
+  onPageChange: (page: number, pendingSearch?: string) => void;
 
   search: string;
   onSearchChange: (value: string) => void;
 
   categoryId: string | null;
-  onCategoryChange: (id: string | null) => void;
+  onCategoryChange: (id: string | null, pendingSearch?: string) => void;
   onResetFilters?: () => void;
 
   onSelectService: (id: string) => void;
@@ -176,6 +178,8 @@ export const ServiceDiscovery: React.FC<ServiceDiscoveryProps> = ({
   services,
   servicesLoading,
   servicesError,
+  workerCounts,
+  workerCountsLoading = false,
   suggestions = [],
   suggestionsLoading = false,
   suggestionsError = false,
@@ -206,6 +210,13 @@ export const ServiceDiscovery: React.FC<ServiceDiscoveryProps> = ({
   const touchStartX = useRef<number | null>(null);
   const searchBoxRef = useRef<HTMLDivElement>(null);
   const debounceTimerRef = useRef<number | null>(null);
+  const onSearchChangeRef = useRef(onSearchChange);
+  const searchRef = useRef(search);
+
+  useEffect(() => {
+    onSearchChangeRef.current = onSearchChange;
+    searchRef.current = search;
+  }, [onSearchChange, search]);
 
   useEffect(() => {
     return () => {
@@ -245,14 +256,14 @@ export const ServiceDiscovery: React.FC<ServiceDiscoveryProps> = ({
       window.clearTimeout(debounceTimerRef.current);
     }
 
-    const willTriggerChange = nextValue !== search;
+    const willTriggerChange = nextValue !== searchRef.current;
     setIsDebouncing(willTriggerChange);
 
     debounceTimerRef.current = window.setTimeout(() => {
       debounceTimerRef.current = null;
       setIsDebouncing(false);
-      if (nextValue !== search) {
-        onSearchChange(nextValue);
+      if (nextValue !== searchRef.current) {
+        onSearchChangeRef.current(nextValue);
       }
     }, 400);
   };
@@ -322,7 +333,30 @@ export const ServiceDiscovery: React.FC<ServiceDiscoveryProps> = ({
   };
 
   const handleCategoryChange = (id: string | null) => {
-    onCategoryChange(id);
+    let pendingSearch: string | undefined;
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+      setIsDebouncing(false);
+      if (draftSearch !== searchRef.current) {
+        pendingSearch = draftSearch;
+      }
+    }
+    onCategoryChange(id, pendingSearch);
+    scrollToServices();
+  };
+
+  const handlePageSelect = (nextPage: number) => {
+    let pendingSearch: string | undefined;
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+      setIsDebouncing(false);
+      if (draftSearch !== searchRef.current) {
+        pendingSearch = draftSearch;
+      }
+    }
+    onPageChange(nextPage, pendingSearch);
     scrollToServices();
   };
 
@@ -749,6 +783,8 @@ export const ServiceDiscovery: React.FC<ServiceDiscoveryProps> = ({
                 <PublicServiceCard
                   key={service.id}
                   service={service}
+                  workerCount={workerCounts?.[service.id]}
+                  workerCountLoading={workerCountsLoading}
                   onSelect={onSelectService}
                 />
               ))}
@@ -764,10 +800,7 @@ export const ServiceDiscovery: React.FC<ServiceDiscoveryProps> = ({
               <button
                 type="button"
                 disabled={page <= 1}
-                onClick={() => {
-                  onPageChange(page - 1);
-                  scrollToServices();
-                }}
+                onClick={() => handlePageSelect(page - 1)}
                 className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs sm:text-sm disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Trước
@@ -785,10 +818,7 @@ export const ServiceDiscovery: React.FC<ServiceDiscoveryProps> = ({
                   <button
                     key={item}
                     type="button"
-                    onClick={() => {
-                      onPageChange(Number(item));
-                      scrollToServices();
-                    }}
+                    onClick={() => handlePageSelect(Number(item))}
                     aria-current={page === item ? "page" : undefined}
                     className={`h-8 min-w-8 rounded-lg px-1.5 text-xs font-bold transition-colors sm:h-9 sm:min-w-9 sm:text-sm ${
                       page === item
@@ -804,10 +834,7 @@ export const ServiceDiscovery: React.FC<ServiceDiscoveryProps> = ({
               <button
                 type="button"
                 disabled={page >= totalPages}
-                onClick={() => {
-                  onPageChange(page + 1);
-                  scrollToServices();
-                }}
+                onClick={() => handlePageSelect(page + 1)}
                 className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs sm:text-sm disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Sau
