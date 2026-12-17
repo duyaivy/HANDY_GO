@@ -8,7 +8,7 @@ import { HttpError } from "@/shared/api/http";
 import serviceApiRequest from "@/feature/services/api/service.api";
 import reviewsApi from "../api/reviews.api";
 import { expectedModerationNote, getReviewError, moderationFields, reviewRevision } from "../review-utils";
-import type { ModerateReviewInput, ReviewModerationDraft, ReviewQuery } from "../types";
+import type { ModerateReviewInput, ReviewFilters, ReviewModerationDraft, ReviewQuery } from "../types";
 
 const reviewKey = ["admin-reviews"] as const;
 const detailKey = (id: string) => [...reviewKey, "detail", id] as const;
@@ -28,11 +28,20 @@ export function useReviewServices() {
   });
 }
 
-export function useReviewListQuery(filters: ReviewQuery, enabled: boolean) {
+export function useReviewListQuery(
+  filters: ReviewFilters & Pick<ReviewQuery, "page" | "limit" | "search" | "customerUserId" | "workerUserId">,
+  enabled: boolean,
+) {
   const query: ReviewQuery = {
-    ...filters,
+    page: filters.page,
+    limit: filters.limit,
+    search: filters.search,
+    customerUserId: filters.customerUserId,
+    workerUserId: filters.workerUserId,
+    isModerated: filters.isModerated,
+    sortBy: filters.sortBy,
     status: normalizeFilterValues(filters.status),
-    serviceId: normalizeFilterValues(filters.serviceId),
+    serviceId: filters.serviceSelectAll ? undefined : normalizeFilterValues(filters.serviceId),
     rating: filters.rating?.length ? [...new Set(filters.rating)] : undefined,
   };
   return useQuery({

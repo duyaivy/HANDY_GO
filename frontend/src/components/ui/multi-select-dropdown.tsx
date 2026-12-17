@@ -16,6 +16,8 @@ type Props<T> = {
   maxSelections?: number;
   size?: "default" | "lg";
   footer?: ReactNode;
+  selectAllChecked?: boolean;
+  onSelectAll?: () => void;
 };
 
 export default function MultiSelectDropdown<T extends string | number>({
@@ -28,14 +30,27 @@ export default function MultiSelectDropdown<T extends string | number>({
   maxSelections = Infinity,
   size = "default",
   footer,
+  selectAllChecked = false,
+  onSelectAll,
 }: Props<T>) {
   const selected = new Set(value);
+  const usesUnfilteredSelectAll = Boolean(onSelectAll);
+  const isSelectAllActive = usesUnfilteredSelectAll && selectAllChecked;
   const exceedsLimit = options.length > maxSelections;
-  const allSelected = exceedsLimit
-    ? selected.size === 0
-    : options.every((option) => selected.has(option.value));
+  const allSelected = usesUnfilteredSelectAll
+    ? isSelectAllActive || options.length === 0
+    : exceedsLimit
+      ? selected.size === 0
+      : options.every((option) => selected.has(option.value));
+  const cannotUncheckInSelectAll = isSelectAllActive && options.length - 1 > maxSelections;
   let summary = placeholder;
-  if (value.length === 1) {
+  if (isSelectAllActive) {
+    if (options.length === 1) {
+      summary = options[0].label;
+    } else if (options.length > 1) {
+      summary = `${options.length} lựa chọn`;
+    }
+  } else if (value.length === 1) {
     summary = options.find((option) => option.value === value[0])?.label ?? String(value[0]);
   } else if (value.length > 1) {
     summary = `${value.length} lựa chọn`;
@@ -58,29 +73,64 @@ export default function MultiSelectDropdown<T extends string | number>({
           <Popover.Popup className="flex max-h-[min(20rem,var(--available-height))] w-[max(15rem,var(--anchor-width))] max-w-(--available-width) flex-col rounded-xl border border-slate-200 bg-white p-2 shadow-lg">
             <Popover.Title className="sr-only">{label}</Popover.Title>
             <div className="flex flex-wrap justify-between gap-2 border-b border-slate-100 px-2 pb-2 text-xs font-medium">
-              <button type="button" disabled={allSelected} onClick={() => onChange(exceedsLimit ? [] : options.map((option) => option.value))} className="rounded text-orange-700 hover:text-orange-800 focus-visible:outline-[#FF5E14] disabled:text-slate-400">
+              <button
+                type="button"
+                disabled={allSelected}
+                onClick={() => {
+                  if (onSelectAll) {
+                    onSelectAll();
+                    return;
+                  }
+                  onChange(exceedsLimit ? [] : options.map((option) => option.value));
+                }}
+                className="rounded text-orange-700 hover:text-orange-800 focus-visible:outline-[#FF5E14] disabled:text-slate-400"
+              >
                 Chọn tất cả
               </button>
-              <button type="button" disabled={selected.size === 0} onClick={() => onChange([])} className="rounded text-orange-700 hover:text-orange-800 focus-visible:outline-[#FF5E14] disabled:text-slate-400">
+              <button
+                type="button"
+                disabled={isSelectAllActive ? options.length === 0 : selected.size === 0}
+                onClick={() => onChange([])}
+                className="rounded text-orange-700 hover:text-orange-800 focus-visible:outline-[#FF5E14] disabled:text-slate-400"
+              >
                 Bỏ chọn tất cả
               </button>
             </div>
-            {exceedsLimit && <p className="px-2 pt-2 text-xs text-slate-600">Chọn tối đa {maxSelections} mục cụ thể hoặc chọn tất cả để hiển thị mọi kết quả.</p>}
+            {exceedsLimit && (
+              <p className="px-2 pt-2 text-xs text-slate-600">
+                {cannotUncheckInSelectAll
+                  ? `Danh sách có hơn ${maxSelections} mục. Hãy bấm Bỏ chọn tất cả để chọn tối đa ${maxSelections} mục cụ thể.`
+                  : `Chọn tối đa ${maxSelections} mục cụ thể hoặc chọn tất cả để hiển thị mọi kết quả.`}
+              </p>
+            )}
             <div className="min-h-0 overflow-y-auto pt-1">
-              {options.map((option) => (
-                <label key={option.value} className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-sm text-slate-700 hover:bg-orange-50 has-disabled:cursor-not-allowed has-disabled:opacity-50">
-                  <input
-                    type="checkbox"
-                    checked={selected.has(option.value)}
-                    disabled={selected.size >= maxSelections && !selected.has(option.value)}
-                    onChange={(event) => onChange(event.target.checked
-                      ? [...value, option.value]
-                      : value.filter((item) => item !== option.value))}
-                    className="size-4 shrink-0 accent-[#FF5E14] focus-visible:outline-[#FF5E14]"
-                  />
-                  <span className="min-w-0 wrap-break-word">{option.label}</span>
-                </label>
-              ))}
+              {options.map((option) => {
+                const checked = isSelectAllActive || selected.has(option.value);
+                const checkboxDisabled = isSelectAllActive
+                  ? cannotUncheckInSelectAll
+                  : selected.size >= maxSelections && !selected.has(option.value);
+                return (
+                  <label key={option.value} className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-sm text-slate-700 hover:bg-orange-50 has-disabled:cursor-not-allowed has-disabled:opacity-50">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={checkboxDisabled}
+                      onChange={(event) => {
+                        if (isSelectAllActive) {
+                          if (cannotUncheckInSelectAll) return;
+                          onChange(options.filter((item) => item.value !== option.value).map((item) => item.value));
+                          return;
+                        }
+                        onChange(event.target.checked
+                          ? [...value, option.value]
+                          : value.filter((item) => item !== option.value));
+                      }}
+                      className="size-4 shrink-0 accent-[#FF5E14] focus-visible:outline-[#FF5E14]"
+                    />
+                    <span className="min-w-0 wrap-break-word">{option.label}</span>
+                  </label>
+                );
+              })}
               {footer}
             </div>
           </Popover.Popup>

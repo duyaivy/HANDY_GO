@@ -14,13 +14,17 @@ const ratings: Option<number>[] = [5, 4, 3, 2, 1].map((value) => ({ value, label
 const statuses: Option<ReviewStatus>[] = (Object.keys(STATUS_LABELS) as ReviewStatus[])
   .map((value) => ({ value, label: STATUS_LABELS[value] }));
 
-function MultiFilter<T extends string | number>({ label, options, values = [], onChange, footer, max }: {
+function MultiFilter<T extends string | number>({
+  label, options, values = [], onChange, footer, max, selectAllChecked, onSelectAll,
+}: {
   label: string;
   options: Option<T>[];
   values?: T[];
   onChange: (values: T[] | undefined) => void;
   footer?: ReactNode;
   max?: number;
+  selectAllChecked?: boolean;
+  onSelectAll?: () => void;
 }) {
   function remove(id: T) {
     const next = values.filter((value) => value !== id);
@@ -37,6 +41,8 @@ function MultiFilter<T extends string | number>({ label, options, values = [], o
         options={options}
         maxSelections={max}
         footer={footer}
+        selectAllChecked={selectAllChecked}
+        onSelectAll={onSelectAll}
         onChange={(next) => onChange(next.length ? next : undefined)}
       />
       {values.length > 0 && (
@@ -121,7 +127,9 @@ export default function ReviewFilterPanel({
           options={options}
           values={filters.serviceId}
           max={50}
-          onChange={(serviceId) => onChange({ serviceId })}
+          selectAllChecked={Boolean(filters.serviceSelectAll)}
+          onSelectAll={() => onChange({ serviceId: undefined, serviceSelectAll: true })}
+          onChange={(serviceId) => onChange({ serviceId, serviceSelectAll: false })}
           footer={(
             <>
               {services.isFetching && <p role="status" className="p-2 text-[12px] text-slate-500">Đang tải dịch vụ…</p>}

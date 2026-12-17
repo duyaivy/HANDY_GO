@@ -40,6 +40,8 @@ let detailError: number;
 let analysisError: number;
 let listError: number;
 let empty: boolean;
+let serviceOptionsOverride: Array<{ id: string; name: string }> | undefined;
+let listRowsOverride: Array<typeof current | (Omit<typeof current, "serviceId" | "serviceName"> & { serviceId: null; serviceName: null })> | undefined;
 let patchReply: Promise<Response> | undefined;
 let detailReply: Promise<Response> | undefined;
 let filteredReply: Promise<Response> | undefined;
@@ -54,13 +56,16 @@ beforeEach(() => {
   current = { ...review };
   detailError = analysisError = listError = 0;
   empty = false;
+  serviceOptionsOverride = undefined;
+  listRowsOverride = undefined;
   patchReply = undefined;
   detailReply = filteredReply = undefined;
   patchFailure = undefined;
   requests.mockReset().mockImplementation(async (input, init) => {
     const url = new URL(String(input), "http://localhost");
     if (url.pathname.endsWith("/services")) return ok({
-      data: [{ id: "s1", name: "Sửa điện" }, { id: "s2", name: "Sửa nước" }], meta: { page: 1, totalPages: 1 },
+      data: serviceOptionsOverride ?? [{ id: "s1", name: "Sửa điện" }, { id: "s2", name: "Sửa nước" }],
+      meta: { page: 1, totalPages: 1 },
     });
     if (url.pathname === "/api/reviews/analyze") return analysisError ? error(analysisError) : ok(analysis);
     if (url.pathname === detailPath) return detailReply ?? (detailError ? error(detailError) : ok({ ...current, workerProfile: null }));
@@ -76,10 +81,18 @@ beforeEach(() => {
     if (url.searchParams.has("status") && filteredReply) return filteredReply;
     const page = Number(url.searchParams.get("page"));
     const limit = Number(url.searchParams.get("limit"));
+    const selectedServiceIds = url.searchParams.getAll("serviceId");
+    const baseRows = listRowsOverride ?? [current];
+    const rows = empty
+      ? []
+      : selectedServiceIds.length > 0
+        ? baseRows.filter((item) => item.serviceId !== null && selectedServiceIds.includes(item.serviceId))
+        : baseRows;
+    const total = empty ? 0 : (listRowsOverride ? rows.length : 27);
     return Response.json({
       statusCode: 200,
-      data: empty ? [] : [current],
-      meta: { total: empty ? 0 : 27, page, limit, totalPages: empty ? 0 : Math.ceil(27 / limit) },
+      data: rows,
+      meta: { total, page, limit, totalPages: empty ? 0 : Math.ceil(total / limit) },
     });
   });
   vi.stubGlobal("fetch", requests);
@@ -874,4 +887,215 @@ describe("Quản lý đánh giá", () => {
     expect(secondKey).toBeTruthy();
     expect(secondKey).not.toBe(firstKey);
   });
+
+  it("giữ đánh giá cũ có serviceId = null khi Chọn tất cả dịch vụ và chuyển sang lọc dịch vụ cụ thể kết hợp bộ lọc", async () => {
+    const legacyReview = {
+      ...current,
+      id: "00000000-0000-4000-8000-000000000002",
+      orderId: "order-legacy",
+      serviceId: null,
+      serviceName: null,
+      comment: "Đánh giá cũ chưa gán dịch vụ",
+    };
+    listRowsOverride = [current, legacyReview];
+
+    const user = userEvent.setup();
+    mount();
+    expect(await screen.findByText("Thợ đến trễ")).toBeVisible();
+    expect(screen.getByText("Đánh giá cũ chưa gán dịch vụ")).toBeVisible();
+
+    // Kết hợp nhiều bộ lọc trước khi thao tác với Dịch vụ
+    select("Kiểm duyệt", "false");
+    await choose("Trạng thái", "Công khai");
+    await choose("Số sao", "5 sao");
+    await waitFor(() => expect(latestListQuery()).toMatchObject({
+      status: "published",
+      rating: "5",
+      isModerated: "false",
+    }));
+
+    // Bấm Chọn tất cả ở Dịch vụ -> tick hết checkbox nhưng không gửi serviceId, giữ nguyên đánh giá serviceId = null và các bộ lọc khác
+    const serviceTrigger = screen.getByRole("button", { name: "Dịch vụ" });
+    await user.click(serviceTrigger);
+    await user.click(screen.getByRole("button", { name: "Chọn tất cả" }));
+
+    expect(screen.getByRole("checkbox", { name: "Sửa điện" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Sửa nước" })).toBeChecked();
+    expect(serviceTrigger).toHaveTextContent("2 lựa chọn");
+    await waitFor(() => {
+      const lastUrl = new URL(
+        String(requests.mock.calls.filter(([u]) => new URL(String(u), "http://localhost").pathname === "/api/reviews").at(-1)?.[0]),
+        "http://localhost",
+      );
+      expect(lastUrl.searchParams.getAll("serviceId")).toEqual([]);
+      expect(Object.fromEntries(lastUrl.searchParams)).toMatchObject({
+        status: "published",
+        rating: "5",
+        isModerated: "false",
+        sortBy: "newest",
+      });
+    });
+    expect(screen.getByText("Đánh giá cũ chưa gán dịch vụ")).toBeVisible();
+
+    // Chuyển từ Chọn tất cả sang bỏ tick 1 dịch vụ cụ thể -> chỉ gửi các ID còn lại (<= 50)
+    await user.click(screen.getByRole("checkbox", { name: "Sửa nước" }));
+    expect(screen.getByRole("checkbox", { name: "Sửa điện" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Sửa nước" })).not.toBeChecked();
+    await waitFor(() => {
+      const lastUrl = new URL(
+        String(requests.mock.calls.filter(([u]) => new URL(String(u), "http://localhost").pathname === "/api/reviews").at(-1)?.[0]),
+        "http://localhost",
+      );
+      expect(lastUrl.searchParams.getAll("serviceId")).toEqual(["s1"]);
+      expect(Object.fromEntries(lastUrl.searchParams)).toMatchObject({
+        status: "published",
+        rating: "5",
+        isModerated: "false",
+      });
+    });
+    await waitFor(() => expect(screen.queryByText("Đánh giá cũ chưa gán dịch vụ")).toBeNull());
+    expect(screen.getByText("Thợ đến trễ")).toBeVisible();
+
+    // Bấm Bỏ chọn tất cả -> bỏ tick toàn bộ checkbox, không gửi serviceId và giữ các bộ lọc khác
+    await user.click(screen.getByRole("button", { name: "Bỏ chọn tất cả" }));
+    expect(screen.getByRole("checkbox", { name: "Sửa điện" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Sửa nước" })).not.toBeChecked();
+    expect(serviceTrigger).toHaveTextContent("Tất cả");
+    await waitFor(() => {
+      const lastUrl = new URL(
+        String(requests.mock.calls.filter(([u]) => new URL(String(u), "http://localhost").pathname === "/api/reviews").at(-1)?.[0]),
+        "http://localhost",
+      );
+      expect(lastUrl.searchParams.getAll("serviceId")).toEqual([]);
+      expect(Object.fromEntries(lastUrl.searchParams)).toMatchObject({
+        status: "published",
+        rating: "5",
+        isModerated: "false",
+      });
+    });
+    expect(await screen.findByText("Đánh giá cũ chưa gán dịch vụ")).toBeVisible();
+    await user.keyboard("{Escape}");
+
+    // Kiểm tra dropdown khác (Số sao) vẫn giữ nguyên hành vi Chọn tất cả gửi danh sách giá trị
+    const ratingTrigger = screen.getByRole("button", { name: "Số sao" });
+    await user.click(ratingTrigger);
+    await user.click(screen.getByRole("button", { name: "Chọn tất cả" }));
+    await waitFor(() => {
+      const lastUrl = new URL(
+        String(requests.mock.calls.filter(([u]) => new URL(String(u), "http://localhost").pathname === "/api/reviews").at(-1)?.[0]),
+        "http://localhost",
+      );
+      expect(lastUrl.searchParams.getAll("rating")).toEqual(["5", "4", "3", "2", "1"]);
+    });
+  });
+
+  it("xử lý an toàn Chọn tất cả khi có trên 50 dịch vụ và giữ nguyên đánh giá cũ serviceId = null", async () => {
+    serviceOptionsOverride = Array.from({ length: 55 }, (_, index) => ({
+      id: `s-${String(index + 1).padStart(2, "0")}`,
+      name: `Dịch vụ ${index + 1}`,
+    }));
+    const legacyReview = {
+      ...current,
+      id: "00000000-0000-4000-8000-000000000003",
+      orderId: "order-legacy-55",
+      serviceId: null,
+      serviceName: null,
+      comment: "Đánh giá cũ khi có hơn 50 dịch vụ",
+    };
+    listRowsOverride = [{ ...current, serviceId: "s-01", serviceName: "Dịch vụ 1" }, legacyReview];
+
+    mount();
+    expect(await screen.findByText("Đánh giá cũ khi có hơn 50 dịch vụ")).toBeVisible();
+    await choose("Trạng thái", "Công khai");
+
+    const serviceTrigger = screen.getByRole("button", { name: "Dịch vụ" });
+    fireEvent.click(serviceTrigger);
+    fireEvent.click(await screen.findByRole("button", { name: "Chọn tất cả" }));
+
+    // Toàn bộ 55 checkbox được tick trên UI, không gửi serviceId và giữ đánh giá cũ serviceId = null
+    const serviceBoxes = screen.getAllByRole("checkbox");
+    expect(serviceTrigger).toHaveTextContent("55 lựa chọn");
+    expect(serviceBoxes[0]).toBeChecked();
+    expect(serviceBoxes[49]).toBeChecked();
+    expect(serviceBoxes[50]).toBeChecked();
+    expect(serviceBoxes[54]).toBeChecked();
+    expect(screen.getByText(/Danh sách có hơn 50 mục/)).toBeVisible();
+    expect(serviceBoxes[0]).toBeDisabled();
+
+    await waitFor(() => {
+      const lastUrl = new URL(
+        String(requests.mock.calls.filter(([u]) => new URL(String(u), "http://localhost").pathname === "/api/reviews").at(-1)?.[0]),
+        "http://localhost",
+      );
+      expect(lastUrl.searchParams.getAll("serviceId")).toEqual([]);
+      expect(lastUrl.searchParams.getAll("status")).toEqual(["published"]);
+    });
+    expect(screen.getByText("Đánh giá cũ khi có hơn 50 dịch vụ")).toBeVisible();
+
+    // Bấm Bỏ chọn tất cả -> bỏ tick, mở khóa checkbox và giữ nguyên bộ lọc khác
+    fireEvent.click(screen.getByRole("button", { name: "Bỏ chọn tất cả" }));
+    expect(serviceTrigger).toHaveTextContent("Tất cả");
+    expect(serviceBoxes[0]).toBeEnabled();
+    expect(serviceBoxes[0]).not.toBeChecked();
+
+    // Chọn từng dịch vụ cụ thể (kể cả dịch vụ #55) -> gửi danh sách <= 50 ID và giữ nguyên bộ lọc status
+    fireEvent.click(serviceBoxes[0]);
+    fireEvent.click(serviceBoxes[54]);
+    await waitFor(() => {
+      const lastUrl = new URL(
+        String(requests.mock.calls.filter(([u]) => new URL(String(u), "http://localhost").pathname === "/api/reviews").at(-1)?.[0]),
+        "http://localhost",
+      );
+      expect(lastUrl.searchParams.getAll("serviceId")).toEqual(["s-01", "s-55"]);
+      expect(lastUrl.searchParams.getAll("status")).toEqual(["published"]);
+    });
+    await waitFor(() => expect(screen.queryByText("Đánh giá cũ khi có hơn 50 dịch vụ")).toBeNull());
+    expect(screen.getByText("Thợ đến trễ")).toBeVisible();
+  });
+
+  it("tuân thủ giới hạn tối đa 50 serviceId khi chọn từng dịch vụ và chuyển sang Chọn tất cả an toàn", async () => {
+    serviceOptionsOverride = Array.from({ length: 55 }, (_, index) => ({
+      id: `s-${String(index + 1).padStart(2, "0")}`,
+      name: `Dịch vụ ${index + 1}`,
+    }));
+    listRowsOverride = [{ ...current, serviceId: "s-01", serviceName: "Dịch vụ 1" }];
+
+    mount();
+    expect(await screen.findByText("Thợ đến trễ")).toBeVisible();
+    await choose("Trạng thái", "Công khai");
+
+    const serviceTrigger = screen.getByRole("button", { name: "Dịch vụ" });
+    fireEvent.click(serviceTrigger);
+    await screen.findByRole("button", { name: "Chọn tất cả" });
+
+    const serviceBoxes = screen.getAllByRole("checkbox");
+    for (let index = 0; index < 50; index += 1) {
+      fireEvent.click(serviceBoxes[index]);
+    }
+    expect(serviceBoxes[50]).toBeDisabled();
+    expect(serviceBoxes[54]).toBeDisabled();
+
+    await waitFor(() => {
+      const lastUrl = new URL(
+        String(requests.mock.calls.filter(([u]) => new URL(String(u), "http://localhost").pathname === "/api/reviews").at(-1)?.[0]),
+        "http://localhost",
+      );
+      expect(lastUrl.searchParams.getAll("serviceId")).toHaveLength(50);
+      expect(lastUrl.searchParams.getAll("status")).toEqual(["published"]);
+    });
+
+    // Chuyển từ 50 dịch vụ sang Chọn tất cả -> tick cả 55 trên UI và không gửi serviceId lên API
+    fireEvent.click(screen.getByRole("button", { name: "Chọn tất cả" }));
+    expect(serviceTrigger).toHaveTextContent("55 lựa chọn");
+    expect(serviceBoxes[50]).toBeChecked();
+    expect(serviceBoxes[54]).toBeChecked();
+    await waitFor(() => {
+      const lastUrl = new URL(
+        String(requests.mock.calls.filter(([u]) => new URL(String(u), "http://localhost").pathname === "/api/reviews").at(-1)?.[0]),
+        "http://localhost",
+      );
+      expect(lastUrl.searchParams.getAll("serviceId")).toEqual([]);
+      expect(lastUrl.searchParams.getAll("status")).toEqual(["published"]);
+    });
+  }, 15_000);
 });
