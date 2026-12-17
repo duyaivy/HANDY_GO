@@ -132,11 +132,11 @@ export default function CreateCommissionRuleDialog({
       <DialogTrigger
         disabled={disabled}
         render={
-          <Button className="h-10 rounded-lg bg-[#FF5E14] px-4 font-medium text-white hover:bg-[#E65310]" />
+          <Button className="h-8 rounded-lg bg-[#FF5E14] px-2 font-medium text-white hover:bg-[#E65310] sm:h-10 sm:px-4" />
         }
       >
         <Plus data-icon="inline-start" />
-        Thêm quy tắc
+        <span className="sr-only sm:not-sr-only">Thêm quy tắc</span>
       </DialogTrigger>
 
       <DialogContent

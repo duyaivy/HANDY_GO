@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useId, useState, type FormEvent, type ReactNode } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -27,6 +27,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import PageSizeSelect from "@/components/ui/page-size-select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -48,7 +49,6 @@ import type {
   ReconciliationResult,
 } from "../types/operations";
 
-const PAGE_SIZE = 20;
 type ReasonAction =
   | { type: "replay"; event: DeadLetter }
   | { type: "reconcile" };
@@ -349,6 +349,8 @@ function SandboxPayoutDialog() {
 function DataSection({
   title,
   description,
+  pageSize,
+  onPageSizeChange,
   loading,
   error,
   onRetry,
@@ -358,6 +360,8 @@ function DataSection({
 }: {
   title: string;
   description: string;
+  pageSize: number;
+  onPageSizeChange: (size: number) => void;
   loading: boolean;
   error: string | null;
   onRetry: () => void;
@@ -365,11 +369,15 @@ function DataSection({
   children: ReactNode;
   footer?: ReactNode;
 }) {
+  const titleId = useId();
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-      <div className="border-b border-slate-100 p-4 sm:p-5">
-        <h2 className="text-base font-semibold text-slate-900">{title}</h2>
-        <p className="mt-1 text-xs text-slate-500">{description}</p>
+    <section aria-labelledby={titleId} className="rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <div className="flex items-start justify-between gap-2 border-b border-slate-100 p-4 sm:p-5">
+        <div className="min-w-0">
+          <h2 id={titleId} className="text-base font-semibold text-slate-900">{title}</h2>
+          <p className="mt-1 text-xs text-slate-500">{description}</p>
+        </div>
+        <PageSizeSelect value={pageSize} onChange={onPageSizeChange} />
       </div>
       {loading ? (
         <LoadingRows />
@@ -684,21 +692,21 @@ export function getReportComparisonInfo(
 export default function PaymentOperations() {
   const [deadPage, setDeadPage] = useState(1);
   const [reportPage, setReportPage] = useState(1);
+  const [deadPageSize, setDeadPageSize] = useState(20);
+  const [reportPageSize, setReportPageSize] = useState(20);
   const [action, setAction] = useState<ReasonAction | null>(null);
   const [result, setResult] = useState<ReconciliationResult | null>(null);
-  const deadLetters = useDeadLettersQuery(deadPage, PAGE_SIZE);
-  // Backend phân trang theo page + limit: thay limit thành 21 sẽ làm lệch
-  // offset của trang 2 trở đi. Vì thế, dùng đúng limit=20 và truy vấn
-  // trang kế tiếp để kiểm tra có dữ liệu thật hay không.
-  const reports = useReportsQuery(reportPage, PAGE_SIZE);
-  const nextReports = useReportsQuery(reportPage + 1, PAGE_SIZE);
+  const deadLetters = useDeadLettersQuery(deadPage, deadPageSize);
+  // Reports has no total. Check the next page with the same offset step.
+  const reports = useReportsQuery(reportPage, reportPageSize);
+  const nextReports = useReportsQuery(reportPage + 1, reportPageSize);
   const replay = useReplayDeadLetter();
   const reconcile = useReconcilePayments();
   const deadTotalPages = deadLetters.data
-    ? Math.max(Math.ceil(deadLetters.data.total / PAGE_SIZE), 1)
+    ? Math.max(Math.ceil(deadLetters.data.total / deadPageSize), 1)
     : undefined;
   const reportItems = reports.data ?? [];
-  const mightHaveNextReport = reportItems.length === PAGE_SIZE;
+  const mightHaveNextReport = reportItems.length === reportPageSize;
   const nextReportChecking =
     mightHaveNextReport && (nextReports.isPending || nextReports.isFetching);
   const nextReportError =
@@ -777,6 +785,11 @@ export default function PaymentOperations() {
       {result && <ReconciliationSummary result={result} />}
       <DataSection
         title="Sự kiện cần xử lý"
+        pageSize={deadPageSize}
+        onPageSizeChange={(size) => {
+          setDeadPageSize(size);
+          setDeadPage(1);
+        }}
         description="Sự kiện lỗi hoặc đang bị cách ly trong hàng đợi thanh toán."
         loading={deadLetters.isPending}
         error={deadError}
@@ -863,6 +876,11 @@ export default function PaymentOperations() {
       </DataSection>
       <DataSection
         title="Báo cáo kiểm tra thanh toán"
+        pageSize={reportPageSize}
+        onPageSizeChange={(size) => {
+          setReportPageSize(size);
+          setReportPage(1);
+        }}
         description="Theo dõi các khoản cần kiểm tra và xử lý trong hệ thống thanh toán HandyGo."
         loading={reports.isPending}
         error={reportError}

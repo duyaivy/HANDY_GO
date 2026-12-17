@@ -1,4 +1,7 @@
 "use client";
+
+import MultiSelectDropdown from "@/components/ui/multi-select-dropdown";
+import PageSizeSelect from "@/components/ui/page-size-select";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   Search,
@@ -10,7 +13,7 @@ import {
   X,
   Copy,
 } from "lucide-react";
-import { KYC_STATUS_CONFIG, KycFilterStatus, KycRecord } from "../types/type";
+import { KYC_STATUS_CONFIG, KycStatus, KycRecord } from "../types/type";
 
 import KycDetailModal from "./KycDetailModal";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -18,12 +21,12 @@ import { useKycListQuery, useReviewKyc } from "../hooks/use-kyc";
 
 export const KycTable: React.FC = () => {
   const [filterStatus, setFilterStatus] =
-    useState<KycFilterStatus>("reviewing");
+    useState<KycStatus[]>(["reviewing"]);
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [sortBy, setSortBy] = useState<"newest" | "oldest">("newest");
   const [currentPage, setCurrentPage] = useState(1);
-  const itemsPerPage = 10;
+  const [itemsPerPage, setItemsPerPage] = useState(10);
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
   const [selectedRecordSnapshot, setSelectedRecordSnapshot] =
     useState<KycRecord | null>(null);
@@ -43,7 +46,7 @@ export const KycTable: React.FC = () => {
 
   const { data, isPending, isFetching, isError, error, refetch } =
     useKycListQuery({
-      status: filterStatus === "all" ? undefined : filterStatus,
+      status: filterStatus,
       search: debouncedSearch || undefined,
       sortBy,
       page: currentPage,
@@ -253,13 +256,19 @@ export const KycTable: React.FC = () => {
       {/* ========================================================================= */}
       {/* 1. HEADER TRANG: Tiêu đề 24px + Mô tả */}
       {/* ========================================================================= */}
-      <div className="mb-6">
-        <h1 className="text-xl sm:text-[24px] font-semibold text-[#0F172A] tracking-tight leading-[1.3]">
-          Xác minh thợ
-        </h1>
-        <p className="text-[14px] text-[#64748B] mt-1 font-normal">
-          Quản lý hồ sơ xác minh danh tính của thợ
-        </p>
+      <div className="mb-6 flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-[24px] font-semibold text-[#0F172A] tracking-tight leading-[1.3]">
+            Xác minh thợ
+          </h1>
+          <p className="text-[14px] text-[#64748B] mt-1 font-normal">
+            Quản lý hồ sơ xác minh danh tính của thợ
+          </p>
+        </div>
+        <PageSizeSelect value={itemsPerPage} onChange={(size) => {
+          setItemsPerPage(size);
+          setCurrentPage(1);
+        }} />
       </div>
 
       {/* ========================================================================= */}
@@ -282,22 +291,22 @@ export const KycTable: React.FC = () => {
 
         <div className="grid w-full grid-cols-2 gap-3 md:ml-auto md:w-auto md:flex-none">
           <div className="relative min-w-0 md:w-[170px]">
-            <select
+            <MultiSelectDropdown
+              label="Trạng thái xác minh KYC"
+              placeholder="Tất cả trạng thái"
               value={filterStatus}
-              onChange={(e) => {
-                setFilterStatus(e.target.value as KycFilterStatus);
+              options={[
+                { value: "reviewing", label: "Chờ xét duyệt" },
+                { value: "submitted", label: "Chờ xử lý" },
+                { value: "draft", label: "Bản nháp" },
+                { value: "approved", label: "Đã duyệt" },
+                { value: "rejected", label: "Từ chối" },
+              ]}
+              onChange={(value) => {
+                setFilterStatus(value);
                 setCurrentPage(1);
               }}
-              className="w-full appearance-none pl-3.5 pr-8 py-2.5 rounded-xl bg-white border border-slate-200 text-[13px] font-medium text-[#0F172A] focus:outline-none focus:border-[#FF5E14] shadow-2xs cursor-pointer"
-            >
-              <option value="all">Tất cả trạng thái</option>
-              <option value="reviewing">Chờ xét duyệt</option>
-              <option value="submitted">Chờ xử lý</option>
-              <option value="draft">Bản nháp</option>
-              <option value="approved">Đã duyệt</option>
-              <option value="rejected">Từ chối</option>
-            </select>
-            <ChevronDown className="w-4 h-4 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+            />
           </div>
 
           <div className="relative min-w-0 md:w-[130px]">
@@ -586,9 +595,6 @@ export const KycTable: React.FC = () => {
         <div className="border-t border-slate-100 px-3 py-4 sm:px-6">
           <div className="flex flex-col items-center justify-between gap-3 text-[13px] text-[#64748B] sm:flex-row">
             <div className="flex items-center gap-2">
-              {/* <span>Hiển thị</span>
-              <span className="font-medium text-[#0F172A]">{itemsPerPage}</span>
-              <span>bản ghi/trang</span> */}
               <span>· Tổng {data?.pagination.total ?? 0} hồ sơ</span>
               {isFetching && !isPending && <span>· Đang cập nhật...</span>}
             </div>

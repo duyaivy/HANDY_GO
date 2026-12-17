@@ -48,7 +48,7 @@ export interface OrderQuery {
   page: number;
   limit: number;
   status?: string;
-  paymentState?: PaymentState;
+  paymentState?: PaymentState[];
   customerUserId?: string;
   workerUserId?: string;
 }
