@@ -174,6 +174,20 @@ describe('GatewayAuthRoutePolicy (Unit)', () => {
           expect(isPublicRoute(path, method)).toBe(true);
         },
       );
+
+      const serviceReviews = '/api/v1/public/services/00000000-0000-4000-8000-000000000001/reviews';
+
+      it.each(['GET', 'HEAD'])('allows public %s requests for service reviews', (method) => {
+        expect(isPublicRoute(`${serviceReviews}?rating=5`, method)).toBe(true);
+      });
+
+      it.each(['POST', 'PUT', 'PATCH', 'DELETE'])('requires authentication for %s requests to the service reviews path', (method) => {
+        expect(isPublicRoute(serviceReviews, method)).toBe(false);
+      });
+
+      it('keeps neighboring service review URLs protected', () => {
+        expect(isPublicRoute(`${serviceReviews}/private`, 'GET')).toBe(false);
+      });
     });
   });
 });
