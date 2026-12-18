@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Injectable,
   Logger,
+  NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@app/config';
@@ -28,7 +29,10 @@ export class CatalogClient {
     return raw.endsWith('/api/v1') ? raw : `${raw}/api/v1`;
   }
 
-  async getService(serviceId: string): Promise<CatalogServiceDetail> {
+  async getService(
+    serviceId: string,
+    { publicOnly = false } = {},
+  ): Promise<CatalogServiceDetail> {
     const baseUrl = this.getBaseUrl();
     const url = `${baseUrl}/services/${serviceId}`;
     const timeoutMs = this.config.upstreamTimeoutMs || 5000;
@@ -52,6 +56,11 @@ export class CatalogClient {
       );
     }
 
+    // Catalog detail only accepts v4 UUIDs. Other valid UUIDs cannot identify a service there.
+    if (publicOnly && (response.status === 404 || response.status === 400)) {
+      throw new NotFoundException('Không tìm thấy dịch vụ công khai');
+    }
+
     if (response.status === 404) {
       throw new BadRequestException(
         `Dịch vụ với ID "${serviceId}" không tồn tại trong danh mục hệ thống`,
@@ -69,6 +78,10 @@ export class CatalogClient {
 
     const json = (await response.json()) as { data?: any };
     const svc = json.data || json;
+
+    if (publicOnly && (svc.isActive !== true || svc.category?.isActive !== true)) {
+      throw new NotFoundException('Không tìm thấy dịch vụ công khai');
+    }
 
     return {
       id: svc.id,
