@@ -228,28 +228,15 @@ export function ServiceWorkersSection({
     coords !== null;
   const showResetButton = hasActiveFilters || locating;
 
-  useEffect(() => {
-    if (
-      !workersQuery.isSuccess ||
-      workersQuery.isPlaceholderData ||
-      workersQuery.isFetching
-    ) {
-      return;
-    }
-
-    const targetLastPage =
-      total <= 0 ? 1 : Math.max(1, pagination?.totalPages ?? 1);
-    if (page > targetLastPage) {
-      setPage(targetLastPage);
-    }
-  }, [
-    page,
-    pagination?.totalPages,
-    total,
-    workersQuery.isFetching,
-    workersQuery.isPlaceholderData,
-    workersQuery.isSuccess,
-  ]);
+  const lastValidPage = total <= 0 ? 1 : totalPages;
+  if (
+    workersQuery.isSuccess &&
+    !workersQuery.isPlaceholderData &&
+    !workersQuery.isFetching &&
+    page > lastValidPage
+  ) {
+    setPage(lastValidPage);
+  }
 
   const firstItem = total === 0 ? 0 : (page - 1) * WORKERS_PAGE_SIZE + 1;
   const lastItem = Math.min(page * WORKERS_PAGE_SIZE, total);

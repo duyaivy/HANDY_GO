@@ -249,7 +249,7 @@ export function WorkerProfileModal({
 
   const modalBodyRef = useRef<HTMLDivElement>(null);
   const reviewsSectionRef = useRef<HTMLElement>(null);
-  const pendingReviewScrollPageRef = useRef<number | null>(null);
+  const pendingReviewScrollRef = useRef(false);
 
   const profileQuery = usePublicWorkerProfileQuery(
     workerId,
@@ -278,8 +278,13 @@ export function WorkerProfileModal({
   };
 
   const handleChangeReviewPage = (nextPage: number) => {
-    pendingReviewScrollPageRef.current = nextPage;
+    pendingReviewScrollRef.current = true;
     setReviewPage(nextPage);
+  };
+
+  const resetReviewPage = () => {
+    pendingReviewScrollRef.current = false;
+    setReviewPage(1);
   };
 
   const profile = profileQuery.data;
@@ -352,41 +357,18 @@ export function WorkerProfileModal({
   const isUpdatingReviews = reviewsQuery.isFetching && !reviewsQuery.isPending;
   const reviewPageItems = getPaginationRange(reviewPage, reviewsTotalPages);
 
-  useEffect(() => {
-    if (
-      !reviewsQuery.isSuccess ||
-      reviewsQuery.isPlaceholderData ||
-      reviewsQuery.isFetching
-    ) {
-      return;
-    }
-
-    const targetLastPage =
-      reviewsTotal <= 0 ? 1 : Math.max(1, reviewsPagination?.totalPages ?? 1);
-    if (reviewPage > targetLastPage) {
-      if (pendingReviewScrollPageRef.current !== null) {
-        pendingReviewScrollPageRef.current = targetLastPage;
-      }
-      setReviewPage(targetLastPage);
-    }
-  }, [
-    reviewPage,
-    reviewsPagination?.totalPages,
-    reviewsQuery.isFetching,
-    reviewsQuery.isPlaceholderData,
-    reviewsQuery.isSuccess,
-    reviewsTotal,
-  ]);
+  const reviewsReady =
+    reviewsQuery.isSuccess &&
+    !reviewsQuery.isPlaceholderData &&
+    !reviewsQuery.isFetching;
+  const lastValidReviewPage = reviewsTotal <= 0 ? 1 : reviewsTotalPages;
+  if (reviewsReady && reviewPage > lastValidReviewPage) {
+    setReviewPage(lastValidReviewPage);
+  }
 
   useEffect(() => {
-    if (
-      pendingReviewScrollPageRef.current !== null &&
-      pendingReviewScrollPageRef.current === reviewPage &&
-      reviewsQuery.isSuccess &&
-      !reviewsQuery.isPlaceholderData &&
-      !reviewsQuery.isFetching
-    ) {
-      pendingReviewScrollPageRef.current = null;
+    if (pendingReviewScrollRef.current && reviewsReady) {
+      pendingReviewScrollRef.current = false;
       const body = modalBodyRef.current;
       const section = reviewsSectionRef.current;
       if (body && section && typeof body.scrollTo === "function") {
@@ -396,12 +378,7 @@ export function WorkerProfileModal({
         });
       }
     }
-  }, [
-    reviewPage,
-    reviewsQuery.isFetching,
-    reviewsQuery.isPlaceholderData,
-    reviewsQuery.isSuccess,
-  ]);
+  }, [reviewPage, reviewsReady]);
 
   // Review API stats are global, even when the review list is filtered.
   // Keep the profile snapshot while a new filtered result is loading.
@@ -865,7 +842,7 @@ export function WorkerProfileModal({
                               type="button"
                               onClick={() => {
                                 setRatingFilter(option.value);
-                                setReviewPage(1);
+                                resetReviewPage();
                               }}
                               aria-pressed={active}
                               className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition-colors ${active
@@ -886,7 +863,7 @@ export function WorkerProfileModal({
                             value={serviceFilter}
                             onChange={(event) => {
                               setServiceFilter(event.target.value);
-                              setReviewPage(1);
+                              resetReviewPage();
                             }}
                             className="h-9 w-full cursor-pointer appearance-none rounded-xl border border-slate-200 bg-white pl-3 pr-8 text-xs font-medium text-slate-700 outline-none focus:border-[#FF5E14]"
                           >
@@ -912,7 +889,7 @@ export function WorkerProfileModal({
                               setReviewSortBy(
                                 event.target.value as PublicReviewSortBy,
                               );
-                              setReviewPage(1);
+                              resetReviewPage();
                             }}
                             className="h-9 w-full cursor-pointer appearance-none rounded-xl border border-slate-200 bg-white pl-3 pr-8 text-xs font-medium text-slate-700 outline-none focus:border-[#FF5E14]"
                           >
@@ -992,7 +969,7 @@ export function WorkerProfileModal({
                             onClick={() => {
                               setServiceFilter("");
                               setRatingFilter(undefined);
-                              setReviewPage(1);
+                              resetReviewPage();
                             }}
                             className="mt-2 cursor-pointer text-xs font-semibold text-[#FF5E14] hover:underline"
                           >
