@@ -458,6 +458,62 @@ describe('customerOrdersScreen and CustomerOrderDetailScreen', () => {
     // When review fetch fails, review button must not be displayed
     expect(screen.queryByTestId('order-card-review-btn-ord-comp-error')).toBeNull();
   });
+
+  it('renders upfront payment button on created/confirmed unpaid orders and navigates with action=pay', async () => {
+    jest.spyOn(OrdersApi, 'getMyOrders').mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'ord-upfront-unpaid',
+            orderCode: 'ORD-UPFRONT-01',
+            serviceRequestId: 'req-01',
+            customerUserId: 'cust-1',
+            workerUserId: 'worker-1',
+            agreedPrice: 300000,
+            agreedScope: 'Vệ sinh máy lạnh',
+            addressText: '123 Nguyễn Văn Linh, Đà Nẵng',
+            status: 'created',
+            paymentState: 'unpaid',
+            createdAt: '2026-11-01T08:00:00Z',
+          },
+          {
+            id: 'ord-upfront-paid',
+            orderCode: 'ORD-UPFRONT-02',
+            serviceRequestId: 'req-02',
+            customerUserId: 'cust-1',
+            workerUserId: 'worker-1',
+            agreedPrice: 250000,
+            agreedScope: 'Sửa ổ cắm điện',
+            addressText: '456 Lê Duẩn, Đà Nẵng',
+            status: 'confirmed',
+            paymentState: 'paid',
+            createdAt: '2026-11-01T08:10:00Z',
+          },
+        ],
+        total: 2,
+        page: 1,
+        limit: 10,
+        totalPages: 1,
+      },
+      statusCode: 200,
+      message: 'OK',
+    } as any);
+
+    render(<CustomerOrdersScreen />);
+
+    fireEvent.press(screen.getByTestId('activity-filter-tab-in-process'));
+
+    const payBtn = await screen.findByTestId('order-card-pay-btn-ord-upfront-unpaid');
+    expect(payBtn).toHaveTextContent('Thanh toán');
+    expect(screen.getByTestId('order-card-unpaid-hint-ord-upfront-unpaid')).toBeOnTheScreen();
+    expect(screen.queryByTestId('order-card-pay-btn-ord-upfront-paid')).toBeNull();
+
+    fireEvent.press(payBtn);
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/customer/orders/ord-upfront-unpaid',
+      params: { action: 'pay' },
+    });
+  });
 });
 
 describe('booking photo upload', () => {

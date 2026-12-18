@@ -141,3 +141,45 @@ it.each(['processing', 'succeeded', 'failed', 'cancelled', 'needs_review'] as co
   render(<WithdrawalItem item={{ ...withdrawal, status }} onCancel={jest.fn()} cancelling={false} />);
   expect(screen.queryByTestId('cancel-withdrawal-withdrawal-1')).toBeNull();
 });
+
+it('displays pending escrow settlement amount on WorkerWalletScreen and WorkerBalanceScreen', async () => {
+  jest.mocked(PaymentApi.getMyPayments).mockResolvedValue(response({
+    items: [
+      {
+        ...workerPayment,
+        id: 'escrow-pay-1',
+        orderId: 'order-escrow-1',
+        method: 'point',
+        status: 'succeeded',
+        amount: '500000',
+        platformFee: '50000',
+        workerEarning: '450000',
+        paidAt: new Date().toISOString(),
+        orderCompletedAt: new Date().toISOString(),
+        escrowStatus: 'held',
+        settlement: {
+          status: 'pending',
+          grossAmount: '500000',
+          platformFee: '50000',
+          workerEarning: '450000',
+          releaseAt: new Date(Date.now() + 36 * 3600 * 1000).toISOString(),
+          settledAt: null,
+          disputeFrozenAt: null,
+        },
+      },
+    ],
+    page: 1,
+    limit: 100,
+    total: 1,
+    totalPages: 1,
+  }));
+
+  const view = render(<WorkerWalletScreen />);
+  expect(await screen.findByTestId('worker-wallet-pending-settlement')).toHaveTextContent('Đang chờ giải ngân: 450.000 đ');
+  fireEvent.press(screen.getByTestId('worker-wallet-privacy-btn'));
+  expect(screen.getByTestId('worker-wallet-pending-settlement')).toHaveTextContent('Đang chờ giải ngân: ••••••');
+  view.unmount();
+
+  render(<WorkerBalanceScreen />);
+  expect(await screen.findByTestId('worker-balance-pending-settlement')).toHaveTextContent('Đang chờ giải ngân: 450.000 đ');
+});

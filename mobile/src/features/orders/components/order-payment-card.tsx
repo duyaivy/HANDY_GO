@@ -10,6 +10,7 @@ export type OrderPaymentCardProps = {
   paymentState?: PaymentState | string | null;
   paymentMethod?: string | null;
   refundedAmount?: number | string | null;
+  helperText?: string | null;
 };
 
 function formatVND(amount: number | string | undefined | null): string {
@@ -64,6 +65,7 @@ export function OrderPaymentCard({
   paymentState,
   paymentMethod,
   refundedAmount,
+  helperText,
 }: OrderPaymentCardProps) {
   const badge = getPaymentStateBadge(paymentState);
   const formattedTotal = formatVND(agreedPrice);
@@ -136,6 +138,17 @@ export function OrderPaymentCard({
             {formattedTotal}
           </Text>
         </View>
+
+        {helperText
+          ? (
+              <Text
+                testID="payment-card-helper-text"
+                className="mt-1 text-xs/4 text-amber-700 dark:text-amber-300"
+              >
+                {helperText}
+              </Text>
+            )
+          : null}
       </View>
     </View>
   );

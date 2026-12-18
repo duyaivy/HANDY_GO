@@ -18,10 +18,15 @@ export function useOrderPayment(orderId: string) {
   const queryClient = useQueryClient();
   const inFlightRef = useRef<Promise<OrderPaymentRecord> | null>(null);
   const payMutation = useMutation({
-    mutationFn: async ({ method, expectedAmount }: { method: PaymentMethod; expectedAmount?: string }) => {
+    mutationFn: async ({ method, expectedAmount, isUpfront = false }: { method: PaymentMethod; expectedAmount?: string; isUpfront?: boolean }) => {
       const payment = (await PaymentApi.openPayment({ orderId, method, ...(expectedAmount == null ? {} : { expectedAmount }) }).catch((cause: unknown) => {
-        if (cause instanceof ApiError && cause.statusCode === 409 && cause.message === 'Payment is not ready for this order yet')
-          throw new Error('Đơn đã được nghiệm thu nhưng hệ thống chưa sẵn sàng thanh toán. Lần thử này chưa trừ tiền ví. Vui lòng thử lại sau.');
+        if (cause instanceof ApiError && cause.statusCode === 409 && cause.message === 'Payment is not ready for this order yet') {
+          throw new Error(
+            isUpfront
+              ? 'Hệ thống chưa sẵn sàng thanh toán cho đơn hàng này. Lần thử này chưa trừ tiền ví. Vui lòng thử lại sau.'
+              : 'Đơn đã được nghiệm thu nhưng hệ thống chưa sẵn sàng thanh toán. Lần thử này chưa trừ tiền ví. Vui lòng thử lại sau.',
+          );
+        }
         if (cause instanceof ApiError && cause.statusCode === 409 && cause.message === 'Payment amount changed') {
           void queryClient.invalidateQueries({ queryKey: ordersQueryKeys.all });
           throw new Error('Chi phí đơn hàng đã thay đổi. Vui lòng kiểm tra lại số tiền trước khi thanh toán.');
@@ -55,10 +60,14 @@ export function useOrderPayment(orderId: string) {
     },
   });
 
-  const processPayment = async (method: PaymentMethod, expectedAmount?: string): Promise<OrderPaymentRecord> => {
+  const processPayment = async (
+    method: PaymentMethod,
+    expectedAmount?: string,
+    options?: { isUpfront?: boolean },
+  ): Promise<OrderPaymentRecord> => {
     if (inFlightRef.current)
       return inFlightRef.current;
-    const promise = payMutation.mutateAsync({ method, expectedAmount });
+    const promise = payMutation.mutateAsync({ method, expectedAmount, isUpfront: options?.isUpfront });
     inFlightRef.current = promise;
     try {
       return await promise;

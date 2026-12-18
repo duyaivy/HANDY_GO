@@ -25,7 +25,14 @@ export function WorkerBalanceScreen() {
                   <Text className="font-bold text-neutral-900 dark:text-white">{`Tổng số dư ví: ${formatPointsToVND(wallet.wallet.balance)}`}</Text>
                   <Text className="text-emerald-700 dark:text-emerald-300">{`Khả dụng: ${formatPointsToVND(wallet.availableBalance)}`}</Text>
                   <Text className="text-amber-700 dark:text-amber-300">{`Đang tạm giữ: ${formatPointsToVND(wallet.reservedBalance)}`}</Text>
-                  <Text className="text-xs text-neutral-500 dark:text-neutral-400">Số dư tạm giữ có thể bao gồm lệnh rút đang xử lý. Máy chủ chưa cung cấp số cọc nhận việc tách riêng; không coi toàn bộ khoản tạm giữ là tiền cọc.</Text>
+                  {finances.data?.summary
+                    ? (
+                        <Text testID="worker-balance-pending-settlement" className="font-semibold text-blue-700 dark:text-blue-300">
+                          {`Đang chờ giải ngân: ${formatPointsToVND(finances.data.summary.pendingSettlement)}`}
+                        </Text>
+                      )
+                    : null}
+                  <Text className="text-xs text-neutral-500 dark:text-neutral-400">Số dư tạm giữ có thể bao gồm lệnh rút đang xử lý. Tiền đơn thanh toán qua Ví HandyGo được giữ ký quỹ 36 giờ sau nghiệm thu ở mục Đang chờ giải ngân trước khi chuyển vào số dư khả dụng.</Text>
                 </View>
               )
             : <Pressable accessibilityRole="button" onPress={() => { void wallet.refetch(); }}><Text className="text-red-600">{wallet.isWalletNotFound ? 'Ví của bạn chưa sẵn sàng' : 'Không thể tải số dư. Chạm để thử lại.'}</Text></Pressable>}

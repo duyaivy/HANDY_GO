@@ -7,8 +7,8 @@ import { StorageKeys } from '@/constants/storage-keys';
 import { StorageService } from '@/services/storage/storage-service';
 import { formatPointsToVND } from '../../utils/formatters';
 
-type Props = { wallet: WalletData; onWithdraw: () => void; onDeposit: () => void; onDetails: () => void };
-export function WorkerBalanceCard({ wallet, onWithdraw, onDeposit, onDetails }: Props) {
+type Props = { wallet: WalletData; pendingSettlement?: string | null; onWithdraw: () => void; onDeposit: () => void; onDetails: () => void };
+export function WorkerBalanceCard({ wallet, pendingSettlement, onWithdraw, onDeposit, onDetails }: Props) {
   const [hidden, setHidden] = useState(() => StorageService.getItem<boolean>(StorageKeys.WALLET_BALANCE_HIDDEN) === true);
   const toggle = () => {
     const next = !hidden;
@@ -24,6 +24,9 @@ export function WorkerBalanceCard({ wallet, onWithdraw, onDeposit, onDetails }: 
       </View>
       <Text testID="worker-wallet-available" className="text-3xl font-bold text-white">{hidden ? '••••••' : formatPointsToVND(wallet.availableBalance)}</Text>
       <Text className="text-sm text-emerald-100">{`Đang tạm giữ: ${hidden ? '••••••' : formatPointsToVND(wallet.reservedBalance)}`}</Text>
+      {pendingSettlement != null
+        ? <Text testID="worker-wallet-pending-settlement" className="text-sm text-emerald-100">{`Đang chờ giải ngân: ${hidden ? '••••••' : formatPointsToVND(pendingSettlement)}`}</Text>
+        : null}
       {wallet.status !== 'active' ? <Text className="text-sm text-amber-200">Ví hiện không hoạt động</Text> : null}
       <View className="flex-row gap-3">
         <Pressable testID="worker-wallet-withdraw-btn" accessibilityRole="button" disabled={wallet.status !== 'active'} onPress={onWithdraw} className="flex-1 items-center rounded-xl bg-white p-3"><Text className="font-bold text-emerald-800">Rút tiền</Text></Pressable>

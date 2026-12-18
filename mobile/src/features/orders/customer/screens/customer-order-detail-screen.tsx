@@ -99,7 +99,7 @@ export function CustomerOrderDetailScreen({
   onBack,
 }: CustomerOrderDetailScreenProps = {}) {
   const router = useRouter();
-  const searchParams = useLocalSearchParams<{ id?: string; serviceName?: string; serviceRequestId?: string }>();
+  const searchParams = useLocalSearchParams<{ id?: string; serviceName?: string; serviceRequestId?: string; action?: string }>();
   const orderId = propOrderId || searchParams?.id || 'demo-001';
   const effectivePropServiceName = propServiceName || searchParams?.serviceName;
 
@@ -122,11 +122,15 @@ export function CustomerOrderDetailScreen({
   } = useCustomerOrderDetail(orderId);
 
   const [isPaymentOpen, setIsPaymentOpen] = React.useState(false);
+  const [hasDismissedAutoPay, setHasDismissedAutoPay] = React.useState(false);
   const [isDisputeOpen, setIsDisputeOpen] = React.useState(false);
   const [nowMs, setNowMs] = React.useState(() => Date.now());
-  const shouldFetchPayment = order?.status === 'completed'
+  const isPreWorkOrder = order?.status === 'created' || order?.status === 'confirmed';
+  const shouldFetchPayment = isPreWorkOrder
+    || order?.status === 'completed'
     || order?.status === 'disputed'
     || Boolean(order?.disputeResolvedAt)
+    || order?.paymentState === 'paid'
     || order?.paymentState === 'refunded'
     || order?.paymentState === 'partially_refunded';
   const paymentQuery = useQuery({
@@ -134,7 +138,12 @@ export function CustomerOrderDetailScreen({
     queryFn: async () => (await PaymentApi.getPaymentByOrder(orderId)).data,
     enabled: shouldFetchPayment,
     retry: false,
-    refetchInterval: query => ['pending', 'processing'].includes(query.state.data?.status ?? '') ? 2500 : false,
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      const shouldPoll = status === 'processing'
+        || (status === 'pending' && query.state.data?.method === 'cash');
+      return shouldPoll ? 2500 : false;
+    },
   });
   const { refetch: refetchPayment } = paymentQuery;
   const payment = paymentQuery.data;
@@ -142,7 +151,7 @@ export function CustomerOrderDetailScreen({
     ? 'refunded'
     : order?.paymentState === 'partially_refunded' || payment?.status === 'partially_refunded'
       ? 'partially_refunded'
-      : payment?.status === 'succeeded'
+      : order?.paymentState === 'paid' || payment?.status === 'succeeded'
         ? 'paid'
         : payment?.status === 'pending' || payment?.status === 'processing'
           ? 'pending'
@@ -205,9 +214,16 @@ export function CustomerOrderDetailScreen({
   }, []);
   const handlePaymentResult = (result: OrderPaymentRecord) => {
     setIsPaymentOpen(false);
+    setHasDismissedAutoPay(true);
     void refetch();
+    void refetchPayment();
     if (result.status === 'succeeded') {
-      Alert.alert('Thành công', 'Thanh toán thành công! Đơn hàng đã hoàn tất.');
+      Alert.alert(
+        'Thành công',
+        isPreWorkOrder
+          ? 'Thanh toán thành công! Thợ có thể bắt đầu thực hiện công việc.'
+          : 'Thanh toán thành công! Đơn hàng đã hoàn tất.',
+      );
     }
     else if (result.status === 'refunded' || result.status === 'partially_refunded') {
       Alert.alert('Thông tin thanh toán', 'Giao dịch đã được hoàn tiền.');
@@ -383,7 +399,20 @@ export function CustomerOrderDetailScreen({
     }
   };
 
-  const handleConfirmCompletion = () => setIsPaymentOpen(true);
+  const handleConfirmCompletion = async () => {
+    if (paymentState === 'paid') {
+      try {
+        await confirmCompletion();
+        Alert.alert('Thành công', 'Nghiệm thu thành công! Đơn hàng đã hoàn tất.');
+      }
+      catch (err: any) {
+        const message = err?.response?.data?.message || err?.message || 'Không thể xác nhận nghiệm thu. Vui lòng thử lại sau.';
+        Alert.alert('Lỗi nghiệm thu', message);
+      }
+      return;
+    }
+    setIsPaymentOpen(true);
+  };
 
   const handleRequestRework = async () => {
     try {
@@ -439,6 +468,34 @@ export function CustomerOrderDetailScreen({
   }, [getCurrentDisputeEligibility]);
 
   const currentStatus = order?.status || (isPlumberOrder ? 'confirmed' : 'created');
+  const isUpfrontPayableStatus = currentStatus === 'created' || currentStatus === 'confirmed';
+  const isPaymentProcessing = payment?.status === 'processing';
+  const isAlreadyPaidOrRefunded = paymentState === 'paid'
+    || paymentState === 'refunded'
+    || paymentState === 'partially_refunded';
+  const canPayUpfront = Boolean(order)
+    && isUpfrontPayableStatus
+    && !isAlreadyPaidOrRefunded
+    && !isPaymentProcessing;
+  const paymentCardHelperText = canPayUpfront
+    ? 'Vui lòng thanh toán trước bằng Ví HandyGo để thợ có thể bắt đầu công việc.'
+    : isUpfrontPayableStatus && isPaymentProcessing
+      ? 'Giao dịch thanh toán đang được xử lý. Vui lòng đợi trong giây lát.'
+      : isUpfrontPayableStatus && paymentState === 'paid'
+        ? 'Đơn hàng đã được thanh toán trước. Tiền được giữ an toàn cho đến khi bạn nghiệm thu.'
+        : null;
+
+  const shouldAutoOpenPayment = searchParams?.action === 'pay'
+    && !hasDismissedAutoPay
+    && canPayUpfront
+    && !paymentQuery.isLoading;
+  const isPaymentModalOpen = isPaymentOpen || shouldAutoOpenPayment;
+
+  const handleClosePaymentModal = () => {
+    setIsPaymentOpen(false);
+    setHasDismissedAutoPay(true);
+  };
+
   const disputeEligibility = React.useMemo(
     () => getCurrentDisputeEligibility(nowMs),
     [getCurrentDisputeEligibility, nowMs],
@@ -559,6 +616,7 @@ export function CustomerOrderDetailScreen({
           paymentState={paymentState}
           paymentMethod={payment?.method}
           refundedAmount={payment?.refundedAmount}
+          helperText={paymentCardHelperText}
         />
 
         {/* 4b. Customer Review Section (When order is completed) */}
@@ -709,7 +767,13 @@ export function CustomerOrderDetailScreen({
           <View className="gap-2.5">
             <Button
               testID="customer-confirm-completion-btn"
-              label={isConfirming ? 'Đang hoàn tất...' : '🎉 Nghiệm Thu & Thanh Toán'}
+              label={
+                isConfirming
+                  ? 'Đang hoàn tất...'
+                  : paymentState === 'paid'
+                    ? '🎉 Xác Nhận Nghiệm Thu'
+                    : '🎉 Nghiệm Thu & Thanh Toán'
+              }
               variant="default"
               disabled={isConfirming}
               className="h-12 w-full rounded-2xl bg-emerald-600 active:bg-emerald-700"
@@ -754,7 +818,28 @@ export function CustomerOrderDetailScreen({
         )}
 
         {(currentStatus === 'created' || currentStatus === 'confirmed') && (
-          <View>
+          <View className="gap-2.5">
+            {canPayUpfront && (
+              <Button
+                testID="customer-pay-upfront-btn"
+                label={paymentState === 'failed' ? 'Thử thanh toán lại' : 'Thanh toán đơn hàng'}
+                variant="default"
+                className="h-12 w-full rounded-2xl bg-emerald-600 active:bg-emerald-700"
+                textClassName="text-sm font-bold text-white"
+                onPress={() => setIsPaymentOpen(true)}
+              />
+            )}
+            {isUpfrontPayableStatus && isPaymentProcessing && (
+              <Button
+                testID="customer-payment-processing-btn"
+                label="Đang xử lý thanh toán..."
+                variant="default"
+                disabled
+                className="h-12 w-full rounded-2xl bg-neutral-300 dark:bg-neutral-700"
+                textClassName="text-sm font-bold text-neutral-600 dark:text-neutral-300"
+                onPress={() => {}}
+              />
+            )}
             <Button
               testID="customer-cancel-order-btn"
               label={isCancelling ? 'Đang xử lý hủy...' : 'Hủy đơn đặt việc'}
@@ -860,7 +945,7 @@ export function CustomerOrderDetailScreen({
           </View>
         )}
       </View>
-      {isPaymentOpen && order
+      {isPaymentModalOpen && order
         ? (
             <OrderPaymentModal
               key={orderId}
@@ -868,11 +953,18 @@ export function CustomerOrderDetailScreen({
               amount={payment?.amount ?? order.agreedPrice}
               serviceName={resolvedServiceName}
               workerName={displayWorkerName}
-              initialMethod={payment?.method}
+              initialMethod={isUpfrontPayableStatus ? 'point' : payment?.method}
+              allowCash={!isUpfrontPayableStatus}
+              title={isUpfrontPayableStatus ? 'Thanh toán đơn hàng' : undefined}
+              subtitle={
+                isUpfrontPayableStatus
+                  ? 'Thanh toán trước bằng Ví HandyGo. Số tiền sẽ được giữ an toàn cho đến khi bạn nghiệm thu.'
+                  : undefined
+              }
               needsConfirmation={currentStatus === 'awaiting_customer_confirmation'}
               onConfirmCompletion={confirmCompletion}
               onResult={handlePaymentResult}
-              onClose={() => setIsPaymentOpen(false)}
+              onClose={handleClosePaymentModal}
             />
           )
         : null}
