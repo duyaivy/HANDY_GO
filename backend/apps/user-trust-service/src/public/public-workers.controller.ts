@@ -8,6 +8,7 @@ import {
   Query,
 } from '@nestjs/common';
 import { Public } from '@app/auth';
+import { ApiErrorResponseDto } from '@app/common';
 import {
   ApiOperation,
   ApiParam,
@@ -17,7 +18,9 @@ import {
 import { PublicWorkersService } from './public-workers.service.js';
 import { ListPublicServiceWorkersDto } from './dto/list-public-service-workers.dto.js';
 import { ListPublicWorkerReviewsDto } from './dto/list-public-worker-reviews.dto.js';
+import { ListPublicServiceReviewsDto } from './dto/list-public-service-reviews.dto.js';
 import { PublicServiceWorkerCountsDto } from './dto/public-service-worker-counts.dto.js';
+import { PublicServiceReviewsResponseDto } from './dto/public-service-review-response.dto.js';
 
 @ApiTags('Public Workers (Guest)')
 @Public()
@@ -53,6 +56,52 @@ export class PublicWorkersController {
     @Query() query: ListPublicServiceWorkersDto,
   ) {
     return this.publicWorkersService.listPublicWorkersByService(serviceId, query);
+  }
+
+  @Get('services/:serviceId/reviews')
+  @ApiOperation({
+    summary: 'Danh sách đánh giá công khai theo dịch vụ',
+    description:
+      'Tổng hợp đánh giá đã xuất bản của thợ đủ điều kiện từng thực hiện dịch vụ. Bộ lọc chỉ áp dụng cho danh sách và tổng số kết quả phân trang.',
+  })
+  @ApiParam({
+    name: 'serviceId',
+    description: 'UUID của dịch vụ',
+    format: 'uuid',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Lấy danh sách đánh giá thành công',
+    type: PublicServiceReviewsResponseDto,
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'serviceId hoặc bộ lọc không hợp lệ',
+    type: ApiErrorResponseDto,
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Không tìm thấy dịch vụ công khai',
+    type: ApiErrorResponseDto,
+  })
+  @ApiResponse({
+    status: 429,
+    description: 'Vượt quá giới hạn yêu cầu công khai',
+    type: ApiErrorResponseDto,
+  })
+  @ApiResponse({
+    status: 500,
+    description: 'Lỗi hệ thống',
+    type: ApiErrorResponseDto,
+  })
+  async listReviewsByService(
+    @Param('serviceId', new ParseUUIDPipe()) serviceId: string,
+    @Query() query: ListPublicServiceReviewsDto,
+  ): Promise<PublicServiceReviewsResponseDto> {
+    return this.publicWorkersService.listPublicReviewsByService(
+      serviceId,
+      query,
+    );
   }
 
   @Get('workers/:id')
