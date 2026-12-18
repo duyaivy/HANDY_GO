@@ -226,6 +226,30 @@ export function ServiceWorkersSection({
     minRating !== undefined ||
     sortOption !== "rating:desc" ||
     coords !== null;
+  const showResetButton = hasActiveFilters || locating;
+
+  useEffect(() => {
+    if (
+      !workersQuery.isSuccess ||
+      workersQuery.isPlaceholderData ||
+      workersQuery.isFetching
+    ) {
+      return;
+    }
+
+    const targetLastPage =
+      total <= 0 ? 1 : Math.max(1, pagination?.totalPages ?? 1);
+    if (page > targetLastPage) {
+      setPage(targetLastPage);
+    }
+  }, [
+    page,
+    pagination?.totalPages,
+    total,
+    workersQuery.isFetching,
+    workersQuery.isPlaceholderData,
+    workersQuery.isSuccess,
+  ]);
 
   const firstItem = total === 0 ? 0 : (page - 1) * WORKERS_PAGE_SIZE + 1;
   const lastItem = Math.min(page * WORKERS_PAGE_SIZE, total);
@@ -403,7 +427,7 @@ export function ServiceWorkersSection({
               />
             </div>
 
-            {hasActiveFilters && (
+            {showResetButton && (
               <button
                 type="button"
                 onClick={handleResetFilters}

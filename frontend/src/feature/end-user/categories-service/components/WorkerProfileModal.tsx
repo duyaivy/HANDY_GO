@@ -270,25 +270,6 @@ export function WorkerProfileModal({
     open && Boolean(workerId),
   );
 
-  useEffect(() => {
-    if (
-      pendingReviewScrollPageRef.current !== null &&
-      pendingReviewScrollPageRef.current === reviewPage &&
-      reviewsQuery.isSuccess &&
-      !reviewsQuery.isFetching
-    ) {
-      pendingReviewScrollPageRef.current = null;
-      const body = modalBodyRef.current;
-      const section = reviewsSectionRef.current;
-      if (body && section && typeof body.scrollTo === "function") {
-        body.scrollTo({
-          top: Math.max(0, section.offsetTop - 16),
-          behavior: "smooth",
-        });
-      }
-    }
-  }, [reviewPage, reviewsQuery.isFetching, reviewsQuery.isSuccess]);
-
   const handleCloseModal = () => {
     setShowAllServices(false);
     setServiceSearch("");
@@ -370,6 +351,57 @@ export function WorkerProfileModal({
   const reviewsTotalPages = Math.max(1, reviewsPagination?.totalPages ?? 1);
   const isUpdatingReviews = reviewsQuery.isFetching && !reviewsQuery.isPending;
   const reviewPageItems = getPaginationRange(reviewPage, reviewsTotalPages);
+
+  useEffect(() => {
+    if (
+      !reviewsQuery.isSuccess ||
+      reviewsQuery.isPlaceholderData ||
+      reviewsQuery.isFetching
+    ) {
+      return;
+    }
+
+    const targetLastPage =
+      reviewsTotal <= 0 ? 1 : Math.max(1, reviewsPagination?.totalPages ?? 1);
+    if (reviewPage > targetLastPage) {
+      if (pendingReviewScrollPageRef.current !== null) {
+        pendingReviewScrollPageRef.current = targetLastPage;
+      }
+      setReviewPage(targetLastPage);
+    }
+  }, [
+    reviewPage,
+    reviewsPagination?.totalPages,
+    reviewsQuery.isFetching,
+    reviewsQuery.isPlaceholderData,
+    reviewsQuery.isSuccess,
+    reviewsTotal,
+  ]);
+
+  useEffect(() => {
+    if (
+      pendingReviewScrollPageRef.current !== null &&
+      pendingReviewScrollPageRef.current === reviewPage &&
+      reviewsQuery.isSuccess &&
+      !reviewsQuery.isPlaceholderData &&
+      !reviewsQuery.isFetching
+    ) {
+      pendingReviewScrollPageRef.current = null;
+      const body = modalBodyRef.current;
+      const section = reviewsSectionRef.current;
+      if (body && section && typeof body.scrollTo === "function") {
+        body.scrollTo({
+          top: Math.max(0, section.offsetTop - 16),
+          behavior: "smooth",
+        });
+      }
+    }
+  }, [
+    reviewPage,
+    reviewsQuery.isFetching,
+    reviewsQuery.isPlaceholderData,
+    reviewsQuery.isSuccess,
+  ]);
 
   // Review API stats are global, even when the review list is filtered.
   // Keep the profile snapshot while a new filtered result is loading.

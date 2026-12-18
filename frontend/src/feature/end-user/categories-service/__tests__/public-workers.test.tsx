@@ -529,6 +529,301 @@ describe("ServiceWorkersSection", () => {
       }),
     ).toBe(false);
   });
+
+  it("auto-clamps worker page to last valid page or page 1 when totalPages shrinks while preserving filters and ignoring placeholder data (P2)", async () => {
+    const getCurrentPosition = vi.fn((success: PositionCallback) => {
+      success({
+        coords: { latitude: 10.7769, longitude: 106.7009 },
+      } as GeolocationPosition);
+    });
+    Object.defineProperty(navigator, "geolocation", {
+      configurable: true,
+      value: { getCurrentPosition },
+    });
+
+    let scenario: "three_pages" | "shrink_to_two" | "shrink_to_one" | "empty" =
+      "three_pages";
+    let holdPage3 = false;
+    let releasePage3!: (res: Response) => void;
+
+    mockFetch.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      const requestedPage = Number(url.searchParams.get("page") ?? 1);
+
+      if (requestedPage === 3 && holdPage3) {
+        return new Promise<Response>((resolve) => {
+          releasePage3 = resolve;
+        });
+      }
+
+      if (scenario === "three_pages") {
+        // Pretend cache on page 2 previously saw totalPages=2 while page 3 expands to 3,
+        // so we can verify placeholder data (totalPages=2) does not prematurely clamp page 3.
+        const reportedTotal = requestedPage === 2 ? 10 : 18;
+        const reportedPages = requestedPage === 2 ? 2 : 3;
+        return Response.json(
+          buildWorkersResponse([worker1Item], requestedPage, reportedTotal, reportedPages),
+        );
+      }
+
+      if (scenario === "shrink_to_two") {
+        return Response.json(
+          buildWorkersResponse(
+            requestedPage === 2 ? [worker2Item] : [],
+            requestedPage,
+            10,
+            2,
+          ),
+        );
+      }
+
+      if (scenario === "shrink_to_one") {
+        return Response.json(
+          buildWorkersResponse(
+            requestedPage === 1 ? [worker1Item] : [],
+            requestedPage,
+            4,
+            1,
+          ),
+        );
+      }
+
+      return Response.json(buildWorkersResponse([], requestedPage, 0, 0));
+    });
+
+    const { client } = renderWithQuery(
+      <ServiceWorkersSection serviceId={SERVICE_ID} onSelectWorker={vi.fn()} />,
+    );
+
+    expect(await screen.findByText("N*** V*** A***")).toBeInTheDocument();
+
+    // Activate minRating, sort, and geo filters (resets to page 1)
+    fireEvent.change(
+      screen.getByLabelText("Lọc theo điểm đánh giá tối thiểu"),
+      { target: { value: "4" } },
+    );
+    fireEvent.change(screen.getByLabelText("Sắp xếp danh sách thợ"), {
+      target: { value: "experience:desc" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Thợ phục vụ khu vực của tôi" }),
+    );
+    expect(
+      await screen.findByText("Đang lọc theo khu vực của bạn"),
+    ).toBeInTheDocument();
+
+    // Wait until geo+filtered page 1 fetch settles so pagination buttons are enabled
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Trang 2" })).toBeEnabled();
+    });
+
+    // Navigate to page 2 (response reports totalPages=2), then back to page 1 (reports totalPages=3)
+    fireEvent.click(screen.getByRole("button", { name: "Trang 2" }));
+    await waitFor(() => {
+      const lastUrl = new URL(String(mockFetch.mock.calls.at(-1)?.[0]));
+      expect(lastUrl.searchParams.get("page")).toBe("2");
+      expect(screen.getByRole("button", { name: "Trang 1" })).toBeEnabled();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Trang 1" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Trang 3" }),
+      ).toBeEnabled();
+    });
+
+    // Now hold page 3 while placeholder data is active from page 1
+    holdPage3 = true;
+
+    // Now click Trang 3 -> fetch for page 3 is in-flight with placeholderData from page 1.
+    // Even if cache/placeholder differs, page 3 must NOT clamp until real page 3 responds.
+    fireEvent.click(screen.getByRole("button", { name: "Trang 3" }));
+    await waitFor(() => {
+      const lastUrl = new URL(String(mockFetch.mock.calls.at(-1)?.[0]));
+      expect(lastUrl.searchParams.get("page")).toBe("3");
+    });
+    expect(
+      screen.getByRole("button", { name: "Trang 3" }),
+    ).toHaveAttribute("aria-current", "page");
+
+    holdPage3 = false;
+    await act(async () => {
+      releasePage3(Response.json(buildWorkersResponse([worker1Item], 3, 18, 3)));
+    });
+    expect(
+      await screen.findByText("Hiển thị 13–18 / 18 thợ"),
+    ).toBeInTheDocument();
+
+    // 1) List shrinks from 3 pages to 2 pages -> clamps page 3 -> page 2 & preserves all filters
+    scenario = "shrink_to_two";
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["public-service-workers"] });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Hiển thị 7–10 / 10 thợ")).toBeInTheDocument();
+      expect(screen.getByText("T*** T*** B***")).toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole("button", { name: "Trang 2" }),
+    ).toHaveAttribute("aria-current", "page");
+
+    const clampedUrl = new URL(String(mockFetch.mock.calls.at(-1)?.[0]));
+    expect(clampedUrl.searchParams.get("page")).toBe("2");
+    expect(clampedUrl.searchParams.get("minRating")).toBe("4");
+    expect(clampedUrl.searchParams.get("sortBy")).toBe("experience");
+    expect(clampedUrl.searchParams.get("latitude")).toBe("10.7769");
+    expect(clampedUrl.searchParams.get("longitude")).toBe("106.7009");
+
+    // 2) List shrinks further to 1 page -> clamps page 2 -> page 1 & hides pagination bar
+    scenario = "shrink_to_one";
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["public-service-workers"] });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("N*** V*** A***")).toBeInTheDocument();
+      expect(
+        screen.queryByRole("navigation", { name: "Phân trang danh sách thợ" }),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      new URL(String(mockFetch.mock.calls.at(-1)?.[0])).searchParams.get("page"),
+    ).toBe("1");
+
+    // 3) Move back to three_pages page 2, then shrink to 0 results -> resets page to 1 & keeps filters
+    scenario = "three_pages";
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["public-service-workers"] });
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Trang 2" }));
+    await waitFor(() => {
+      expect(
+        new URL(String(mockFetch.mock.calls.at(-1)?.[0])).searchParams.get("page"),
+      ).toBe("2");
+    });
+
+    scenario = "empty";
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["public-service-workers"] });
+    });
+
+    expect(
+      await screen.findByText("Không tìm thấy thợ phù hợp với bộ lọc hiện tại."),
+    ).toBeInTheDocument();
+    const emptyFinalUrl = new URL(String(mockFetch.mock.calls.at(-1)?.[0]));
+    expect(emptyFinalUrl.searchParams.get("page")).toBe("1");
+    expect(emptyFinalUrl.searchParams.get("minRating")).toBe("4");
+    expect(emptyFinalUrl.searchParams.get("latitude")).toBe("10.7769");
+  });
+
+  it("shows Đặt lại while locating with no other filters, cancels pending geolocation cleanly, and allows fresh locating (P3)", async () => {
+    const callbacks: Array<{
+      success: PositionCallback;
+      error?: PositionErrorCallback | null;
+    }> = [];
+    const getCurrentPosition = vi.fn(
+      (success: PositionCallback, error?: PositionErrorCallback | null) => {
+        callbacks.push({ success, error });
+      },
+    );
+    Object.defineProperty(navigator, "geolocation", {
+      configurable: true,
+      value: { getCurrentPosition },
+    });
+
+    mockFetch.mockImplementation(async () =>
+      Response.json(buildWorkersResponse([worker1Item], 1, 1, 1)),
+    );
+
+    renderWithQuery(
+      <ServiceWorkersSection serviceId={SERVICE_ID} onSelectWorker={vi.fn()} />,
+    );
+    expect(await screen.findByText("N*** V*** A***")).toBeInTheDocument();
+
+    // Initially no filters active -> Đặt lại hidden
+    expect(
+      screen.queryByRole("button", { name: "Đặt lại" }),
+    ).not.toBeInTheDocument();
+
+    // Click geolocation alone -> locating starts and Đặt lại immediately appears
+    fireEvent.click(
+      screen.getByRole("button", { name: "Thợ phục vụ khu vực của tôi" }),
+    );
+    expect(
+      screen.getByRole("button", { name: /Đang xác định/i }),
+    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Đặt lại" })).toBeInTheDocument();
+    expect(callbacks).toHaveLength(1);
+
+    // Click Đặt lại while pending -> button returns to initial state & Đặt lại hides
+    fireEvent.click(screen.getByRole("button", { name: "Đặt lại" }));
+    const geoBtn = screen.getByRole("button", {
+      name: "Thợ phục vụ khu vực của tôi",
+    });
+    expect(geoBtn).toBeEnabled();
+    expect(
+      screen.queryByRole("button", { name: "Đặt lại" }),
+    ).not.toBeInTheDocument();
+
+    // Stale success from cancelled request 1 must be ignored
+    await act(async () => {
+      callbacks[0].success({
+        coords: { latitude: 10.111, longitude: 106.111 },
+      } as GeolocationPosition);
+    });
+    expect(
+      screen.queryByText("Đang lọc theo khu vực của bạn"),
+    ).not.toBeInTheDocument();
+
+    // Start request 2 -> reset -> stale error from request 2 must also be ignored
+    fireEvent.click(geoBtn);
+    expect(callbacks).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Đặt lại" }));
+    await act(async () => {
+      callbacks[1].error?.({
+        code: 1,
+        message: "Denied",
+        PERMISSION_DENIED: 1,
+        POSITION_UNAVAILABLE: 2,
+        TIMEOUT: 3,
+      } as GeolocationPositionError);
+    });
+    expect(
+      screen.queryByText(/Không thể truy cập vị trí hiện tại/i),
+    ).not.toBeInTheDocument();
+
+    // Any queries after reset must not include stale coordinates
+    fireEvent.change(
+      screen.getByLabelText("Lọc theo điểm đánh giá tối thiểu"),
+      { target: { value: "4" } },
+    );
+    await waitFor(() => {
+      const latestUrl = new URL(String(mockFetch.mock.calls.at(-1)?.[0]));
+      expect(latestUrl.searchParams.get("minRating")).toBe("4");
+      expect(latestUrl.searchParams.get("latitude")).toBeNull();
+      expect(latestUrl.searchParams.get("longitude")).toBeNull();
+    });
+
+    // Request 3 succeeds normally after reset
+    fireEvent.click(
+      screen.getByRole("button", { name: "Thợ phục vụ khu vực của tôi" }),
+    );
+    expect(callbacks).toHaveLength(3);
+    await act(async () => {
+      callbacks[2].success({
+        coords: { latitude: 10.888, longitude: 106.888 },
+      } as GeolocationPosition);
+    });
+    expect(
+      await screen.findByText("Đang lọc theo khu vực của bạn"),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      const latestUrl = new URL(String(mockFetch.mock.calls.at(-1)?.[0]));
+      expect(latestUrl.searchParams.get("latitude")).toBe("10.888");
+      expect(latestUrl.searchParams.get("longitude")).toBe("106.888");
+    });
+  });
 });
 
 describe("WorkerProfileModal", () => {
@@ -1054,6 +1349,207 @@ describe("WorkerProfileModal", () => {
 
     expect(
       await screen.findByText("Không thể tải danh sách đánh giá."),
+    ).toBeInTheDocument();
+  });
+
+  it("auto-clamps reviewPage to last valid page or 1 when moderated, preserves filters/scroll, ignores placeholder data, and avoids request loops (P2)", async () => {
+    let reviewScenario: "three_pages" | "shrink_to_two" | "empty_filtered" =
+      "three_pages";
+    let holdPage3 = false;
+    let releasePage3!: (res: Response) => void;
+
+    mockFetch.mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith(`/public/workers/${WORKER_1_ID}`)) {
+        return Response.json({
+          statusCode: 200,
+          message: "OK",
+          data: sampleProfile,
+        });
+      }
+      if (url.pathname.endsWith("/reviews")) {
+        const page = Number(url.searchParams.get("page") ?? 1);
+        if (page === 3 && holdPage3) {
+          return new Promise<Response>((resolve) => {
+            releasePage3 = resolve;
+          });
+        }
+        if (reviewScenario === "three_pages") {
+          const total = page === 2 ? 8 : 14;
+          const totalPages = page === 2 ? 2 : 3;
+          return Response.json({
+            ...sampleReviewsResponse,
+            data: sampleReviewsResponse.data.map((r) => ({
+              ...r,
+              id: `${r.id}-p${page}`,
+              comment: `Đánh giá trang ${page}`,
+            })),
+            pagination: { page, limit: 5, total, totalPages },
+          });
+        }
+        if (reviewScenario === "shrink_to_two") {
+          return Response.json({
+            ...sampleReviewsResponse,
+            data:
+              page <= 2
+                ? sampleReviewsResponse.data.map((r) => ({
+                    ...r,
+                    id: `${r.id}-shrunk-p${page}`,
+                    comment: `Đánh giá rút gọn trang ${page}`,
+                  }))
+                : [],
+            pagination: { page, limit: 5, total: 9, totalPages: 2 },
+          });
+        }
+        return Response.json({
+          ...sampleReviewsResponse,
+          data: [],
+          pagination: { page, limit: 5, total: 0, totalPages: 0 },
+        });
+      }
+      return Response.json({ message: "Not found" }, { status: 404 });
+    });
+
+    const { client } = renderWithQuery(
+      <WorkerProfileModal
+        workerId={WORKER_1_ID}
+        currentServiceId={SERVICE_ID}
+        currentServiceName="Vệ sinh máy lạnh"
+        open
+        onClose={vi.fn()}
+      />,
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("Đánh giá trang 1")).toBeInTheDocument();
+
+    // Apply rating filter, service filter, and sort order
+    fireEvent.click(within(dialog).getByRole("button", { name: "5 sao" }));
+    fireEvent.change(within(dialog).getByLabelText("Lọc đánh giá theo dịch vụ"), {
+      target: { value: OTHER_SERVICE_ID },
+    });
+    fireEvent.change(within(dialog).getByLabelText("Sắp xếp đánh giá"), {
+      target: { value: "highest_rating" },
+    });
+    await waitFor(() => {
+      const latestUrl = new URL(
+        String(
+          mockFetch.mock.calls
+            .filter(([u]) => String(u).includes("/reviews"))
+            .at(-1)?.[0],
+        ),
+      );
+      expect(latestUrl.searchParams.get("rating")).toBe("5");
+      expect(latestUrl.searchParams.get("serviceId")).toBe(OTHER_SERVICE_ID);
+      expect(latestUrl.searchParams.get("sortBy")).toBe("highest_rating");
+      expect(
+        within(dialog).getByRole("button", { name: "Trang đánh giá 3" }),
+      ).toBeEnabled();
+    });
+
+    // Attach modal scroll spy & paginate to page 3 while holding response
+    const modalScrollContainer = dialog.querySelector(
+      ".overflow-y-auto",
+    ) as HTMLElement | null;
+    const modalScrollSpy = vi.fn();
+    if (modalScrollContainer) {
+      modalScrollContainer.scrollTo = modalScrollSpy;
+    }
+
+    holdPage3 = true;
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Trang đánh giá 3" }),
+    );
+    await waitFor(() => {
+      const latestUrl = new URL(
+        String(
+          mockFetch.mock.calls
+            .filter(([u]) => String(u).includes("/reviews"))
+            .at(-1)?.[0],
+        ),
+      );
+      expect(latestUrl.searchParams.get("page")).toBe("3");
+    });
+
+    // While waiting on page 3 (with placeholder data from page 1), page must stay 3
+    expect(
+      within(dialog).getByRole("button", { name: "Trang đánh giá 3" }),
+    ).toHaveAttribute("aria-current", "page");
+
+    holdPage3 = false;
+    await act(async () => {
+      releasePage3(
+        Response.json({
+          ...sampleReviewsResponse,
+          data: sampleReviewsResponse.data.map((r) => ({
+            ...r,
+            id: `${r.id}-p3`,
+            comment: "Đánh giá trang 3",
+          })),
+          pagination: { page: 3, limit: 5, total: 14, totalPages: 3 },
+        }),
+      );
+    });
+    expect(await within(dialog).findByText("Đánh giá trang 3")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(modalScrollSpy).toHaveBeenCalled();
+    });
+
+    // 1) Admin moderates reviews -> shrinks to 2 pages -> clamps page 3 -> page 2 without loops
+    reviewScenario = "shrink_to_two";
+    const callsBeforeShrink = mockFetch.mock.calls.filter(([u]) =>
+      String(u).includes("/reviews"),
+    ).length;
+
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["public-worker-reviews"] });
+    });
+
+    expect(
+      await within(dialog).findByText("Đánh giá rút gọn trang 2"),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText("Trang 2 / 2")).toBeInTheDocument();
+
+    const callsAfterShrink = mockFetch.mock.calls.filter(([u]) =>
+      String(u).includes("/reviews"),
+    );
+    // Expected: 1 refetch for page 3 + 1 fetch for clamped page 2 = +2 calls (no extra loop)
+    expect(callsAfterShrink.length).toBe(callsBeforeShrink + 2);
+    const clampedReviewUrl = new URL(String(callsAfterShrink.at(-1)?.[0]));
+    expect(clampedReviewUrl.searchParams.get("page")).toBe("2");
+    expect(clampedReviewUrl.searchParams.get("rating")).toBe("5");
+    expect(clampedReviewUrl.searchParams.get("serviceId")).toBe(OTHER_SERVICE_ID);
+    expect(clampedReviewUrl.searchParams.get("sortBy")).toBe("highest_rating");
+
+    // 2) Filtered reviews drop to 0 while worker still has global ratings -> clamps page 2 -> 1 cleanly
+    reviewScenario = "empty_filtered";
+    const callsBeforeEmpty = callsAfterShrink.length;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["public-worker-reviews"] });
+    });
+
+    await waitFor(() => {
+      const currentReviewCalls = mockFetch.mock.calls.filter(([u]) =>
+        String(u).includes("/reviews"),
+      );
+      expect(currentReviewCalls.length).toBe(callsBeforeEmpty + 2);
+      expect(
+        within(dialog).getByText(
+          "Chưa có đánh giá nào phù hợp với bộ lọc hiện tại.",
+        ),
+      ).toBeInTheDocument();
+    });
+    const callsAfterEmpty = mockFetch.mock.calls.filter(([u]) =>
+      String(u).includes("/reviews"),
+    );
+    expect(callsAfterEmpty.length).toBe(callsBeforeEmpty + 2);
+    const emptyReviewUrl = new URL(String(callsAfterEmpty.at(-1)?.[0]));
+    expect(emptyReviewUrl.searchParams.get("page")).toBe("1");
+    expect(emptyReviewUrl.searchParams.get("rating")).toBe("5");
+    expect(emptyReviewUrl.searchParams.get("serviceId")).toBe(OTHER_SERVICE_ID);
+    expect(emptyReviewUrl.searchParams.get("sortBy")).toBe("highest_rating");
+    expect(
+      within(dialog).getByRole("group", { name: "Phân bố đánh giá tổng quan" }),
     ).toBeInTheDocument();
   });
 });
