@@ -5,6 +5,7 @@ export const walletQueryKeys = {
   withdrawals: () => [...walletQueryKeys.all, 'withdrawals'] as const,
   banks: () => [...walletQueryKeys.all, 'bank-accounts'] as const,
   workerFinancials: (userId: string | null) => [...walletQueryKeys.all, 'worker-financials', userId] as const,
+  workerEscrowSummary: (userId: string | null) => [...walletQueryKeys.all, 'worker-escrow-summary', userId] as const,
   workerCashPayments: (userId: string | null) => [...walletQueryKeys.all, 'worker-cash-payments', userId] as const,
   me: () => [...walletQueryKeys.all, 'me'] as const,
   paymentByOrder: (orderId: string) => [...walletQueryKeys.all, 'payment-by-order', orderId] as const,

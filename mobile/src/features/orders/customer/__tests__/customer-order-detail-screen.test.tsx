@@ -1269,11 +1269,12 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
   });
 
   describe('upfront payment before worker starts (HG-99)', () => {
-    it('shows upfront pay button on created unpaid order, hides cash in modal, and pays via wallet without confirming completion', async () => {
+    it('shows upfront pay button on created unpaid upfront_escrow order, hides cash in modal, and pays via wallet without confirming completion', async () => {
       const createdUnpaidOrder = {
         ...baseOrder,
         status: 'created',
         paymentState: 'unpaid',
+        paymentFlow: 'upfront_escrow',
       };
       jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
         data: createdUnpaidOrder,
@@ -1320,11 +1321,42 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
       expect(confirmSpy).not.toHaveBeenCalled();
     });
 
-    it('shows retry label when confirmed order has failed payment state', async () => {
+    it.each(['created', 'confirmed'] as const)(
+      'hides upfront pay CTA and ignores action=pay for legacy_postpaid order in %s status',
+      async (status) => {
+        jest.mocked(useLocalSearchParams).mockReturnValue({ id: 'ord-test-001', action: 'pay' });
+        const legacyOrder = {
+          ...baseOrder,
+          status,
+          paymentState: 'unpaid',
+          paymentFlow: 'legacy_postpaid',
+        };
+        jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
+          data: legacyOrder,
+          statusCode: 200,
+          message: 'OK',
+        } as any);
+
+        try {
+          render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
+
+          await screen.findByTestId('customer-cancel-order-btn');
+          expect(screen.queryByTestId('customer-pay-upfront-btn')).toBeNull();
+          expect(screen.queryByTestId('payment-card-helper-text')).toBeNull();
+          expect(screen.queryByTestId('order-payment-modal')).toBeNull();
+        }
+        finally {
+          jest.mocked(useLocalSearchParams).mockReturnValue({ id: 'ord-test-001' });
+        }
+      },
+    );
+
+    it('shows retry label when confirmed upfront_escrow order has failed payment state', async () => {
       const confirmedFailedOrder = {
         ...baseOrder,
         status: 'confirmed',
         paymentState: 'failed',
+        paymentFlow: 'upfront_escrow',
       };
       jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
         data: confirmedFailedOrder,
@@ -1343,11 +1375,12 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
       expect(payBtn).toHaveTextContent('Thử thanh toán lại');
     });
 
-    it('hides upfront pay button when created/confirmed order is already paid', async () => {
+    it('hides upfront pay button when created/confirmed upfront_escrow order is already paid', async () => {
       const confirmedPaidOrder = {
         ...baseOrder,
         status: 'confirmed',
         paymentState: 'paid',
+        paymentFlow: 'upfront_escrow',
       };
       jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
         data: confirmedPaidOrder,
@@ -1377,6 +1410,7 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
         ...baseOrder,
         status: 'created',
         paymentState: 'pending',
+        paymentFlow: 'upfront_escrow',
       };
       jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
         data: createdPendingOrder,
@@ -1396,12 +1430,13 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
       expect(screen.queryByTestId('customer-pay-upfront-btn')).toBeNull();
     });
 
-    it('auto-opens upfront payment modal when navigated with action=pay param', async () => {
+    it('auto-opens upfront payment modal when navigated with action=pay param for upfront_escrow order', async () => {
       jest.mocked(useLocalSearchParams).mockReturnValue({ id: 'ord-test-001', action: 'pay' });
       const createdUnpaidOrder = {
         ...baseOrder,
         status: 'created',
         paymentState: 'unpaid',
+        paymentFlow: 'upfront_escrow',
       };
       jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
         data: createdUnpaidOrder,
@@ -1431,6 +1466,7 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
         ...baseOrder,
         status: 'awaiting_customer_confirmation',
         paymentState: 'paid',
+        paymentFlow: 'upfront_escrow',
       };
       jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
         data: awaitingPaidOrder,

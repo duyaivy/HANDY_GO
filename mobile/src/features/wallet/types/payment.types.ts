@@ -90,3 +90,11 @@ export type CreateOrderPaymentPayload = {
   method: PaymentMethod;
   expectedAmount?: string;
 };
+
+export type WorkerEscrowSummary = {
+  pendingSettlement: string;
+  heldAmount: string;
+  frozenDisputeAmount: string;
+  pendingCount: number;
+  frozenDisputeCount: number;
+};

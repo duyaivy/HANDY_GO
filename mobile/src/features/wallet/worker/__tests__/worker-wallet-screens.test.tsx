@@ -19,7 +19,7 @@ jest.mock('expo-crypto', () => ({ randomUUID: () => 'withdraw-key' }));
 jest.mock('@/stores/use-auth-store', () => ({ useAuthStore: { use: { user: () => ({ id: 'worker-1' }) } } }));
 jest.mock('@/services/storage/storage-service', () => ({ StorageService: { getItem: (key: string) => mockStored.get(key) ?? null, setItem: (key: string, value: unknown) => mockStored.set(key, value), removeItem: (key: string) => mockStored.delete(key) } }));
 jest.mock('../../api/wallet.api', () => ({ WalletApi: { getMyWallet: jest.fn(), getBankAccounts: jest.fn(), addBankAccount: jest.fn(), getMyWithdrawals: jest.fn(), createWithdrawal: jest.fn(), cancelWithdrawal: jest.fn(), getMyTransactions: jest.fn() } }));
-jest.mock('../../api/payment.api', () => ({ PaymentApi: { getMyPayments: jest.fn() } }));
+jest.mock('../../api/payment.api', () => ({ PaymentApi: { getMyPayments: jest.fn(), getMyEscrowSummary: jest.fn() } }));
 beforeEach(() => {
   jest.clearAllMocks();
   mockStored.clear();
@@ -29,6 +29,7 @@ beforeEach(() => {
   jest.mocked(WalletApi.createWithdrawal).mockResolvedValue(response(withdrawal));
   jest.mocked(WalletApi.getMyTransactions).mockResolvedValue(response({ items: [], page: 1, limit: 100, total: 0, totalPages: 0 }));
   jest.mocked(PaymentApi.getMyPayments).mockResolvedValue(response({ items: [], page: 1, limit: 100, total: 0, totalPages: 0 }));
+  jest.mocked(PaymentApi.getMyEscrowSummary).mockResolvedValue(response({ pendingSettlement: '0', heldAmount: '0', frozenDisputeAmount: '0', pendingCount: 0, frozenDisputeCount: 0 }));
 });
 it('validates min/max against backend available balance and supports withdrawing all', async () => {
   render(<WorkerWithdrawScreen />);
@@ -143,43 +144,105 @@ it.each(['processing', 'succeeded', 'failed', 'cancelled', 'needs_review'] as co
 });
 
 it('displays pending escrow settlement amount on WorkerWalletScreen and WorkerBalanceScreen', async () => {
-  jest.mocked(PaymentApi.getMyPayments).mockResolvedValue(response({
-    items: [
-      {
-        ...workerPayment,
-        id: 'escrow-pay-1',
-        orderId: 'order-escrow-1',
-        method: 'point',
-        status: 'succeeded',
-        amount: '500000',
-        platformFee: '50000',
-        workerEarning: '450000',
-        paidAt: new Date().toISOString(),
-        orderCompletedAt: new Date().toISOString(),
-        escrowStatus: 'held',
-        settlement: {
-          status: 'pending',
-          grossAmount: '500000',
-          platformFee: '50000',
-          workerEarning: '450000',
-          releaseAt: new Date(Date.now() + 36 * 3600 * 1000).toISOString(),
-          settledAt: null,
-          disputeFrozenAt: null,
-        },
-      },
-    ],
-    page: 1,
-    limit: 100,
-    total: 1,
-    totalPages: 1,
+  jest.mocked(PaymentApi.getMyEscrowSummary).mockResolvedValue(response({
+    pendingSettlement: '450000',
+    heldAmount: '450000',
+    frozenDisputeAmount: '0',
+    pendingCount: 1,
+    frozenDisputeCount: 0,
   }));
 
   const view = render(<WorkerWalletScreen />);
-  expect(await screen.findByTestId('worker-wallet-pending-settlement')).toHaveTextContent('Đang chờ giải ngân: 450.000 đ');
+  await waitFor(() => {
+    expect(screen.getByTestId('worker-wallet-pending-settlement')).toHaveTextContent('Đang chờ giải ngân: 450.000 đ');
+  });
   fireEvent.press(screen.getByTestId('worker-wallet-privacy-btn'));
   expect(screen.getByTestId('worker-wallet-pending-settlement')).toHaveTextContent('Đang chờ giải ngân: ••••••');
   view.unmount();
 
   render(<WorkerBalanceScreen />);
-  expect(await screen.findByTestId('worker-balance-pending-settlement')).toHaveTextContent('Đang chờ giải ngân: 450.000 đ');
+  await waitFor(() => {
+    expect(screen.getByTestId('worker-balance-pending-settlement')).toHaveTextContent('Đang chờ giải ngân: 450.000 đ');
+  });
+});
+
+it('keeps displaying backend aggregated pending escrow on both Wallet and Balance screens when history spans multiple pages', async () => {
+  const payments = Array.from({ length: 100 }, (_, index) => ({ ...workerPayment, id: `payment-${index}` }));
+  const transactions = Array.from({ length: 100 }, (_, index) => ({
+    id: `tx-${index}`,
+    type: 'topup' as const,
+    amount: '10000',
+    status: 'completed' as const,
+    referenceId: null,
+    description: null,
+    createdAt: '2026-11-20',
+  }));
+  jest.mocked(PaymentApi.getMyPayments).mockResolvedValue(response({ items: payments, page: 1, limit: 100, total: 150, totalPages: 2 }));
+  jest.mocked(WalletApi.getMyTransactions).mockResolvedValue(response({ items: transactions, page: 1, limit: 100, total: 150, totalPages: 2 }));
+  jest.mocked(PaymentApi.getMyEscrowSummary).mockResolvedValue(response({
+    pendingSettlement: '725000',
+    heldAmount: '525000',
+    frozenDisputeAmount: '200000',
+    pendingCount: 2,
+    frozenDisputeCount: 1,
+  }));
+
+  const view = render(<WorkerWalletScreen />);
+  await screen.findByTestId('worker-financials-unavailable');
+  expect(screen.getByTestId('worker-wallet-pending-settlement')).toHaveTextContent('Đang chờ giải ngân: 725.000 đ');
+  view.unmount();
+
+  render(<WorkerBalanceScreen />);
+  await screen.findByTestId('worker-financials-unavailable');
+  expect(screen.getByTestId('worker-balance-pending-settlement')).toHaveTextContent('Đang chờ giải ngân: 725.000 đ');
+});
+
+it('shows indeterminate pending escrow status instead of silently hiding it when history spans multiple pages and escrow summary fails', async () => {
+  const payments = Array.from({ length: 100 }, (_, index) => ({ ...workerPayment, id: `payment-${index}` }));
+  const transactions = Array.from({ length: 100 }, (_, index) => ({
+    id: `tx-${index}`,
+    type: 'topup' as const,
+    amount: '10000',
+    status: 'completed' as const,
+    referenceId: null,
+    description: null,
+    createdAt: '2026-11-20',
+  }));
+  jest.mocked(PaymentApi.getMyPayments).mockResolvedValue(response({ items: payments, page: 1, limit: 100, total: 150, totalPages: 2 }));
+  jest.mocked(WalletApi.getMyTransactions).mockResolvedValue(response({ items: transactions, page: 1, limit: 100, total: 150, totalPages: 2 }));
+  jest.mocked(PaymentApi.getMyEscrowSummary).mockRejectedValue(new ApiError('SERVER_ERROR', 'Unavailable', { statusCode: 503 }));
+
+  const view = render(<WorkerWalletScreen />);
+  await screen.findByTestId('worker-financials-unavailable');
+  await waitFor(() => {
+    expect(screen.getByTestId('worker-wallet-pending-settlement')).toHaveTextContent('Đang chờ giải ngân: Chưa xác định');
+  });
+  view.unmount();
+
+  render(<WorkerBalanceScreen />);
+  await screen.findByTestId('worker-financials-unavailable');
+  await waitFor(() => {
+    expect(screen.getByTestId('worker-balance-pending-settlement')).toHaveTextContent('Đang chờ giải ngân: Chưa xác định');
+  });
+});
+
+it('shows loading status for pending escrow before escrow summary resolves', async () => {
+  let resolveEscrow!: (value: any) => void;
+  jest.mocked(PaymentApi.getMyEscrowSummary).mockReturnValue(new Promise((resolve) => {
+    resolveEscrow = resolve;
+  }));
+
+  render(<WorkerWalletScreen />);
+  expect(await screen.findByTestId('worker-wallet-pending-settlement')).toHaveTextContent('Đang chờ giải ngân: Đang tải...');
+
+  resolveEscrow(response({
+    pendingSettlement: '300000',
+    heldAmount: '300000',
+    frozenDisputeAmount: '0',
+    pendingCount: 1,
+    frozenDisputeCount: 0,
+  }));
+  await waitFor(() => {
+    expect(screen.getByTestId('worker-wallet-pending-settlement')).toHaveTextContent('Đang chờ giải ngân: 300.000 đ');
+  });
 });

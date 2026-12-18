@@ -18,6 +18,7 @@ import { RouteNames } from '@/constants/route-names';
 import { isSpecificServiceName, KNOWN_SERVICES_BY_ID, resolveServiceName } from '@/constants/services';
 import { useCustomerOrders } from '../../hooks/use-customer-orders';
 import { canCreateOrderReview, useOrderReview } from '../../hooks/use-order-review';
+import { needsUpfrontOrderPayment } from '../../utils/order-payment-flow';
 
 export const ACTIVITY_FILTER_TABS = [
   'Searching',
@@ -567,8 +568,7 @@ export function CustomerOrdersScreen({
             )}
             {orders.map((ord: Order) => {
               const badge = getStatusBadge(ord.status, ord.createdAt);
-              const needsUpfrontPayment = (ord.status === 'created' || ord.status === 'confirmed')
-                && (ord.paymentState === 'unpaid' || ord.paymentState === 'pending' || ord.paymentState === 'failed');
+              const needsUpfrontPayment = needsUpfrontOrderPayment(ord);
               return (
                 <View
                   key={ord.id}

@@ -313,4 +313,74 @@ describe('PaymentQueryService', () => {
       ],
     });
   });
+
+  it('aggregates worker pending escrow total directly from settlements independent of pagination', async () => {
+    const aggregate = vi
+      .fn()
+      .mockResolvedValueOnce({ _sum: { workerEarning: 950000n }, _count: { _all: 3 } })
+      .mockResolvedValueOnce({ _sum: { workerEarning: 250000n }, _count: { _all: 1 } });
+    const client = {
+      paymentSettlement: { aggregate },
+      $transaction: (queries: Promise<unknown>[]) => Promise.all(queries),
+    };
+    const service = new PaymentQueryService({ client } as never);
+
+    const summary = await service.getWorkerEscrowSummary('worker-1');
+
+    expect(aggregate).toHaveBeenCalledTimes(2);
+    expect(aggregate).toHaveBeenNthCalledWith(1, {
+      where: {
+        status: { in: ['pending', 'processing', 'failed'] },
+        payment: {
+          workerUserId: 'worker-1',
+          method: 'point',
+          status: { in: ['succeeded', 'partially_refunded'] },
+        },
+      },
+      _sum: { workerEarning: true },
+      _count: { _all: true },
+    });
+    expect(aggregate).toHaveBeenNthCalledWith(2, {
+      where: {
+        status: { in: ['pending', 'processing', 'failed'] },
+        payment: {
+          workerUserId: 'worker-1',
+          method: 'point',
+          status: { in: ['succeeded', 'partially_refunded'] },
+        },
+        disputeFrozenAt: { not: null },
+      },
+      _sum: { workerEarning: true },
+      _count: { _all: true },
+    });
+    expect(summary).toEqual({
+      pendingSettlement: '950000',
+      heldAmount: '700000',
+      frozenDisputeAmount: '250000',
+      pendingCount: 3,
+      frozenDisputeCount: 1,
+    });
+  });
+
+  it('returns zero totals when worker has no pending escrow settlements', async () => {
+    const aggregate = vi
+      .fn()
+      .mockResolvedValueOnce({ _sum: { workerEarning: null }, _count: { _all: 0 } })
+      .mockResolvedValueOnce({ _sum: { workerEarning: null }, _count: { _all: 0 } });
+    const client = {
+      paymentSettlement: { aggregate },
+      $transaction: (queries: Promise<unknown>[]) => Promise.all(queries),
+    };
+    const service = new PaymentQueryService({ client } as never);
+
+    const summary = await service.getWorkerEscrowSummary('worker-empty');
+
+    expect(summary).toEqual({
+      pendingSettlement: '0',
+      heldAmount: '0',
+      frozenDisputeAmount: '0',
+      pendingCount: 0,
+      frozenDisputeCount: 0,
+    });
+  });
 });

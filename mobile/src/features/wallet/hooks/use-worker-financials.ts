@@ -8,6 +8,52 @@ import { walletQueryKeys } from './wallet-query-keys';
 const RECENT_TRANSACTIONS_LIMIT = 5;
 const PREVIEW_PAGE_LIMIT = 100;
 
+export type PendingSettlementState
+  = | { status: 'loading'; amount: null }
+    | { status: 'ready'; amount: string }
+    | { status: 'unavailable'; amount: null };
+
+export function useWorkerEscrowSummary() {
+  const userId = useAuthStore.use.user()?.id ?? null;
+  const query = useQuery({
+    queryKey: walletQueryKeys.workerEscrowSummary(userId),
+    enabled: Boolean(userId),
+    staleTime: 60_000,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      if (!userId)
+        throw new Error('Vui lòng đăng nhập để xem thu nhập.');
+      if (typeof PaymentApi.getMyEscrowSummary !== 'function')
+        throw new Error('Escrow summary endpoint unavailable');
+      const res = await PaymentApi.getMyEscrowSummary(signal);
+      if (signal.aborted)
+        throw new Error('Request cancelled');
+      const pendingSettlement = res?.data?.pendingSettlement;
+      if (typeof pendingSettlement !== 'string' || !/^\d+$/.test(pendingSettlement))
+        throw new Error('Dữ liệu chờ giải ngân không hợp lệ.');
+      return res.data;
+    },
+  });
+  return { ...query, isAuthenticated: Boolean(userId) };
+}
+
+export function resolvePendingSettlementState(
+  escrowQuery: Pick<ReturnType<typeof useWorkerEscrowSummary>, 'data' | 'isPending' | 'isAuthenticated'>,
+  financialsQuery: Pick<ReturnType<typeof useWorkerFinancials>, 'data' | 'isPending'>,
+): PendingSettlementState {
+  if (!escrowQuery.isAuthenticated)
+    return { status: 'unavailable', amount: null };
+  if (escrowQuery.data)
+    return { status: 'ready', amount: escrowQuery.data.pendingSettlement };
+  if (escrowQuery.isPending)
+    return { status: 'loading', amount: null };
+  if (financialsQuery.data?.summary)
+    return { status: 'ready', amount: financialsQuery.data.summary.pendingSettlement };
+  if (financialsQuery.isPending)
+    return { status: 'loading', amount: null };
+  return { status: 'unavailable', amount: null };
+}
+
 export function useWorkerFinancials() {
   const userId = useAuthStore.use.user()?.id ?? null;
   const query = useQuery({

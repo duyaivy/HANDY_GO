@@ -1,3 +1,4 @@
+import type { PendingSettlementState } from '../../hooks/use-worker-financials';
 import type { WalletData } from '../../types/wallet.types';
 import { useState } from 'react';
 import { Pressable, View } from 'react-native';
@@ -7,7 +8,7 @@ import { StorageKeys } from '@/constants/storage-keys';
 import { StorageService } from '@/services/storage/storage-service';
 import { formatPointsToVND } from '../../utils/formatters';
 
-type Props = { wallet: WalletData; pendingSettlement?: string | null; onWithdraw: () => void; onDeposit: () => void; onDetails: () => void };
+type Props = { wallet: WalletData; pendingSettlement?: PendingSettlementState; onWithdraw: () => void; onDeposit: () => void; onDetails: () => void };
 export function WorkerBalanceCard({ wallet, pendingSettlement, onWithdraw, onDeposit, onDetails }: Props) {
   const [hidden, setHidden] = useState(() => StorageService.getItem<boolean>(StorageKeys.WALLET_BALANCE_HIDDEN) === true);
   const toggle = () => {
@@ -15,6 +16,13 @@ export function WorkerBalanceCard({ wallet, pendingSettlement, onWithdraw, onDep
     setHidden(next);
     StorageService.setItem(StorageKeys.WALLET_BALANCE_HIDDEN, next);
   };
+  const pendingSettlementValue = hidden
+    ? '••••••'
+    : pendingSettlement?.status === 'ready'
+      ? formatPointsToVND(pendingSettlement.amount)
+      : pendingSettlement?.status === 'loading'
+        ? 'Đang tải...'
+        : 'Chưa xác định';
   return (
     <View testID="worker-balance-card" className="gap-3 rounded-3xl bg-emerald-800 p-5 dark:bg-neutral-900">
       <View className="flex-row items-center gap-3">
@@ -24,9 +32,7 @@ export function WorkerBalanceCard({ wallet, pendingSettlement, onWithdraw, onDep
       </View>
       <Text testID="worker-wallet-available" className="text-3xl font-bold text-white">{hidden ? '••••••' : formatPointsToVND(wallet.availableBalance)}</Text>
       <Text className="text-sm text-emerald-100">{`Đang tạm giữ: ${hidden ? '••••••' : formatPointsToVND(wallet.reservedBalance)}`}</Text>
-      {pendingSettlement != null
-        ? <Text testID="worker-wallet-pending-settlement" className="text-sm text-emerald-100">{`Đang chờ giải ngân: ${hidden ? '••••••' : formatPointsToVND(pendingSettlement)}`}</Text>
-        : null}
+      <Text testID="worker-wallet-pending-settlement" className="text-sm text-emerald-100">{`Đang chờ giải ngân: ${pendingSettlementValue}`}</Text>
       {wallet.status !== 'active' ? <Text className="text-sm text-amber-200">Ví hiện không hoạt động</Text> : null}
       <View className="flex-row gap-3">
         <Pressable testID="worker-wallet-withdraw-btn" accessibilityRole="button" disabled={wallet.status !== 'active'} onPress={onWithdraw} className="flex-1 items-center rounded-xl bg-white p-3"><Text className="font-bold text-emerald-800">Rút tiền</Text></Pressable>

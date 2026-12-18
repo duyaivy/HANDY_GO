@@ -40,6 +40,7 @@ import { useCustomerOrderDetail } from '../../hooks/use-customer-orders';
 import { canCreateOrderReview, useOrderReview } from '../../hooks/use-order-review';
 import { getCancelErrorMessage } from '../../utils/cancel-error-message';
 import { DISPUTE_COMPLAINT_WINDOW_MS, getDisputeEligibility } from '../../utils/dispute-utils';
+import { isOrderUpfrontPayableStatus } from '../../utils/order-payment-flow';
 
 export type CustomerOrderDetailScreenProps = {
   orderId?: string;
@@ -125,7 +126,7 @@ export function CustomerOrderDetailScreen({
   const [hasDismissedAutoPay, setHasDismissedAutoPay] = React.useState(false);
   const [isDisputeOpen, setIsDisputeOpen] = React.useState(false);
   const [nowMs, setNowMs] = React.useState(() => Date.now());
-  const isPreWorkOrder = order?.status === 'created' || order?.status === 'confirmed';
+  const isPreWorkOrder = isOrderUpfrontPayableStatus(order);
   const shouldFetchPayment = isPreWorkOrder
     || order?.status === 'completed'
     || order?.status === 'disputed'
@@ -468,7 +469,7 @@ export function CustomerOrderDetailScreen({
   }, [getCurrentDisputeEligibility]);
 
   const currentStatus = order?.status || (isPlumberOrder ? 'confirmed' : 'created');
-  const isUpfrontPayableStatus = currentStatus === 'created' || currentStatus === 'confirmed';
+  const isUpfrontPayableStatus = isOrderUpfrontPayableStatus(order);
   const isPaymentProcessing = payment?.status === 'processing';
   const isAlreadyPaidOrRefunded = paymentState === 'paid'
     || paymentState === 'refunded'
