@@ -10,6 +10,7 @@ import {
 import Svg, { Circle, Path } from 'react-native-svg';
 import { Screen } from '@/components/ui/screen';
 import { Text } from '@/components/ui/text';
+import { REQUEST_STATUS } from '@/constants/app-constants';
 import { RouteNames } from '@/constants/route-names';
 import { isSpecificServiceName } from '@/constants/services';
 import { CatalogApi } from '@/features/catalog/api/catalog.api';
@@ -18,6 +19,27 @@ import { startsWithSuggestionPrefix } from '@/features/orders/customer/utils/ser
 import { useBookingDraftStore } from '@/features/orders/stores/use-booking-draft-store';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const PUBLISHED_REQUEST_STATUSES = new Set<string>([
+  REQUEST_STATUS.OPEN_FOR_BIDDING,
+  REQUEST_STATUS.MATCHING_FALLBACK,
+  REQUEST_STATUS.BIDDING_CLOSED,
+]);
+
+function shouldVerifyPublishedStateOnError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const err = error as { kind?: unknown; code?: unknown; statusCode?: unknown };
+  return (
+    err.kind === 'NETWORK_ERROR'
+    || err.kind === 'TIMEOUT_ERROR'
+    || err.kind === 'SERVER_ERROR'
+    || err.code === 'INVALID_STATE_TRANSITION'
+    || err.statusCode === 400
+    || err.statusCode === 409
+  );
+}
 
 async function resolveValidServiceId(id?: string, name?: string): Promise<string | undefined> {
   if (id && UUID_REGEX.test(id)) {
@@ -88,6 +110,15 @@ export default function CustomerBookingSummaryRoute() {
     setIsSubmitting(true);
     setSubmissionError(null);
 
+    const navigateToRadar = (requestId: string) => {
+      setCreatedRequestId(requestId);
+      useBookingDraftStore.getState().setIsPriceConfirmed(true);
+      router.push({
+        pathname: RouteNames.CUSTOMER_BOOKING_RADAR,
+        params: { requestId, serviceName },
+      } as any);
+    };
+
     const publishAndNavigate = async (requestId: string) => {
       if (isPublishing.current) {
         return;
@@ -96,15 +127,23 @@ export default function CustomerBookingSummaryRoute() {
       setIsSubmitting(true);
       try {
         await OrdersApi.publishRequest(requestId);
-        setCreatedRequestId(requestId);
-        useBookingDraftStore.getState().setIsPriceConfirmed(true);
-        router.push({
-          pathname: RouteNames.CUSTOMER_BOOKING_RADAR,
-          params: { requestId, serviceName },
-        } as any);
+        navigateToRadar(requestId);
       }
       catch (error) {
         console.log('[BOOKING_SUMMARY] Publish request error:', error);
+        if (shouldVerifyPublishedStateOnError(error) && typeof OrdersApi.getRequestDetail === 'function') {
+          try {
+            const detailRes = await OrdersApi.getRequestDetail(requestId);
+            const currentStatus = detailRes?.data?.status;
+            if (typeof currentStatus === 'string' && PUBLISHED_REQUEST_STATUSES.has(currentStatus)) {
+              navigateToRadar(requestId);
+              return;
+            }
+          }
+          catch (verifyError) {
+            console.log('[BOOKING_SUMMARY] Verify published request error:', verifyError);
+          }
+        }
         setCreatedRequestId(requestId);
         setSubmissionError('Yêu cầu đã được tạo nhưng chưa thể tìm thợ. Vui lòng bấm Tìm thợ ngay để thử lại.');
       }

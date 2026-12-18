@@ -33,9 +33,17 @@ export class RateLimitMiddleware implements NestMiddleware {
       );
     };
 
+    const parsedGlobalLimit = Number(
+      this.config.get('GLOBAL_RATE_LIMIT_PER_MIN'),
+    );
+    const globalLimit =
+      Number.isFinite(parsedGlobalLimit) && parsedGlobalLimit > 0
+        ? Math.floor(parsedGlobalLimit)
+        : 100;
+
     this.globalLimiter = rateLimit({
       windowMs: 60 * 1000,
-      limit: 100,
+      limit: globalLimit,
       standardHeaders: 'draft-8',
       legacyHeaders: false,
       handler: (req, res) =>
