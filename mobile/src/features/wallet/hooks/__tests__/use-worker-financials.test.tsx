@@ -4,12 +4,12 @@ import { createElement } from 'react';
 import { PaymentApi } from '../../api/payment.api';
 import { WalletApi } from '../../api/wallet.api';
 import { response, workerPayment } from '../../worker/__tests__/fixtures';
-import { useWorkerFinancials } from '../use-worker-financials';
+import { resolvePendingSettlementState, useWorkerEscrowSummary, useWorkerFinancials } from '../use-worker-financials';
 
 jest.mock('@/stores/use-auth-store', () => ({
   useAuthStore: { use: { user: () => ({ id: 'worker-1' }) } },
 }));
-jest.mock('../../api/payment.api', () => ({ PaymentApi: { getMyPayments: jest.fn() } }));
+jest.mock('../../api/payment.api', () => ({ PaymentApi: { getMyPayments: jest.fn(), getMyEscrowSummary: jest.fn() } }));
 jest.mock('../../api/wallet.api', () => ({ WalletApi: { getMyTransactions: jest.fn() } }));
 
 function setup() {
@@ -147,4 +147,48 @@ it('fails cleanly when wallet ledger query fails', async () => {
   await waitFor(() => expect(result.current.isError).toBe(true));
   expect(result.current.data).toBeUndefined();
   expect(result.current.error?.message).toBe('Ledger service unavailable');
+});
+
+it('fetches dedicated worker escrow summary independently of history pagination', async () => {
+  jest.mocked(PaymentApi.getMyEscrowSummary).mockResolvedValue(
+    response({
+      pendingSettlement: '620000',
+      heldAmount: '420000',
+      frozenDisputeAmount: '200000',
+      pendingCount: 2,
+      frozenDisputeCount: 1,
+    }),
+  );
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const wrapper = ({ children }: { children: React.ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const { result } = renderHook(useWorkerEscrowSummary, { wrapper });
+
+  await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  expect(result.current.data?.pendingSettlement).toBe('620000');
+  expect(PaymentApi.getMyEscrowSummary).toHaveBeenCalledTimes(1);
+});
+
+it('resolves pending settlement state to ready from backend aggregate, loading while pending, and unavailable when incomplete without aggregate', () => {
+  expect(
+    resolvePendingSettlementState(
+      { isAuthenticated: true, isPending: false, data: { pendingSettlement: '450000', heldAmount: '450000', frozenDisputeAmount: '0', pendingCount: 1, frozenDisputeCount: 0 } },
+      { isPending: false, data: { summary: null, transactions: [] } },
+    ),
+  ).toEqual({ status: 'ready', amount: '450000' });
+
+  expect(
+    resolvePendingSettlementState(
+      { isAuthenticated: true, isPending: true, data: undefined },
+      { isPending: true, data: undefined },
+    ),
+  ).toEqual({ status: 'loading', amount: null });
+
+  expect(
+    resolvePendingSettlementState(
+      { isAuthenticated: true, isPending: false, data: undefined },
+      { isPending: false, data: { summary: null, transactions: [] } },
+    ),
+  ).toEqual({ status: 'unavailable', amount: null });
 });

@@ -175,3 +175,62 @@ it('keeps completion confirmed while a missing backend payment is retried withou
   expect(confirm).toHaveBeenCalledTimes(1);
   expect(PaymentApi.payWithPoints).toHaveBeenCalledTimes(1);
 });
+
+it('forces point payment and hides cash option for upfront escrow orders', async () => {
+  mockPreferredMethod = 'cash';
+  render(
+    <OrderPaymentModal
+      orderId="order-1"
+      amount="200000"
+      serviceName="Sửa máy lạnh"
+      workerName="Thợ A"
+      initialMethod="cash"
+      allowCash={false}
+      title="Thanh toán đơn hàng"
+      subtitle="Thanh toán trước bằng Ví HandyGo."
+      needsConfirmation={false}
+      onConfirmCompletion={confirm}
+      onResult={onResult}
+      onClose={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByText('Thanh toán đơn hàng')).toBeOnTheScreen();
+  expect(screen.getByText('Thanh toán trước bằng Ví HandyGo.')).toBeOnTheScreen();
+  expect(screen.queryByTestId('order-payment-cash')).toBeNull();
+  expect(screen.getByTestId('order-payment-point')).toHaveProp('accessibilityState', { checked: true, disabled: false });
+
+  await screen.findByText('Số dư sau thanh toán: 300.000 đ');
+  fireEvent.press(screen.getByTestId('order-payment-confirm-btn'));
+
+  await waitFor(() => expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ status: 'succeeded' })));
+  expect(confirm).not.toHaveBeenCalled();
+  expect(PaymentApi.openPayment).toHaveBeenCalledWith({ orderId: 'order-1', method: 'point', expectedAmount: '200000' });
+  expect(PaymentApi.payWithPoints).toHaveBeenCalledWith('payment-1');
+});
+
+it('shows an upfront-specific message when payment is not ready yet before worker starts', async () => {
+  jest.mocked(PaymentApi.openPayment).mockRejectedValueOnce(new ApiError('VALIDATION_ERROR', 'Payment is not ready for this order yet', { statusCode: 409 }));
+  render(
+    <OrderPaymentModal
+      orderId="order-1"
+      amount="200000"
+      serviceName="Sửa máy lạnh"
+      workerName="Thợ A"
+      initialMethod="point"
+      allowCash={false}
+      title="Thanh toán đơn hàng"
+      needsConfirmation={false}
+      onConfirmCompletion={confirm}
+      onResult={onResult}
+      onClose={jest.fn()}
+    />,
+  );
+  await screen.findByText('Số dư sau thanh toán: 300.000 đ');
+  fireEvent.press(screen.getByTestId('order-payment-confirm-btn'));
+  expect(await screen.findByTestId('order-payment-error')).toHaveTextContent(
+    'Hệ thống chưa sẵn sàng thanh toán cho đơn hàng này. Lần thử này chưa trừ tiền ví. Vui lòng thử lại sau.',
+  );
+  expect(confirm).not.toHaveBeenCalled();
+  expect(PaymentApi.payWithPoints).not.toHaveBeenCalled();
+});
