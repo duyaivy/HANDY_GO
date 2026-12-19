@@ -1,5 +1,6 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CatalogClient } from '../clients/catalog.client.js';
 import { PublicWorkersService } from './public-workers.service.js';
 
 const SERVICE_1 = '00000000-0000-4000-8000-000000000001';
@@ -14,9 +15,11 @@ const WORKER_USER_2 = '20000000-0000-4000-8000-000000000002';
 describe('PublicWorkersService', () => {
   let dbMock: any;
   let service: PublicWorkersService;
+  const catalogLookup = vi.fn();
 
   beforeEach(() => {
     dbMock = {
+      $transaction: vi.fn((run) => run(dbMock)),
       workerServiceOffering: {
         groupBy: vi.fn(),
         findMany: vi.fn(),
@@ -39,7 +42,48 @@ describe('PublicWorkersService', () => {
         count: vi.fn(),
       },
     };
-    service = new PublicWorkersService(dbMock);
+    catalogLookup.mockReset().mockResolvedValue({ id: SERVICE_1, name: 'Sửa điện' });
+    service = new PublicWorkersService(dbMock, { getService: catalogLookup } as unknown as CatalogClient);
+  });
+
+  describe('listPublicReviewsByService', () => {
+    it('retains unfiltered stats and skips loading the list when public media is required', async () => {
+      dbMock.workerReview.groupBy.mockResolvedValue([
+        { rating: 2, _count: { rating: 13 } },
+        { rating: 3, _count: { rating: 27 } },
+      ]);
+      dbMock.workerReview.count.mockResolvedValue(1);
+
+      const result = await service.listPublicReviewsByService(SERVICE_1, {
+        hasMedia: true,
+        hasComment: true,
+        rating: 5,
+      });
+
+      expect(catalogLookup).toHaveBeenCalledWith(SERVICE_1, { publicOnly: true });
+      expect(result).toMatchObject({
+        stats: {
+          averageRating: 2.68,
+          ratingCount: 40,
+          ratingDistribution: { 1: 0, 2: 13, 3: 27, 4: 0, 5: 0 },
+          commentCount: 1,
+          mediaCount: 0,
+        },
+        data: [],
+        pagination: { page: 1, limit: 10, total: 0, totalPages: 0 },
+      });
+      expect(dbMock.workerReview.findMany).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [new NotFoundException(), 404],
+      [new ServiceUnavailableException(), 500],
+    ])('stops before querying reviews when Catalog rejects with %s', async (error, status) => {
+      catalogLookup.mockRejectedValue(error);
+
+      await expect(service.listPublicReviewsByService(SERVICE_1, {})).rejects.toMatchObject({ status });
+      expect(dbMock.$transaction).not.toHaveBeenCalled();
+    });
   });
 
   describe('getPublicServiceWorkerCounts', () => {

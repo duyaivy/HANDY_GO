@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { once } from 'node:events';
+import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
   Module,
@@ -9,6 +11,7 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { Test } from '@nestjs/testing';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -33,7 +36,7 @@ vi.hoisted(() => {
   process.env.CLOUDINARY_CLOUD_NAME ??= 'mock_cloud';
   process.env.CLOUDINARY_API_KEY ??= 'mock_key';
   process.env.CLOUDINARY_API_SECRET ??= 'mock_secret';
-  process.env.PUBLIC_RATE_LIMIT_PER_MIN = '15';
+  process.env.PUBLIC_RATE_LIMIT_PER_MIN = '40';
 });
 
 import { AuthModule, JwtAuthGuard, PermissionsGuard } from '@app/auth';
@@ -42,11 +45,16 @@ import { UserTrustPrismaService } from '@app/database';
 import { GatewayAuthMiddleware } from './auth/gateway-auth.middleware.js';
 import { ProxyMiddleware } from './proxy/index.js';
 import { RateLimitMiddleware } from './rate-limit/index.js';
+import { CatalogClient } from '../../user-trust-service/src/clients/catalog.client.js';
 import { PublicWorkersController } from '../../user-trust-service/src/public/public-workers.controller.js';
 import { PublicWorkersService } from '../../user-trust-service/src/public/public-workers.service.js';
 
 const SERVICE_ID = '00000000-0000-4000-8000-000000000001';
 const SERVICE_ID_2 = '00000000-0000-4000-8000-000000000002';
+const INACTIVE_CATEGORY_SERVICE_ID = '00000000-0000-4000-8000-000000000003';
+const UNKNOWN_SERVICE_ID = '00000000-0000-4000-8000-000000000004';
+const INCOMPLETE_CATALOG_SERVICE_ID = '00000000-0000-4000-8000-000000000005';
+const SERVICE_REVIEWS = `/api/v1/public/services/${SERVICE_ID}/reviews`;
 const WORKER_PROFILE_ID = '10000000-0000-4000-8000-000000000011';
 const WORKER_USER_ID = '20000000-0000-4000-8000-000000000012';
 const CUSTOMER_USER_ID = '30000000-0000-4000-8000-000000000033';
@@ -61,12 +69,35 @@ describe('API Gateway -> user-trust-service Public Guest HTTP flow & PII protect
   let userTrustApp: INestApplication;
   let gatewayApp: INestApplication;
   let gatewayOrigin: string;
+  let catalogServer: Server;
 
   beforeAll(async () => {
     process.env.JWT_PUBLIC_KEY = keyPair.publicKey;
     process.env.JWT_PRIVATE_KEY = keyPair.privateKey;
 
+    catalogServer = createServer((req, res) => {
+      const id = req.url?.split('/').at(-1);
+      if (id === UNKNOWN_SERVICE_ID) {
+        res.writeHead(404).end();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' }).end(JSON.stringify({
+        data: {
+          id,
+          name: 'Sửa điện dân dụng',
+          isActive: id !== SERVICE_ID_2,
+          category: {
+            isActive: id === INCOMPLETE_CATALOG_SERVICE_ID ? undefined : id !== INACTIVE_CATEGORY_SERVICE_ID,
+          },
+        },
+      }));
+    });
+    catalogServer.listen(0, '127.0.0.1');
+    await once(catalogServer, 'listening');
+    const catalogOrigin = `http://127.0.0.1:${(catalogServer.address() as AddressInfo).port}`;
+
     const dbMock = {
+      $transaction: vi.fn((run) => run(dbMock)),
       workerServiceOffering: {
         groupBy: vi.fn().mockResolvedValue([
           { serviceId: SERVICE_ID, _count: { workerProfileId: 3 } },
@@ -138,8 +169,8 @@ describe('API Gateway -> user-trust-service Public Guest HTTP flow & PII protect
         .mockResolvedValueOnce([{ total: 1n }])
         .mockResolvedValueOnce([{ id: WORKER_PROFILE_ID }]),
       workerReview: {
-        groupBy: vi.fn().mockResolvedValue([
-          { workerUserId: WORKER_USER_ID, rating: 5, _count: { rating: 2 } },
+        groupBy: vi.fn(async ({ where }) => [
+          { workerUserId: WORKER_USER_ID, rating: 5, _count: { rating: where.serviceId ? 1 : 2 } },
         ]),
         findMany: vi.fn().mockResolvedValue([
           {
@@ -155,9 +186,10 @@ describe('API Gateway -> user-trust-service Public Guest HTTP flow & PII protect
             editedAt: null,
             createdAt: new Date('2026-05-01T00:00:00Z'),
             media: [],
+            worker: { fullName: RAW_WORKER_NAME, workerProfile: { id: WORKER_PROFILE_ID } },
           },
         ]),
-        count: vi.fn().mockResolvedValue(1),
+        count: vi.fn(async ({ where }) => where.comment ? 0 : 1),
       },
     };
 
@@ -166,12 +198,13 @@ describe('API Gateway -> user-trust-service Public Guest HTTP flow & PII protect
       controllers: [PublicWorkersController],
       providers: [
         PublicWorkersService,
+        CatalogClient,
         {
           provide: ConfigService,
           useValue: {
             internalServiceSecret: 'unit-secret',
             upstreamTimeoutMs: 5000,
-            get: () => undefined,
+            get: (key: string) => key === 'CATALOG_SERVICE_URL' ? catalogOrigin : undefined,
           },
         },
         { provide: UserTrustPrismaService, useValue: dbMock },
@@ -208,7 +241,7 @@ describe('API Gateway -> user-trust-service Public Guest HTTP flow & PII protect
             internalServiceSecret: 'unit-secret',
             upstreamTimeoutMs: 5000,
             get: (key: string) =>
-              key === 'PUBLIC_RATE_LIMIT_PER_MIN' ? '15' : undefined,
+              key === 'PUBLIC_RATE_LIMIT_PER_MIN' ? '40' : undefined,
             getUrl: (key: string) =>
               key === 'USER_TRUST_SERVICE_URL'
                 ? userTrustOrigin
@@ -242,6 +275,9 @@ describe('API Gateway -> user-trust-service Public Guest HTTP flow & PII protect
   afterAll(async () => {
     await gatewayApp?.close();
     await userTrustApp?.close();
+    if (catalogServer?.listening) {
+      await new Promise<void>((resolve, reject) => catalogServer.close((error) => error ? reject(error) : resolve()));
+    }
   });
 
   function assertNoPiiLeaked(payload: unknown) {
@@ -304,6 +340,64 @@ describe('API Gateway -> user-trust-service Public Guest HTTP flow & PII protect
     assertNoPiiLeaked(reviewsJson);
   });
 
+  it('serves public service reviews through the gateway without JWT', async () => {
+    const res = await fetch(`${gatewayOrigin}${SERVICE_REVIEWS}?rating=5&hasComment=false&hasMedia=false`);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toMatchObject({
+      data: [{
+        id: 'rev-1',
+        serviceId: SERVICE_ID,
+        serviceName: 'Sửa điện dân dụng',
+        comment: null,
+        worker: { id: WORKER_PROFILE_ID, displayName: 'T*** V*** T***', isVerified: true },
+        reviewer: { displayName: 'Khách hàng ẩn danh' },
+        media: [],
+      }],
+      stats: { ratingCount: 1, commentCount: 0, mediaCount: 0 },
+      pagination: { page: 1, limit: 10, total: 1, totalPages: 1 },
+    });
+    assertNoPiiLeaked(body);
+    expect(JSON.stringify(body)).not.toContain(WORKER_USER_ID);
+
+    const head = await fetch(`${gatewayOrigin}${SERVICE_REVIEWS}`, { method: 'HEAD' });
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe('');
+  });
+
+  it.each([
+    '/api/v1/public/services/invalid/reviews',
+    `${SERVICE_REVIEWS}?rating=6`,
+    `${SERVICE_REVIEWS}?page=0`,
+    `${SERVICE_REVIEWS}?page=1.5`,
+    `${SERVICE_REVIEWS}?limit=51`,
+    `${SERVICE_REVIEWS}?sortBy=invalid`,
+    `${SERVICE_REVIEWS}?hasComment=yes`,
+    `${SERVICE_REVIEWS}?hasMedia=`,
+    `${SERVICE_REVIEWS}?hasMedia=true&hasMedia=false`,
+  ])('returns 400 for %s', async (path) => {
+    expect((await fetch(`${gatewayOrigin}${path}`)).status).toBe(400);
+  });
+
+  it.each([SERVICE_ID_2, INACTIVE_CATEGORY_SERVICE_ID, UNKNOWN_SERVICE_ID, INCOMPLETE_CATALOG_SERVICE_ID])(
+    'returns 404 when catalog service %s is unavailable to the public',
+    async (id) => {
+      expect((await fetch(`${gatewayOrigin}/api/v1/public/services/${id}/reviews`)).status).toBe(404);
+    },
+  );
+
+  it('documents service review parameters, response and error codes in Swagger', () => {
+    const document = SwaggerModule.createDocument(userTrustApp, new DocumentBuilder().build());
+    const operation = document.paths['/api/v1/public/services/{serviceId}/reviews'].get;
+    expect(operation?.parameters).toEqual(expect.arrayContaining(
+      ['serviceId', 'page', 'limit', 'rating', 'hasComment', 'hasMedia', 'sortBy'].map((name) => expect.objectContaining({ name })),
+    ));
+    expect(Object.keys(operation?.responses ?? {})).toEqual(['200', '400', '404', '429', '500']);
+    expect(document.components?.schemas?.PublicServiceReviewsResponseDto).toMatchObject({
+      properties: { data: { type: 'array' }, pagination: {}, stats: {} },
+    });
+  });
+
   it('rejects guest access without JWT to private, admin, internal routes and non-GET public methods', async () => {
     const blockedRequests = [
       { method: 'GET', path: `/api/v1/workers/${WORKER_PROFILE_ID}` },
@@ -313,6 +407,7 @@ describe('API Gateway -> user-trust-service Public Guest HTTP flow & PII protect
       { method: 'GET', path: '/api/v1/internal/workers/batch-summary' },
       { method: 'POST', path: `/api/v1/public/workers/${WORKER_PROFILE_ID}/reviews` },
       { method: 'GET', path: `/api/v1/public/workers/${WORKER_PROFILE_ID}/private` },
+      ...['POST', 'PUT', 'PATCH', 'DELETE'].map((method) => ({ method, path: SERVICE_REVIEWS })),
     ];
 
     for (const req of blockedRequests) {
@@ -325,9 +420,10 @@ describe('API Gateway -> user-trust-service Public Guest HTTP flow & PII protect
 
   it('enforces rate limiting on /api/v1/public/* and returns 429 when limit is exceeded', async () => {
     let hit429 = false;
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i <= 40; i++) {
       const res = await fetch(
-        `${gatewayOrigin}/api/v1/public/services/worker-counts?serviceIds=${SERVICE_ID}`,
+        `${gatewayOrigin}${SERVICE_REVIEWS}`,
+        { headers: { connection: 'close' } },
       );
       if (res.status === 429) {
         hit429 = true;
