@@ -19,4 +19,6 @@ it('uses deployed withdrawal and bank contracts without client-supplied identity
   expect(ApiClient.post).toHaveBeenCalledWith('/payments/payment%2Fone/confirm-cash');
   await PaymentApi.getMyPayments({ page: 1, limit: 100 });
   expect(ApiClient.get).toHaveBeenCalledWith('/payments/me', { params: { page: 1, limit: 100 } });
+  await PaymentApi.getMyEscrowSummary();
+  expect(ApiClient.get).toHaveBeenCalledWith('/payments/me/escrow-summary', undefined);
 });

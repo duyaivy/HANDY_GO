@@ -117,6 +117,12 @@ export class OrderResponseDto {
   })
   paymentState: string;
 
+  @ApiProperty({
+    description: 'Order payment flow governing upfront escrow vs legacy postpaid eligibility',
+    enum: ['legacy_postpaid', 'upfront_escrow'],
+  })
+  paymentFlow: 'legacy_postpaid' | 'upfront_escrow';
+
   @ApiPropertyOptional({ description: 'Timestamp worker confirmed readiness' })
   confirmedAt?: Date | null;
 

@@ -3048,6 +3048,10 @@ export class OrdersService {
       longitude: Number(order.longitude),
       status: order.status,
       paymentState: order.paymentState,
+      paymentFlow:
+        order.paymentFlow === 'legacy_postpaid'
+          ? 'legacy_postpaid'
+          : 'upfront_escrow',
       confirmedAt: order.confirmedAt,
       startedAt: order.startedAt,
       workerFinishedAt: order.workerFinishedAt,

@@ -34,6 +34,8 @@ export type PaymentState
     | 'refunded'
     | 'failed';
 
+export type OrderPaymentFlow = 'legacy_postpaid' | 'upfront_escrow';
+
 export type DisputeCategory
   = 'service_quality'
     | 'incomplete_work'
@@ -142,6 +144,7 @@ export type Order = {
   scheduledAt?: string | null;
   status: OrderStatus;
   paymentState: PaymentState;
+  paymentFlow?: OrderPaymentFlow;
   confirmedAt?: string | null;
   startedAt?: string | null;
   workerFinishedAt?: string | null;

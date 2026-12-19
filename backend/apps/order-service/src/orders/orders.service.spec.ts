@@ -1824,6 +1824,24 @@ describe('OrdersService', () => {
       );
       expect(result.items).toHaveLength(1);
       expect(result.total).toBe(1);
+      expect(result.items[0].paymentFlow).toBe('upfront_escrow');
+    });
+
+    it('should expose paymentFlow for both legacy_postpaid and upfront_escrow orders in findById and findAll', async () => {
+      const legacyOrder = { ...validBaseOrder, id: 'ord-legacy', paymentFlow: 'legacy_postpaid' };
+      const upfrontOrder = { ...validBaseOrder, id: 'ord-upfront', paymentFlow: 'upfront_escrow' };
+
+      prismaMock.order.findUnique.mockResolvedValueOnce(legacyOrder);
+      const legacyDetail = await service.findById('ord-legacy', mockCustomerId, ['Customer']);
+      expect(legacyDetail.paymentFlow).toBe('legacy_postpaid');
+
+      prismaMock.order.findMany.mockResolvedValueOnce([legacyOrder, upfrontOrder]);
+      prismaMock.order.count.mockResolvedValueOnce(2);
+      const listed = await service.findAll(mockCustomerId, { page: 1, limit: 10 }, ['Customer']);
+      expect(listed.items.map((item) => item.paymentFlow)).toEqual([
+        'legacy_postpaid',
+        'upfront_escrow',
+      ]);
     });
 
     it('should filter by multiple comma-separated or array statuses (MOB-01)', async () => {

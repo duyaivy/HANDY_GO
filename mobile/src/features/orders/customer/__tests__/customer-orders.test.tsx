@@ -458,6 +458,110 @@ describe('customerOrdersScreen and CustomerOrderDetailScreen', () => {
     // When review fetch fails, review button must not be displayed
     expect(screen.queryByTestId('order-card-review-btn-ord-comp-error')).toBeNull();
   });
+
+  it('renders upfront payment button only for upfront_escrow created/confirmed unpaid orders and hides it for legacy_postpaid orders', async () => {
+    jest.spyOn(OrdersApi, 'getMyOrders').mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 'ord-upfront-unpaid',
+            orderCode: 'ORD-UPFRONT-01',
+            serviceRequestId: 'req-01',
+            customerUserId: 'cust-1',
+            workerUserId: 'worker-1',
+            agreedPrice: 300000,
+            agreedScope: 'Vệ sinh máy lạnh',
+            addressText: '123 Nguyễn Văn Linh, Đà Nẵng',
+            status: 'created',
+            paymentState: 'unpaid',
+            paymentFlow: 'upfront_escrow',
+            createdAt: '2026-11-01T08:00:00Z',
+          },
+          {
+            id: 'ord-upfront-paid',
+            orderCode: 'ORD-UPFRONT-02',
+            serviceRequestId: 'req-02',
+            customerUserId: 'cust-1',
+            workerUserId: 'worker-1',
+            agreedPrice: 250000,
+            agreedScope: 'Sửa ổ cắm điện',
+            addressText: '456 Lê Duẩn, Đà Nẵng',
+            status: 'confirmed',
+            paymentState: 'paid',
+            paymentFlow: 'upfront_escrow',
+            createdAt: '2026-11-01T08:10:00Z',
+          },
+          {
+            id: 'ord-legacy-created',
+            orderCode: 'ORD-LEGACY-01',
+            serviceRequestId: 'req-03',
+            customerUserId: 'cust-1',
+            workerUserId: 'worker-1',
+            agreedPrice: 200000,
+            agreedScope: 'Sửa ống nước cũ',
+            addressText: '789 Điện Biên Phủ, Đà Nẵng',
+            status: 'created',
+            paymentState: 'unpaid',
+            paymentFlow: 'legacy_postpaid',
+            createdAt: '2026-11-01T08:15:00Z',
+          },
+          {
+            id: 'ord-legacy-confirmed',
+            orderCode: 'ORD-LEGACY-02',
+            serviceRequestId: 'req-04',
+            customerUserId: 'cust-1',
+            workerUserId: 'worker-1',
+            agreedPrice: 220000,
+            agreedScope: 'Bảo trì máy giặt cũ',
+            addressText: '12 Hùng Vương, Đà Nẵng',
+            status: 'confirmed',
+            paymentState: 'unpaid',
+            paymentFlow: 'legacy_postpaid',
+            createdAt: '2026-11-01T08:20:00Z',
+          },
+          {
+            id: 'ord-unknown-flow',
+            orderCode: 'ORD-UNKNOWN-01',
+            serviceRequestId: 'req-05',
+            customerUserId: 'cust-1',
+            workerUserId: 'worker-1',
+            agreedPrice: 180000,
+            agreedScope: 'Sửa quạt máy',
+            addressText: '50 Hoàng Diệu, Đà Nẵng',
+            status: 'confirmed',
+            paymentState: 'unpaid',
+            createdAt: '2026-11-01T08:25:00Z',
+          },
+        ],
+        total: 5,
+        page: 1,
+        limit: 10,
+        totalPages: 1,
+      },
+      statusCode: 200,
+      message: 'OK',
+    } as any);
+
+    render(<CustomerOrdersScreen />);
+
+    fireEvent.press(screen.getByTestId('activity-filter-tab-in-process'));
+
+    const payBtn = await screen.findByTestId('order-card-pay-btn-ord-upfront-unpaid');
+    expect(payBtn).toHaveTextContent('Thanh toán');
+    expect(screen.getByTestId('order-card-unpaid-hint-ord-upfront-unpaid')).toBeOnTheScreen();
+    expect(screen.queryByTestId('order-card-pay-btn-ord-upfront-paid')).toBeNull();
+    expect(screen.queryByTestId('order-card-pay-btn-ord-legacy-created')).toBeNull();
+    expect(screen.queryByTestId('order-card-unpaid-hint-ord-legacy-created')).toBeNull();
+    expect(screen.queryByTestId('order-card-pay-btn-ord-legacy-confirmed')).toBeNull();
+    expect(screen.queryByTestId('order-card-unpaid-hint-ord-legacy-confirmed')).toBeNull();
+    expect(screen.queryByTestId('order-card-pay-btn-ord-unknown-flow')).toBeNull();
+
+    fireEvent.press(payBtn);
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/customer/orders/ord-upfront-unpaid',
+      params: { action: 'pay' },
+    });
+  });
 });
 
 describe('booking photo upload', () => {

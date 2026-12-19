@@ -48,6 +48,23 @@ export type OrderPaymentStatus
     | 'partially_refunded'
     | 'refunded';
 
+export type EscrowStatus
+  = | 'not_held'
+    | 'held'
+    | 'frozen_dispute'
+    | 'released'
+    | 'refunded';
+
+export type PaymentSettlementSummary = {
+  status: string;
+  grossAmount: string;
+  platformFee: string;
+  workerEarning: string;
+  releaseAt: string | null;
+  settledAt: string | null;
+  disputeFrozenAt: string | null;
+};
+
 export type OrderPaymentRecord = {
   id: string;
   orderId: string;
@@ -62,6 +79,8 @@ export type OrderPaymentRecord = {
   refundedAmount: string;
   orderCompletedAt: string | null;
   paidAt: string | null;
+  settlement?: PaymentSettlementSummary | null;
+  escrowStatus?: EscrowStatus;
   createdAt: string;
   updatedAt: string;
 };
@@ -70,4 +89,12 @@ export type CreateOrderPaymentPayload = {
   orderId: string;
   method: PaymentMethod;
   expectedAmount?: string;
+};
+
+export type WorkerEscrowSummary = {
+  pendingSettlement: string;
+  heldAmount: string;
+  frozenDisputeAmount: string;
+  pendingCount: number;
+  frozenDisputeCount: number;
 };

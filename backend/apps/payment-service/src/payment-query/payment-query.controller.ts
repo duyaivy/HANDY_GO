@@ -60,6 +60,25 @@ export class PaymentQueryController {
     );
   }
 
+  @Get('me/escrow-summary')
+  @ApiOperation({
+    summary: 'Lấy tổng tiền ký quỹ đang chờ giải ngân của thợ',
+    description:
+      'Truy vấn tổng hợp trực tiếp các khoản ký quỹ chưa giải ngân của thợ hiện tại, không phụ thuộc phân trang lịch sử thanh toán hoặc giao dịch ví.',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Lấy tổng tiền chờ giải ngân thành công',
+  })
+  async workerEscrowSummary(
+    @CurrentUser() user: AuthenticatedUser | undefined,
+  ) {
+    return buildSuccessResponse(
+      await this.service.getWorkerEscrowSummary(this.userId(user)),
+      'Worker escrow summary retrieved',
+    );
+  }
+
   @Get('admin/records')
   @ApiOperation({
     summary: 'Admin xem danh sách toàn bộ giao dịch thanh toán',

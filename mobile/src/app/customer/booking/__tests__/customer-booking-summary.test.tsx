@@ -22,6 +22,7 @@ jest.mock('@/features/orders/api/orders.api', () => ({
     createRequest: jest.fn().mockResolvedValue({ data: { id: 'req-transport' } }),
     updateRequest: jest.fn().mockResolvedValue({ data: { id: 'req-transport' } }),
     publishRequest: jest.fn().mockResolvedValue({}),
+    getRequestDetail: jest.fn(),
   },
 }));
 
@@ -326,6 +327,124 @@ describe('HG96-REM-05: Backend Price Synchronization & Confirmation', () => {
       pathname: '/customer/booking/radar',
       params: { requestId: 'req-fail-publish', serviceName: transportService.name },
     });
+  });
+
+  it('recovers and navigates to radar when publish times out with NETWORK_ERROR after server already published', async () => {
+    useBookingDraftStore.getState().setService(transportService.id, transportService.name);
+
+    jest.mocked(OrdersApi.createRequest).mockResolvedValueOnce({
+      statusCode: 201,
+      message: 'Created',
+      data: {
+        id: 'req-published-on-timeout',
+        aiRefPriceMin: 150000,
+        aiRefPriceMax: 350000,
+      } as any,
+    });
+    jest.mocked(OrdersApi.publishRequest).mockRejectedValueOnce({
+      name: 'ApiError',
+      kind: 'NETWORK_ERROR',
+      message: 'Không có kết nối mạng.',
+    });
+    jest.mocked(OrdersApi.getRequestDetail).mockResolvedValueOnce({
+      statusCode: 200,
+      message: 'OK',
+      data: {
+        id: 'req-published-on-timeout',
+        status: 'open_for_bidding',
+      } as any,
+    });
+
+    render(<CustomerBookingSummaryScreen />);
+    fireEvent.press(screen.getByTestId('booking-start-finding-btn'));
+
+    await waitFor(() => {
+      expect(OrdersApi.getRequestDetail).toHaveBeenCalledWith('req-published-on-timeout');
+    });
+
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/customer/booking/radar',
+      params: { requestId: 'req-published-on-timeout', serviceName: transportService.name },
+    });
+    expect(screen.queryByText('Yêu cầu đã được tạo nhưng chưa thể tìm thợ. Vui lòng bấm Tìm thợ ngay để thử lại.')).not.toBeOnTheScreen();
+  });
+
+  it('recovers and navigates to radar when retry hits 400 INVALID_STATE_TRANSITION for an already-published request', async () => {
+    useBookingDraftStore.getState().setService(transportService.id, transportService.name);
+
+    jest.mocked(OrdersApi.createRequest).mockResolvedValueOnce({
+      statusCode: 201,
+      message: 'Created',
+      data: {
+        id: 'req-already-published',
+        aiRefPriceMin: 150000,
+        aiRefPriceMax: 350000,
+      } as any,
+    });
+    jest.mocked(OrdersApi.publishRequest).mockRejectedValueOnce({
+      name: 'ApiError',
+      kind: 'VALIDATION_ERROR',
+      statusCode: 400,
+      code: 'INVALID_STATE_TRANSITION',
+      message: 'Only draft service requests can be published',
+    });
+    jest.mocked(OrdersApi.getRequestDetail).mockResolvedValueOnce({
+      statusCode: 200,
+      message: 'OK',
+      data: {
+        id: 'req-already-published',
+        status: 'open_for_bidding',
+      } as any,
+    });
+
+    render(<CustomerBookingSummaryScreen />);
+    fireEvent.press(screen.getByTestId('booking-start-finding-btn'));
+
+    await waitFor(() => {
+      expect(OrdersApi.getRequestDetail).toHaveBeenCalledWith('req-already-published');
+    });
+
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/customer/booking/radar',
+      params: { requestId: 'req-already-published', serviceName: transportService.name },
+    });
+  });
+
+  it('keeps showing publish retry error when server confirms request is still draft', async () => {
+    useBookingDraftStore.getState().setService(transportService.id, transportService.name);
+
+    jest.mocked(OrdersApi.createRequest).mockResolvedValueOnce({
+      statusCode: 201,
+      message: 'Created',
+      data: {
+        id: 'req-still-draft',
+        aiRefPriceMin: 150000,
+        aiRefPriceMax: 350000,
+      } as any,
+    });
+    jest.mocked(OrdersApi.publishRequest).mockRejectedValueOnce({
+      name: 'ApiError',
+      kind: 'NETWORK_ERROR',
+      message: 'Không có kết nối mạng.',
+    });
+    jest.mocked(OrdersApi.getRequestDetail).mockResolvedValueOnce({
+      statusCode: 200,
+      message: 'OK',
+      data: {
+        id: 'req-still-draft',
+        status: 'draft',
+      } as any,
+    });
+
+    render(<CustomerBookingSummaryScreen />);
+    fireEvent.press(screen.getByTestId('booking-start-finding-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByText('Yêu cầu đã được tạo nhưng chưa thể tìm thợ. Vui lòng bấm Tìm thợ ngay để thử lại.')).toBeOnTheScreen();
+    });
+
+    expect(OrdersApi.getRequestDetail).toHaveBeenCalledWith('req-still-draft');
+    expect(mockPush).not.toHaveBeenCalled();
   });
 
   it('does not publish when user selects "Xem lại", and requires confirmation again on next submit (Scenario A)', async () => {
