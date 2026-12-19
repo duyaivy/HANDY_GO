@@ -4,6 +4,7 @@ import type {
   OrderPaymentRecord,
   PaginatedTopups,
   TopupRecord,
+  WorkerEscrowSummary,
 } from '../types/payment.types';
 import { ApiClient } from '@/services/api/api-client';
 
@@ -38,4 +39,5 @@ export const PaymentApi = {
     ApiClient.get<ApiResponse<OrderPaymentRecord>>(`/payments/order/${encodeURIComponent(orderId)}`),
   confirmCash: (paymentId: string) => ApiClient.post<ApiResponse<OrderPaymentRecord>>(`/payments/${encodeURIComponent(paymentId)}/confirm-cash`),
   getMyPayments: (params?: { page?: number; limit?: number }, signal?: AbortSignal) => ApiClient.get<ApiResponse<{ items: OrderPaymentRecord[]; page: number; limit: number; total: number; totalPages: number }>>('/payments/me', { params, ...(signal ? { signal } : {}) }),
+  getMyEscrowSummary: (signal?: AbortSignal) => ApiClient.get<ApiResponse<WorkerEscrowSummary>>('/payments/me/escrow-summary', signal ? { signal } : undefined),
 };

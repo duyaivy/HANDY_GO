@@ -8,7 +8,7 @@ const commission: WalletTransaction = { id: 'tx-1', type: 'commission_debit', am
 it('uses server allocations, reconciles collected cash commission by payment ID, and deduplicates records', () => {
   const point = { ...paid, id: 'point-1', orderId: 'order-2', method: 'point' as const };
   const summary = workerFinancialSummary([paid, point, paid], [commission, commission], { userId: 'worker-1', now });
-  expect(summary).toEqual({ weeklyEarnings: '300000', completedJobs: 2, commissionPaid: '80000', cashCommissionDue: '20000' });
+  expect(summary).toEqual({ weeklyEarnings: '300000', completedJobs: 2, commissionPaid: '80000', cashCommissionDue: '20000', pendingSettlement: '0' });
 });
 it('excludes other workers, unpaid income and old weeks while preserving large amounts', () => {
   const summary = workerFinancialSummary([
@@ -36,4 +36,63 @@ it.each([
 it('does not show stale earnings while a completed refund is missing from the worker ledger', () => {
   const point = { ...paid, method: 'point' as const, status: 'partially_refunded' as const, refundedAmount: '100000' };
   expect(() => workerFinancialSummary([point], [], { userId: 'worker-1', now })).toThrow('Dữ liệu hoàn tiền chưa đồng bộ');
+});
+
+it('sums pending escrow settlement worker earnings and excludes released, refunded, and cash payments', () => {
+  const heldOrder = {
+    ...paid,
+    id: 'escrow-held',
+    orderId: 'order-held',
+    method: 'point' as const,
+    amount: '500000',
+    platformFee: '50000',
+    workerEarning: '450000',
+    escrowStatus: 'held' as const,
+    settlement: {
+      status: 'pending',
+      grossAmount: '500000',
+      platformFee: '50000',
+      workerEarning: '450000',
+      releaseAt: '2026-11-22T00:00:00Z',
+      settledAt: null,
+      disputeFrozenAt: null,
+    },
+  };
+  const frozenOrder = {
+    ...paid,
+    id: 'escrow-frozen',
+    orderId: 'order-frozen',
+    method: 'point' as const,
+    amount: '200000',
+    platformFee: '20000',
+    workerEarning: '180000',
+    escrowStatus: 'frozen_dispute' as const,
+    settlement: {
+      status: 'pending',
+      grossAmount: '200000',
+      platformFee: '20000',
+      workerEarning: '180000',
+      releaseAt: '2026-11-22T00:00:00Z',
+      settledAt: null,
+      disputeFrozenAt: '2026-11-20T12:00:00Z',
+    },
+  };
+  const releasedOrder = {
+    ...paid,
+    id: 'escrow-released',
+    orderId: 'order-released',
+    method: 'point' as const,
+    escrowStatus: 'released' as const,
+    settlement: {
+      status: 'settled',
+      grossAmount: '200000',
+      platformFee: '20000',
+      workerEarning: '180000',
+      releaseAt: '2026-11-19T00:00:00Z',
+      settledAt: '2026-11-19T00:05:00Z',
+      disputeFrozenAt: null,
+    },
+  };
+  const summary = workerFinancialSummary([heldOrder, frozenOrder, releasedOrder, paid], [], { userId: 'worker-1', now });
+  expect(summary.pendingSettlement).toBe('630000');
 });

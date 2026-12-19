@@ -18,6 +18,7 @@ import { RouteNames } from '@/constants/route-names';
 import { isSpecificServiceName, KNOWN_SERVICES_BY_ID, resolveServiceName } from '@/constants/services';
 import { useCustomerOrders } from '../../hooks/use-customer-orders';
 import { canCreateOrderReview, useOrderReview } from '../../hooks/use-order-review';
+import { needsUpfrontOrderPayment } from '../../utils/order-payment-flow';
 
 export const ACTIVITY_FILTER_TABS = [
   'Searching',
@@ -567,6 +568,7 @@ export function CustomerOrdersScreen({
             )}
             {orders.map((ord: Order) => {
               const badge = getStatusBadge(ord.status, ord.createdAt);
+              const needsUpfrontPayment = needsUpfrontOrderPayment(ord);
               return (
                 <View
                   key={ord.id}
@@ -592,6 +594,15 @@ export function CustomerOrdersScreen({
                     {formatVND(ord.agreedPrice)}
                   </Text>
 
+                  {needsUpfrontPayment && (
+                    <Text
+                      testID={`order-card-unpaid-hint-${ord.id}`}
+                      className="mt-1 text-xs font-semibold text-amber-700 dark:text-amber-300"
+                    >
+                      Chờ thanh toán trước bằng Ví HandyGo để thợ bắt đầu làm việc
+                    </Text>
+                  )}
+
                   {Boolean(ord.addressText) && (
                     <View className="mt-1 flex-row items-center gap-1.5">
                       <MapPinIcon size={13} color="#9CA3AF" />
@@ -614,17 +625,30 @@ export function CustomerOrdersScreen({
                     {ord.status === 'completed' && (
                       <OrderCardReviewAction order={ord} />
                     )}
+                    {needsUpfrontPayment && (
+                      <Button
+                        testID={`order-card-pay-btn-${ord.id}`}
+                        label={ord.paymentState === 'failed' ? 'Thanh toán lại' : 'Thanh toán'}
+                        variant="default"
+                        className="h-8 shrink-0 rounded-xl bg-emerald-600 px-3 active:bg-emerald-700"
+                        textClassName="text-[11px] font-bold text-white"
+                        onPress={() => router.push({
+                          pathname: RouteNames.CUSTOMER_ORDER_DETAIL(ord.id),
+                          params: { action: 'pay' },
+                        } as any)}
+                      />
+                    )}
                     <Button
                       testID={`order-card-detail-btn-${ord.id}`}
                       label="Chi tiết đơn"
-                      variant={ord.status === 'completed' ? 'outline' : 'default'}
+                      variant={ord.status === 'completed' || needsUpfrontPayment ? 'outline' : 'default'}
                       className={`h-8 shrink-0 rounded-xl px-3 ${
-                        ord.status === 'completed'
+                        ord.status === 'completed' || needsUpfrontPayment
                           ? 'border-neutral-300 dark:border-neutral-700'
                           : 'bg-primary'
                       }`}
                       textClassName={`text-[11px] font-bold ${
-                        ord.status === 'completed'
+                        ord.status === 'completed' || needsUpfrontPayment
                           ? 'text-neutral-700 dark:text-neutral-300'
                           : 'text-white'
                       }`}

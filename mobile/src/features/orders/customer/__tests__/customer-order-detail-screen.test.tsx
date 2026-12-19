@@ -1,3 +1,4 @@
+import { useLocalSearchParams } from 'expo-router';
 import * as React from 'react';
 import { Alert, Linking } from 'react-native';
 import { CatalogApi } from '@/features/catalog/api/catalog.api';
@@ -1264,6 +1265,235 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
       await waitFor(() => {
         expect(paymentSpy).toHaveBeenCalledTimes(2);
       });
+    });
+  });
+
+  describe('upfront payment before worker starts (HG-99)', () => {
+    it('shows upfront pay button on created unpaid upfront_escrow order, hides cash in modal, and pays via wallet without confirming completion', async () => {
+      const createdUnpaidOrder = {
+        ...baseOrder,
+        status: 'created',
+        paymentState: 'unpaid',
+        paymentFlow: 'upfront_escrow',
+      };
+      jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
+        data: createdUnpaidOrder,
+        statusCode: 200,
+        message: 'OK',
+      } as any);
+      jest.mocked(PaymentApi.getPaymentByOrder).mockResolvedValue({
+        data: { ...testPayment, method: null, status: 'pending' },
+        statusCode: 200,
+        message: 'OK',
+      } as any);
+      const confirmSpy = jest.spyOn(OrdersApi, 'confirmCompletion');
+      const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+
+      render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
+
+      const payBtn = await screen.findByTestId('customer-pay-upfront-btn');
+      expect(payBtn).toHaveTextContent('Thanh toán đơn hàng');
+      expect(screen.getByTestId('customer-cancel-order-btn')).toBeOnTheScreen();
+      expect(screen.getByTestId('payment-card-helper-text')).toHaveTextContent(
+        'Vui lòng thanh toán trước bằng Ví HandyGo để thợ có thể bắt đầu công việc.',
+      );
+
+      fireEvent.press(payBtn);
+
+      expect(screen.getByTestId('order-payment-modal')).toBeOnTheScreen();
+      expect(screen.queryByTestId('order-payment-cash')).toBeNull();
+      await screen.findByText('Số dư sau thanh toán: 50.000 đ');
+
+      fireEvent.press(screen.getByTestId('order-payment-confirm-btn'));
+
+      await waitFor(() => {
+        expect(PaymentApi.openPayment).toHaveBeenCalledWith({
+          orderId: 'ord-test-001',
+          method: 'point',
+          expectedAmount: '450000',
+        });
+        expect(PaymentApi.payWithPoints).toHaveBeenCalledWith('payment-1');
+        expect(alertSpy).toHaveBeenCalledWith(
+          'Thành công',
+          'Thanh toán thành công! Thợ có thể bắt đầu thực hiện công việc.',
+        );
+      });
+      expect(confirmSpy).not.toHaveBeenCalled();
+    });
+
+    it.each(['created', 'confirmed'] as const)(
+      'hides upfront pay CTA and ignores action=pay for legacy_postpaid order in %s status',
+      async (status) => {
+        jest.mocked(useLocalSearchParams).mockReturnValue({ id: 'ord-test-001', action: 'pay' });
+        const legacyOrder = {
+          ...baseOrder,
+          status,
+          paymentState: 'unpaid',
+          paymentFlow: 'legacy_postpaid',
+        };
+        jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
+          data: legacyOrder,
+          statusCode: 200,
+          message: 'OK',
+        } as any);
+
+        try {
+          render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
+
+          await screen.findByTestId('customer-cancel-order-btn');
+          expect(screen.queryByTestId('customer-pay-upfront-btn')).toBeNull();
+          expect(screen.queryByTestId('payment-card-helper-text')).toBeNull();
+          expect(screen.queryByTestId('order-payment-modal')).toBeNull();
+        }
+        finally {
+          jest.mocked(useLocalSearchParams).mockReturnValue({ id: 'ord-test-001' });
+        }
+      },
+    );
+
+    it('shows retry label when confirmed upfront_escrow order has failed payment state', async () => {
+      const confirmedFailedOrder = {
+        ...baseOrder,
+        status: 'confirmed',
+        paymentState: 'failed',
+        paymentFlow: 'upfront_escrow',
+      };
+      jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
+        data: confirmedFailedOrder,
+        statusCode: 200,
+        message: 'OK',
+      } as any);
+      jest.mocked(PaymentApi.getPaymentByOrder).mockResolvedValue({
+        data: { ...testPayment, method: 'point', status: 'failed' },
+        statusCode: 200,
+        message: 'OK',
+      } as any);
+
+      render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
+
+      const payBtn = await screen.findByTestId('customer-pay-upfront-btn');
+      expect(payBtn).toHaveTextContent('Thử thanh toán lại');
+    });
+
+    it('hides upfront pay button when created/confirmed upfront_escrow order is already paid', async () => {
+      const confirmedPaidOrder = {
+        ...baseOrder,
+        status: 'confirmed',
+        paymentState: 'paid',
+        paymentFlow: 'upfront_escrow',
+      };
+      jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
+        data: confirmedPaidOrder,
+        statusCode: 200,
+        message: 'OK',
+      } as any);
+      jest.mocked(PaymentApi.getPaymentByOrder).mockResolvedValue({
+        data: { ...testPayment, method: 'point', status: 'succeeded' },
+        statusCode: 200,
+        message: 'OK',
+      } as any);
+
+      render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('customer-cancel-order-btn')).toBeOnTheScreen();
+        expect(screen.getByText('Đã thanh toán')).toBeOnTheScreen();
+        expect(screen.getByTestId('payment-card-helper-text')).toHaveTextContent(
+          'Đơn hàng đã được thanh toán trước. Tiền được giữ an toàn cho đến khi bạn nghiệm thu.',
+        );
+      });
+      expect(screen.queryByTestId('customer-pay-upfront-btn')).toBeNull();
+    });
+
+    it('shows disabled processing button while upfront payment is processing', async () => {
+      const createdPendingOrder = {
+        ...baseOrder,
+        status: 'created',
+        paymentState: 'pending',
+        paymentFlow: 'upfront_escrow',
+      };
+      jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
+        data: createdPendingOrder,
+        statusCode: 200,
+        message: 'OK',
+      } as any);
+      jest.mocked(PaymentApi.getPaymentByOrder).mockResolvedValue({
+        data: { ...testPayment, method: 'point', status: 'processing' },
+        statusCode: 200,
+        message: 'OK',
+      } as any);
+
+      render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
+
+      const processingBtn = await screen.findByTestId('customer-payment-processing-btn');
+      expect(processingBtn).toHaveTextContent('Đang xử lý thanh toán...');
+      expect(screen.queryByTestId('customer-pay-upfront-btn')).toBeNull();
+    });
+
+    it('auto-opens upfront payment modal when navigated with action=pay param for upfront_escrow order', async () => {
+      jest.mocked(useLocalSearchParams).mockReturnValue({ id: 'ord-test-001', action: 'pay' });
+      const createdUnpaidOrder = {
+        ...baseOrder,
+        status: 'created',
+        paymentState: 'unpaid',
+        paymentFlow: 'upfront_escrow',
+      };
+      jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
+        data: createdUnpaidOrder,
+        statusCode: 200,
+        message: 'OK',
+      } as any);
+      jest.mocked(PaymentApi.getPaymentByOrder).mockResolvedValue({
+        data: { ...testPayment, method: null, status: 'pending' },
+        statusCode: 200,
+        message: 'OK',
+      } as any);
+
+      try {
+        render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
+        await waitFor(() => {
+          expect(screen.getByTestId('order-payment-modal')).toBeOnTheScreen();
+        });
+        expect(screen.queryByTestId('order-payment-cash')).toBeNull();
+      }
+      finally {
+        jest.mocked(useLocalSearchParams).mockReturnValue({ id: 'ord-test-001' });
+      }
+    });
+
+    it('confirms completion directly without reopening payment modal when awaiting order is already paid upfront', async () => {
+      const awaitingPaidOrder = {
+        ...baseOrder,
+        status: 'awaiting_customer_confirmation',
+        paymentState: 'paid',
+        paymentFlow: 'upfront_escrow',
+      };
+      jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
+        data: awaitingPaidOrder,
+        statusCode: 200,
+        message: 'OK',
+      } as any);
+      const confirmSpy = jest.spyOn(OrdersApi, 'confirmCompletion').mockResolvedValue({
+        data: { ...awaitingPaidOrder, status: 'completed' },
+        statusCode: 200,
+        message: 'OK',
+      } as any);
+      const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+
+      render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
+
+      const confirmBtn = await screen.findByTestId('customer-confirm-completion-btn');
+      expect(confirmBtn).toHaveTextContent('🎉 Xác Nhận Nghiệm Thu');
+
+      fireEvent.press(confirmBtn);
+
+      await waitFor(() => {
+        expect(confirmSpy).toHaveBeenCalledWith('ord-test-001');
+        expect(alertSpy).toHaveBeenCalledWith('Thành công', 'Nghiệm thu thành công! Đơn hàng đã hoàn tất.');
+      });
+      expect(screen.queryByTestId('order-payment-modal')).toBeNull();
+      expect(PaymentApi.openPayment).not.toHaveBeenCalled();
+      expect(PaymentApi.payWithPoints).not.toHaveBeenCalled();
     });
   });
 });

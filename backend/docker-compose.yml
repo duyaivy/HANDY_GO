@@ -70,6 +70,7 @@ services:
       <<: *development-environment
       NEST_PROJECT: api-gateway
       PORT: '3000'
+      GLOBAL_RATE_LIMIT_PER_MIN: ${GLOBAL_RATE_LIMIT_PER_MIN:-100000}
       UPSTREAM_TIMEOUT_MS: '15000'
       AUTH_SERVICE_URL: http://auth-service:3001
       USER_TRUST_SERVICE_URL: http://user-trust-service:3002
@@ -217,6 +218,15 @@ services:
       NEST_PROJECT: payment-service
       DATABASE_URL_PAYMENT: ${DATABASE_URL_PAYMENT:-}
       PORT: '3007'
+      ORDER_SERVICE_URL: http://order-service:3004
+      WALLET_SERVICE_URL: http://wallet-service:3009
+      USER_TRUST_SERVICE_URL: http://user-trust-service:3002
+      TOPUP_MOCK_ENABLED: ${TOPUP_MOCK_ENABLED:-false}
+      VNPAY_TMN_CODE: ${VNPAY_TMN_CODE:-}
+      VNPAY_HASH_SECRET: ${VNPAY_HASH_SECRET:-}
+      VNPAY_RETURN_URL: ${VNPAY_RETURN_URL:-}
+      VNPAY_PAY_URL: ${VNPAY_PAY_URL:-}
+      VNPAY_BANK_CODE: ${VNPAY_BANK_CODE:-}
     ports:
       - '3007:3007'
 
@@ -268,6 +278,7 @@ services:
       DATABASE_URL_WALLET: ${DATABASE_URL_WALLET:-}
       PORT: '3009'
       USER_TRUST_SERVICE_URL: http://user-trust-service:3002
+      TOPUP_MOCK_ENABLED: ${TOPUP_MOCK_ENABLED:-false}
       WALLET_WITHDRAWALS_ENABLED: ${WALLET_WITHDRAWALS_ENABLED:-false}
     ports:
       - '3009:3009'

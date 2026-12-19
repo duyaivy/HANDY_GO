@@ -186,6 +186,42 @@ export class PaymentQueryService {
     };
   }
 
+  async getWorkerEscrowSummary(userId: string) {
+    const where: Prisma.PaymentSettlementWhereInput = {
+      status: { in: ['pending', 'processing', 'failed'] },
+      payment: {
+        workerUserId: userId,
+        method: 'point',
+        status: { in: ['succeeded', 'partially_refunded'] },
+      },
+    };
+    const [totalAgg, frozenAgg] = await this.database.client.$transaction([
+      this.database.client.paymentSettlement.aggregate({
+        where,
+        _sum: { workerEarning: true },
+        _count: { _all: true },
+      }),
+      this.database.client.paymentSettlement.aggregate({
+        where: { ...where, disputeFrozenAt: { not: null } },
+        _sum: { workerEarning: true },
+        _count: { _all: true },
+      }),
+    ]);
+    const pendingSettlement = totalAgg._sum.workerEarning ?? 0n;
+    const frozenDisputeAmount = frozenAgg._sum.workerEarning ?? 0n;
+    const heldAmount =
+      pendingSettlement > frozenDisputeAmount
+        ? pendingSettlement - frozenDisputeAmount
+        : 0n;
+    return {
+      pendingSettlement: pendingSettlement.toString(),
+      heldAmount: heldAmount.toString(),
+      frozenDisputeAmount: frozenDisputeAmount.toString(),
+      pendingCount: totalAgg._count._all,
+      frozenDisputeCount: frozenAgg._count._all,
+    };
+  }
+
   async list(userId: string, query: PaymentQueryDto, admin = false) {
     const statusWhere: Prisma.PaymentWhereInput['status'] = query.status
       ? Array.isArray(query.status)

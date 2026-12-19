@@ -1,9 +1,11 @@
-import CategoryService from '@/feature/end-user/categories-service/components/CategoryService';
-import React from 'react';
-;
+import React, { Suspense } from "react";
+import CategoryService from "@/feature/end-user/categories-service/components/CategoryService";
 
-// Next.js Route: /(end-user)/category_service
-// Trang này chỉ gọi lại UI từ features/end-user/category-service
+// Next.js Route: /(end-users)/services
 export default function CategoryServiceAppPage() {
-  return <CategoryService />;
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-white" />}>
+      <CategoryService />
+    </Suspense>
+  );
 }

@@ -43,10 +43,23 @@ export function workerFinancialSummary(payments: OrderPaymentRecord[], ledger: W
     const feeRecovered = BigInt(item.refundedAmount) - workerRecovery(item);
     return sum + BigInt(item.platformFee) - feeRecovered;
   }, 0n);
+  const isPendingEscrow = (item: OrderPaymentRecord) => {
+    if (item.method === 'cash' || !['succeeded', 'partially_refunded'].includes(item.status))
+      return false;
+    if (item.escrowStatus === 'held' || item.escrowStatus === 'frozen_dispute')
+      return true;
+    if (item.escrowStatus)
+      return false;
+    return Boolean(item.settlement && ['pending', 'processing', 'failed'].includes(item.settlement.status));
+  };
+  const pendingSettlement = paid
+    .filter(isPendingEscrow)
+    .reduce((sum, item) => sum + BigInt(item.settlement?.workerEarning ?? item.workerEarning), 0n);
   return {
     weeklyEarnings: paid.filter(item => inWeek(item.paidAt)).reduce((sum, item) => sum + BigInt(item.workerEarning) - workerRecovery(item), 0n).toString(),
     completedJobs: new Set(owned.filter(item => inWeek(item.orderCompletedAt)).map(item => item.orderId)).size,
     commissionPaid: (commissionDebited + pointCommission).toString(),
     cashCommissionDue: cashCommissionDue.toString(),
+    pendingSettlement: pendingSettlement.toString(),
   };
 }
