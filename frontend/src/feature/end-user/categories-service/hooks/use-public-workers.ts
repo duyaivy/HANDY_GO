@@ -1,9 +1,22 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import publicWorkersApi from "../api/public-workers.api";
+import type { ServiceReviewParams } from "../types/public-service-reviews";
 import type {
   PublicServiceWorkersQueryParams,
   PublicWorkerReviewsQueryParams,
 } from "../types/public-workers.types";
+
+export function usePublicServiceReviewsQuery(serviceId: string, params: ServiceReviewParams) {
+  return useQuery({
+    queryKey: ["public-service-reviews", serviceId, params],
+    queryFn: ({ signal }) => publicWorkersApi.getServiceReviews(serviceId, params, signal),
+    enabled: Boolean(serviceId),
+    placeholderData: keepPreviousData,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+}
 
 export function usePublicServiceWorkerCountsQuery(
   serviceIds: readonly string[],

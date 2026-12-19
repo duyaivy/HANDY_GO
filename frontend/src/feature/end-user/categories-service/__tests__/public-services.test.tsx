@@ -60,8 +60,10 @@ const mockGetServiceWorkerCounts = vi.fn();
 const mockListWorkersByService = vi.fn();
 const mockGetWorkerProfile = vi.fn();
 const mockGetWorkerReviews = vi.fn();
+const mockGetServiceReviews = vi.fn();
 vi.mock("../api/public-workers.api", () => ({
   default: {
+    getServiceReviews: (...args: unknown[]) => mockGetServiceReviews(...args),
     getServiceWorkerCounts: (...args: unknown[]) =>
       mockGetServiceWorkerCounts(...args),
     listWorkersByService: (...args: unknown[]) =>
@@ -492,6 +494,9 @@ describe("ServiceDetail", () => {
       items: [],
       pagination: { page: 1, limit: 6, total: 0, totalPages: 0 },
     });
+    mockGetServiceReviews.mockResolvedValue({
+      stats: { ratingCount: 0 }, data: [], pagination: { totalPages: 0 },
+    });
   });
 
   it("renders detail info, price range, share & download actions, suggestionGroups, and related services", async () => {
@@ -522,6 +527,10 @@ describe("ServiceDetail", () => {
     ).toBeInTheDocument();
 
     // Section 1: Price + Note + Actions
+    expect(await screen.findByText("Chưa có đánh giá từ khách hàng")).toBeVisible();
+    expect(mockGetServiceReviews).toHaveBeenCalledWith(
+      "svc-1", { page: 1, limit: 10, sortBy: "newest" }, expect.any(AbortSignal),
+    );
     expect(screen.getByText("150.000 – 350.000đ")).toBeInTheDocument();
     expect(
       screen.getByText(
@@ -662,6 +671,7 @@ describe("ServiceDetail", () => {
       screen.queryByRole("heading", { name: "Thợ cung cấp dịch vụ" }),
     ).not.toBeInTheDocument();
     expect(mockListWorkersByService).not.toHaveBeenCalled();
+    expect(mockGetServiceReviews).not.toHaveBeenCalled();
     expect(mockServiceList).not.toHaveBeenCalled();
   });
 
@@ -690,6 +700,7 @@ describe("ServiceDetail", () => {
       screen.queryByRole("heading", { name: "Thợ cung cấp dịch vụ" }),
     ).not.toBeInTheDocument();
     expect(mockListWorkersByService).not.toHaveBeenCalled();
+    expect(mockGetServiceReviews).not.toHaveBeenCalled();
     expect(mockServiceList).not.toHaveBeenCalled();
   });
 });

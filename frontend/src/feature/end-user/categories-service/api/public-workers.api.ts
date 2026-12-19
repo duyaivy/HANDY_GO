@@ -1,5 +1,6 @@
 import queryString from "query-string";
 import http from "@/shared/api/http";
+import { serviceReviewsSchema, type ServiceReviewParams } from "../types/public-service-reviews";
 import type {
   PublicServiceWorkerCountsResponse,
   PublicServiceWorkersQueryParams,
@@ -17,6 +18,19 @@ const publicRequestOptions = {
 } as const;
 
 const publicWorkersApi = {
+  async getServiceReviews(
+    serviceId: string,
+    { page, limit, rating, hasComment, sortBy }: ServiceReviewParams,
+    signal?: AbortSignal,
+  ) {
+    const query = queryString.stringify({ page, limit, rating, hasComment, sortBy });
+    const { payload } = await http.get<unknown>(
+      `public/services/${encodeURIComponent(serviceId)}/reviews?${query}`,
+      { ...publicRequestOptions, signal },
+    );
+    return serviceReviewsSchema.parse(payload);
+  },
+
   async getServiceWorkerCounts(
     serviceIds: readonly string[],
     signal?: AbortSignal,

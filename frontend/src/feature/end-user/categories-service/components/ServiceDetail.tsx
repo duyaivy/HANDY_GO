@@ -35,6 +35,7 @@ import {
 } from "./PublicServiceCard";
 import { SafeServiceImage } from "./SafeServiceImage";
 import { ServiceWorkersSection } from "./ServiceWorkersSection";
+import { ServiceReviewsSection } from "./ServiceReviewsSection";
 import { WorkerProfileModal } from "./WorkerProfileModal";
 import {
   formatPublicServicePriceRange,
@@ -474,6 +475,14 @@ export const ServiceDetail: React.FC = () => {
             key={service.id}
             serviceId={service.id}
             onSelectWorker={setSelectedWorkerId}
+          />
+        )}
+
+        {!isUnavailableService && service?.id === id && (
+          <ServiceReviewsSection
+            key={`reviews:${id}`}
+            serviceId={id}
+            onOpenDownload={handleDownloadApp}
           />
         )}
 
