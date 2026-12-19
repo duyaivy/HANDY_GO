@@ -33,7 +33,7 @@ export interface ServiceDiscoveryProps {
   categories: CategoryResType[];
   categoriesLoading: boolean;
   categoriesError: boolean;
-  categoriesHasMore: boolean;
+  requireCategory: boolean;
 
   services: ServiceResType[];
   servicesLoading: boolean;
@@ -174,7 +174,7 @@ export const ServiceDiscovery: React.FC<ServiceDiscoveryProps> = ({
   categories,
   categoriesLoading,
   categoriesError,
-  categoriesHasMore,
+  requireCategory,
   services,
   servicesLoading,
   servicesError,
@@ -488,6 +488,10 @@ export const ServiceDiscovery: React.FC<ServiceDiscoveryProps> = ({
                         </div>
                       ))}
                     </div>
+                  ) : requireCategory ? (
+                    <p className="px-4 py-4 text-center text-sm text-slate-500">
+                      Vui lòng chọn một danh mục để xem gợi ý.
+                    </p>
                   ) : suggestionsError ? (
                     <p className="px-4 py-4 text-center text-sm text-rose-600">
                       Không thể tải gợi ý tìm kiếm. Vui lòng thử lại.
@@ -698,12 +702,6 @@ export const ServiceDiscovery: React.FC<ServiceDiscoveryProps> = ({
                   ))}
                 </div>
               )}
-
-              {categoriesHasMore && (
-                <p className="mt-4 text-center text-xs text-slate-400">
-                  Đang hiển thị các danh mục đã tải từ hệ thống.
-                </p>
-              )}
             </>
           )}
         </div>
@@ -718,7 +716,7 @@ export const ServiceDiscovery: React.FC<ServiceDiscoveryProps> = ({
                 Danh sách dịch vụ
               </h2>
 
-              {!servicesLoading && !servicesError && (
+              {!servicesLoading && !servicesError && !requireCategory && (
                 <p className="mt-1 text-sm text-slate-500">
                   Tìm thấy {total} dịch vụ
                 </p>
@@ -758,6 +756,10 @@ export const ServiceDiscovery: React.FC<ServiceDiscoveryProps> = ({
                 <PublicServiceCardSkeleton key={index} />
               ))}
             </div>
+          ) : requireCategory ? (
+            <p role="status" className="rounded-2xl bg-white p-10 text-center text-sm text-slate-700">
+              Vui lòng chọn một danh mục để xem dịch vụ.
+            </p>
           ) : servicesError ? (
             <p className="rounded-2xl bg-white p-10 text-center text-sm text-red-600">
               Không tải được dịch vụ.

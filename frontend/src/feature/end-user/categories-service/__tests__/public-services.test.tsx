@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CategoryResType } from "@/feature/catagories/schema/category.schema";
@@ -334,6 +335,18 @@ describe("PublicServiceCard", () => {
 });
 
 describe("CategoryService discovery integration", () => {
+  function categoryPage(data: CategoryResType[], page = 1, totalPages = 1) {
+    return {
+      payload: { data: { data, meta: { page, limit: 100, total: data.length, totalPages } } },
+    };
+  }
+
+  function activeCategories(count: number) {
+    return Array.from({ length: count }, (_, index) => ({
+      ...sampleCategory, id: `cat-${index}`, name: `Danh mục ${index}`,
+    }));
+  }
+
   beforeEach(() => {
     vi.clearAllMocks();
     window.sessionStorage.clear();
@@ -377,6 +390,101 @@ describe("CategoryService discovery integration", () => {
         });
       },
     );
+  });
+
+  it("waits for every active category page before requesting paginated results and suggestions", async () => {
+    mockSearchParamsString = "search=gas&page=3";
+    let finish!: (value: ReturnType<typeof categoryPage>) => void;
+    mockCategoryList
+      .mockResolvedValueOnce(categoryPage([sampleCategory], 1, 2))
+      .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    mockServiceList.mockResolvedValue({
+      payload: { data: { data: [sampleService], meta: { page: 3, limit: 8, total: 41, totalPages: 6 } } },
+    });
+    renderWithQuery(<CategoryService />);
+    expect(mockServiceList).not.toHaveBeenCalled();
+    await waitFor(() => expect(mockCategoryList).toHaveBeenCalledTimes(2));
+    for (const page of ["1", "2"]) {
+      expect(mockCategoryList).toHaveBeenCalledWith(expect.objectContaining({ page, isActive: "true" }));
+    }
+    expect(mockServiceList).not.toHaveBeenCalled();
+    finish(categoryPage([
+      sampleCategory,
+      { ...sampleCategory, id: "disabled", isActive: false },
+      { ...sampleCategory, id: "other", name: "Khác" },
+    ], 2, 2));
+    expect(await screen.findByText("Tìm thấy 41 dịch vụ")).toBeVisible();
+    const filters = { search: "gas", isActive: "true", categoryId: ["cat-ac", "other"] };
+    expect(mockServiceList).toHaveBeenCalledTimes(2);
+    expect(mockServiceList).toHaveBeenCalledWith({ ...filters, page: "3", limit: "8" });
+    expect(mockServiceList).toHaveBeenCalledWith({ ...filters, page: "1", limit: "6" });
+    fireEvent.click(screen.getByRole("button", { name: "Sau" }));
+    expect(mockReplace).toHaveBeenCalledWith("/services?search=gas&page=4", { scroll: false });
+  });
+
+  it.each(["empty", "inactive", "failed", "partial"])("blocks both service requests for %s categories", async (state) => {
+    mockSearchParamsString = state === "partial" ? "search=gas&categoryId=other" : "search=gas";
+    if (state === "partial") mockCategoryList.mockResolvedValueOnce(categoryPage([sampleCategory], 1, 2));
+    if (state === "failed" || state === "partial") {
+      mockCategoryList.mockRejectedValue(new Error("offline"));
+    } else {
+      mockCategoryList.mockResolvedValue(categoryPage(
+        state === "empty" ? [] : [{ ...sampleCategory, isActive: false }],
+      ));
+    }
+    renderWithQuery(<CategoryService />);
+    fireEvent.focus(screen.getByLabelText("Tìm kiếm dịch vụ"));
+    await screen.findByText(state === "failed" || state === "partial"
+      ? "Không tải được danh mục." : "Chưa có danh mục.");
+    expect(mockServiceList).not.toHaveBeenCalled();
+    expect(mockGetServiceWorkerCounts).not.toHaveBeenCalled();
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it("removes a disabled category from the URL only after validation and preserves search", async () => {
+    mockSearchParamsString = "search=gas&categoryId=disabled&page=4";
+    mockCategoryList.mockResolvedValue(categoryPage([
+      sampleCategory, { ...sampleCategory, id: "disabled", isActive: false },
+    ]));
+    renderWithQuery(<CategoryService />);
+    await waitFor(() => expect(mockReplace).toHaveBeenCalledWith("/services?search=gas", { scroll: false }));
+    expect(mockServiceList).not.toHaveBeenCalled();
+    expect(readServicesListReturnHref()).toBe("/services?search=gas");
+  });
+
+  it("sends all 50 eligible IDs at the backend limit", async () => {
+    const categories = activeCategories(50);
+    mockCategoryList.mockResolvedValue(categoryPage(categories));
+    mockSearchParamsString = "search=gas";
+    renderWithQuery(<CategoryService />);
+    await waitFor(() => expect(mockServiceList).toHaveBeenCalledTimes(2));
+    for (const [params] of mockServiceList.mock.calls) {
+      expect(params.categoryId).toEqual(categories.map(({ id }) => id));
+    }
+  });
+
+  it("requires a selection above 50 and accepts an active URL category from the last page", async () => {
+    mockSearchParamsString = "search=gas";
+    const categories = activeCategories(101);
+    mockCategoryList.mockImplementation(({ page }) => Promise.resolve(
+      categoryPage(page === "1" ? categories.slice(0, 100) : categories.slice(100), Number(page), 2),
+    ));
+    const view = renderWithQuery(<CategoryService />);
+    await screen.findByText("Vui lòng chọn một danh mục để xem dịch vụ.");
+    fireEvent.focus(screen.getByLabelText("Tìm kiếm dịch vụ"));
+    expect(screen.getByText("Vui lòng chọn một danh mục để xem gợi ý.")).toBeVisible();
+    expect(mockServiceList).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Lọc theo danh mục"), { target: { value: "cat-100" } });
+    expect(mockReplace).toHaveBeenCalledWith("/services?search=gas&categoryId=cat-100", { scroll: false });
+    view.unmount();
+    mockReplace.mockClear();
+    mockSearchParamsString = "search=gas&categoryId=cat-100";
+    renderWithQuery(<CategoryService />);
+    await waitFor(() => expect(mockServiceList).toHaveBeenCalledTimes(2));
+    for (const [params] of mockServiceList.mock.calls) {
+      expect(params).toMatchObject({ categoryId: ["cat-100"], isActive: "true", search: "gas" });
+    }
+    expect(mockReplace).not.toHaveBeenCalled();
   });
 
   it("shows debounced suggestion dropdown and navigates on suggestion click while saving list state", async () => {
