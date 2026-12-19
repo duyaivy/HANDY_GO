@@ -16,6 +16,8 @@ export type ServiceResType = {
     id: string;
     name: string;
     imageUrl: string | null;
+    parentId?: string | null;
+    isActive?: boolean;
     suggestionGroups?: ServiceSuggestionGroup[] | null;
   };
 };

@@ -3,13 +3,17 @@ import serviceApiRequest from "../api/service.api";
 import { ServiceListConfig } from "../types/service-list-config.types";
 import { CreateServiceBodyType, UpdateServiceBodyType } from "../schema/service.schema";
 
-export const useServiceListQuery = (queryConfig: ServiceListConfig) => {
+export const useServiceListQuery = (
+  queryConfig: ServiceListConfig,
+  enabled = true,
+) => {
   return useQuery({
     queryKey: ["services", queryConfig],
     queryFn: async () => {
       const response = await serviceApiRequest.list(queryConfig);
       return response.payload.data;
     },
+    enabled,
   });
 };
 export const useCreateServiceMutation = () => {
