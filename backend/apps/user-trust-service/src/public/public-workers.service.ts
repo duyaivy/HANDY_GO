@@ -1,17 +1,25 @@
 import {
   BadRequestException,
   Injectable,
+  InternalServerErrorException,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/user-trust-client';
 import { UserTrustPrismaService } from '@app/database';
+import { CatalogClient } from '../clients/catalog.client.js';
 import {
   anonymizeReviewerName,
   maskFullName,
   sanitizePublicText,
 } from '../common/utils/mask.util.js';
 import type { ListPublicServiceWorkersDto } from './dto/list-public-service-workers.dto.js';
-import type { ListPublicWorkerReviewsDto } from './dto/list-public-worker-reviews.dto.js';
+import type { ListPublicServiceReviewsDto } from './dto/list-public-service-reviews.dto.js';
+import type {
+  ListPublicWorkerReviewsDto,
+  PublicReviewSortBy,
+} from './dto/list-public-worker-reviews.dto.js';
+import type { PublicServiceReviewsResponseDto } from './dto/public-service-review-response.dto.js';
 import type {
   PublicServiceWorkerItemDto,
   PublicWorkerAreaDto,
@@ -26,9 +34,38 @@ interface RatingGroupRow {
   _count?: { rating?: number };
 }
 
+// shortcut: exact safe phrases only, expand when comments have public-disclosure approval.
+const PUBLIC_SERVICE_REVIEW_COMMENTS = [
+  'Dịch vụ tốt',
+  'Rất hài lòng',
+  'Thợ đến đúng giờ',
+  'Thợ làm việc cẩn thận',
+  'Chất lượng tốt',
+  'Chưa hài lòng',
+  'Thợ đến muộn',
+  'Good service',
+  'Great service',
+  'Arrived on time',
+  'The worker arrived on time and worked carefully.',
+  'Not satisfied',
+];
+
+const SERVICE_REVIEW_ORDER: Record<
+  PublicReviewSortBy,
+  Prisma.WorkerReviewOrderByWithRelationInput[]
+> = {
+  newest: [{ createdAt: 'desc' }, { id: 'asc' }],
+  oldest: [{ createdAt: 'asc' }, { id: 'asc' }],
+  highest_rating: [{ rating: 'desc' }, { createdAt: 'desc' }, { id: 'asc' }],
+  lowest_rating: [{ rating: 'asc' }, { createdAt: 'desc' }, { id: 'asc' }],
+};
+
+const PUBLIC_SUB_RATINGS = ['good', 'neutral', 'bad'];
+
 function computeRatingStats(groups: RatingGroupRow[]): {
   averageRating: number;
   ratingCount: number;
+  ratingSum: number;
   ratingDistribution: Record<number, number>;
 } {
   const ratingDistribution: Record<number, number> = {
@@ -57,6 +94,7 @@ function computeRatingStats(groups: RatingGroupRow[]): {
   return {
     averageRating,
     ratingCount,
+    ratingSum,
     ratingDistribution,
   };
 }
@@ -72,7 +110,10 @@ function mapPublicAreas(
 
 @Injectable()
 export class PublicWorkersService {
-  constructor(private readonly db: UserTrustPrismaService) {}
+  constructor(
+    private readonly db: UserTrustPrismaService,
+    private readonly catalog: CatalogClient,
+  ) {}
 
   private buildEligibleWorkerWhere(serviceId?: string) {
     return {
@@ -94,6 +135,146 @@ export class PublicWorkersService {
         some: serviceId ? { serviceId, isActive: true } : { isActive: true },
       },
     };
+  }
+
+  async listPublicReviewsByService(
+    serviceId: string,
+    {
+      page = 1,
+      limit = 10,
+      rating,
+      hasComment,
+      hasMedia,
+      sortBy = 'newest',
+    }: ListPublicServiceReviewsDto,
+  ): Promise<PublicServiceReviewsResponseDto> {
+    const service = await this.catalog
+      .getService(serviceId, { publicOnly: true })
+      .catch((error: unknown) => {
+        if (error instanceof ServiceUnavailableException) {
+          throw new InternalServerErrorException(
+            'Không thể kiểm tra dịch vụ công khai',
+            { cause: error },
+          );
+        }
+        throw error;
+      });
+    const serviceName = sanitizePublicText(service.name)?.trim();
+    if (!serviceName) {
+      throw new InternalServerErrorException('Dịch vụ công khai thiếu tên');
+    }
+
+    const eligible: Prisma.WorkerReviewWhereInput = {
+      serviceId,
+      status: 'published',
+      rating: { gte: 1, lte: 5 },
+      worker: { workerProfile: { is: this.buildEligibleWorkerWhere() } },
+    };
+    const publicComment = { comment: { in: PUBLIC_SERVICE_REVIEW_COMMENTS } };
+    const filtered: Prisma.WorkerReviewWhereInput = {
+      ...eligible,
+      ...(rating === undefined ? {} : { rating }),
+      ...(hasComment === true ? publicComment : {}),
+      ...(hasComment === false
+        ? { OR: [{ comment: null }, { NOT: publicComment }] }
+        : {}),
+    };
+
+    return this.db.$transaction(
+      async (tx) => {
+        const groups = await tx.workerReview.groupBy({
+          by: ['rating'],
+          where: eligible,
+          _count: { rating: true },
+        });
+        const { ratingCount, ratingDistribution, ratingSum } =
+          computeRatingStats(groups);
+        const stats = {
+          averageRating: ratingCount
+            ? Math.round((100 * ratingSum) / ratingCount) / 100
+            : 0,
+          ratingCount,
+          ratingDistribution,
+          commentCount: await tx.workerReview.count({
+            where: { ...eligible, ...publicComment },
+          }),
+          // shortcut: all attachments are private until ReviewMedia supports public-disclosure approval.
+          mediaCount: 0,
+        };
+        let total = 0;
+        if (hasMedia !== true) {
+          total =
+            rating === undefined && hasComment === undefined
+              ? stats.ratingCount
+              : await tx.workerReview.count({ where: filtered });
+        }
+        const totalPages = Math.ceil(total / limit);
+        const reviews =
+          page > totalPages
+            ? []
+            : await tx.workerReview.findMany({
+                where: filtered,
+                skip: (page - 1) * limit,
+                take: limit,
+                orderBy: SERVICE_REVIEW_ORDER[sortBy],
+                select: {
+                  id: true,
+                  rating: true,
+                  attitudeRating: true,
+                  qualityRating: true,
+                  speedRating: true,
+                  comment: true,
+                  isEdited: true,
+                  editedAt: true,
+                  createdAt: true,
+                  worker: {
+                    select: {
+                      fullName: true,
+                      workerProfile: { select: { id: true } },
+                    },
+                  },
+                },
+              });
+
+        return {
+          statusCode: 200,
+          message: 'Lấy danh sách đánh giá công khai theo dịch vụ thành công',
+          stats,
+          data: reviews.map((review) => ({
+            id: review.id,
+            serviceId: service.id,
+            serviceName,
+            rating: review.rating,
+            attitudeRating: PUBLIC_SUB_RATINGS.includes(review.attitudeRating)
+              ? review.attitudeRating
+              : null,
+            qualityRating: PUBLIC_SUB_RATINGS.includes(review.qualityRating)
+              ? review.qualityRating
+              : null,
+            speedRating: PUBLIC_SUB_RATINGS.includes(review.speedRating)
+              ? review.speedRating
+              : null,
+            comment: sanitizePublicText(
+              PUBLIC_SERVICE_REVIEW_COMMENTS.find(
+                (phrase) => phrase === review.comment,
+              ),
+            ),
+            worker: {
+              id: review.worker.workerProfile!.id,
+              displayName: maskFullName(review.worker.fullName),
+              isVerified: true,
+            },
+            reviewer: { displayName: anonymizeReviewerName() },
+            media: [],
+            isEdited: review.isEdited,
+            editedAt: review.editedAt,
+            createdAt: review.createdAt,
+          })),
+          pagination: { page, limit, total, totalPages },
+        };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
   }
 
   async getPublicServiceWorkerCounts(serviceIds: string[]) {

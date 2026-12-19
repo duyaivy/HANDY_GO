@@ -37,6 +37,12 @@ export const PUBLIC_ROUTE_RULES: readonly PublicRouteRule[] = [
     pattern: /^\/api\/v1\/public\/services\/[^/]+\/workers$/,
   },
   {
+    path: '/api/v1/public/services/:serviceId/reviews',
+    methods: ['GET', 'HEAD'],
+    match: 'regex',
+    pattern: /^\/api\/v1\/public\/services\/[^/]+\/reviews$/,
+  },
+  {
     path: '/api/v1/public/workers/:id',
     methods: ['GET', 'HEAD'],
     match: 'regex',
