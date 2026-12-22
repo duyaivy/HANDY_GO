@@ -153,6 +153,7 @@ services:
       - ./keys/jwt-public.pem:/run/keys/jwt-public.pem:ro
     ports: ['3300:3000']
     depends_on:
+      redis: { condition: service_healthy }
       order-service: { condition: service_healthy }
       tracking-service: { condition: service_healthy }
     healthcheck: *http-health

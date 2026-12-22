@@ -30,7 +30,10 @@
         "api-gateway",
         "user-trust-service",
         "message-service",
-        "order-service"
+        "order-service",
+        "catalog-service",
+        "matching-service",
+        "payment-service"
       ],
       "wireguard_http": true
     },

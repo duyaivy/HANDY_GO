@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import amqp from 'amqplib';
+import { Redis } from 'ioredis';
 import { PrismaClient as CatalogClient } from '@prisma/catalog-client';
 import { PrismaClient as OrderClient } from '@prisma/order-client';
 import { PrismaClient as TrackingClient } from '@prisma/tracking-client';
@@ -15,6 +16,7 @@ const trackingUrl = process.env.HG64_TRACKING_DATABASE_URL;
 const orderApi = process.env.HG64_ORDER_URL;
 const gatewayApi = process.env.HG64_GATEWAY_URL;
 const rabbitUrl = process.env.HG64_RABBITMQ_URL;
+const redisUrl = process.env.HG64_REDIS_URL ?? 'redis://127.0.0.1:6380';
 const privateKeyPath = process.env.HG64_JWT_PRIVATE_KEY_PATH;
 const missing = Object.entries({ catalogUrl, orderUrl, trackingUrl, orderApi, gatewayApi, rabbitUrl, privateKeyPath })
   .filter(([, value]) => !value).map(([key]) => key);
@@ -28,6 +30,7 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
   const minimumBidPrice = 150000;
   let connection: Awaited<ReturnType<typeof amqp.connect>>;
   let channel: Awaited<ReturnType<typeof connection.createConfirmChannel>>;
+  let redis: Redis;
   let privateKey: string;
 
   const waitFor = async <T>(read: () => Promise<T | false>, label: string, timeoutMs = 60_000): Promise<T> => {
@@ -56,11 +59,25 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
     return json.data;
   };
 
-  const token = (userId: string, role: string) => {
+  const token = async (userId: string, role: string) => {
     const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
-    const now = Math.floor(Date.now() / 1000);
+    const nowMs = Date.now();
+    const now = Math.floor(nowMs / 1000);
+    const accountId = randomUUID();
+    const sid = randomUUID();
+    await redis.set(
+      `auth:session:active:${sid}`,
+      JSON.stringify({
+        accountId,
+        userId,
+        createdAtMs: nowMs,
+        expiresAtMs: nowMs + 300_000,
+      }),
+      'EX',
+      300,
+    );
     const signed = `${encode({ alg: 'RS256', typ: 'JWT' })}.${encode({
-      sub: randomUUID(), userId, sid: randomUUID(), roles: [role], permissions: [],
+      sub: accountId, userId, sid, roles: [role], permissions: [],
       tokenType: 'access', iss: 'handy-go-auth', aud: 'handy-go-api', iat: now, exp: now + 300,
     })}`;
     return `${signed}.${sign('RSA-SHA256', Buffer.from(signed), privateKey).toString('base64url')}`;
@@ -68,7 +85,7 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
 
   const gatewayGet = async (path: string, userId: string, role = 'Customer') => {
     const response = await fetch(`${gatewayApi}${path}`, {
-      headers: { authorization: `Bearer ${token(userId, role)}` },
+      headers: { authorization: `Bearer ${await token(userId, role)}` },
     });
     const json = await response.json();
     if (!response.ok) throw new Error(`Gateway ${path}: HTTP ${response.status} ${JSON.stringify(json)}`);
@@ -158,9 +175,12 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
     `;
     connection = await amqp.connect(rabbitUrl!);
     channel = await connection.createConfirmChannel();
+    redis = new Redis(redisUrl);
+    await redis.ping();
     await waitFor(async () => (await channel.checkQueue('tracking-service')).consumerCount > 0, 'Tracking RabbitMQ consumer');
   });
   afterAll(async () => {
+    if (redis) await redis.quit();
     if (channel) await channel.close();
     if (connection) await connection.close();
     await orders.$disconnect();
@@ -172,7 +192,7 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
     const f = await createOrder();
     const abort = new AbortController();
     const live = await fetch(`${gatewayApi}/api/v1/tracking/requests/${f.serviceRequestId}/live`, {
-      headers: { authorization: `Bearer ${token(f.customerId, 'Customer')}` }, signal: abort.signal,
+      headers: { authorization: `Bearer ${await token(f.customerId, 'Customer')}` }, signal: abort.signal,
     });
     expect(live.status).toBe(200);
     expect(live.headers.get('content-type')).toContain('text/event-stream');
