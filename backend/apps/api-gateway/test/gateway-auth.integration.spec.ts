@@ -15,8 +15,10 @@ import { AdminRoleGuard } from '../src/auth/admin-role.guard.js';
 import {
   AuthModule,
   AuthSignerModule,
+  SessionRevocationService,
   TokenVerifierService,
   TokenSignerService,
+  type SessionCacheStore,
 } from '@app/auth';
 import type { ConfigService } from '@app/config';
 
@@ -261,6 +263,178 @@ describe('GatewayAuthMiddleware Integration (Real RS256 Tokens)', () => {
       expect(req.headers['x-user-roles']).toBeUndefined();
       expect(req.headers['x-user-id']).toBeUndefined();
       expect(req.headers['x-internal-secret']).toBe('super-secret-internal-key');
+    });
+  });
+
+  describe('Session revocation on P1 sensitive routes (Admin, KYC, Payment, Wallet - HG-100)', () => {
+    const accountId = '11111111-1111-4111-8111-111111111111';
+    const userId = '22222222-2222-4222-8222-222222222222';
+    const sidA = '33333333-3333-4333-8333-333333333333';
+    const sidB = '44444444-4444-4444-8444-444444444444';
+
+    const sensitiveRoutes = [
+      { label: 'Admin', method: 'GET', path: '/api/v1/admin/kyc-cases' },
+      { label: 'KYC', method: 'GET', path: '/api/v1/users/me/kyc' },
+      { label: 'Payment', method: 'GET', path: '/api/v1/payments/me' },
+      { label: 'Wallet', method: 'GET', path: '/api/v1/wallets/me' },
+    ] as const;
+
+    function createSessionStack() {
+      const store = new Map<string, unknown>();
+      const cache: SessionCacheStore = {
+        get: vi.fn(async <T>(k: string) =>
+          store.has(k) ? (store.get(k) as T) : null,
+        ),
+        set: vi.fn(async (k: string, v: unknown) => {
+          store.set(k, v);
+        }),
+        del: vi.fn(async (k: string | string[]) => {
+          for (const key of Array.isArray(k) ? k : [k]) store.delete(key);
+        }),
+      };
+
+      const activeDbSessions = new Set([sidA, sidB]);
+      const revocationService = new SessionRevocationService(cache, {
+        inspectSession: vi.fn(async ({ sid }) =>
+          activeDbSessions.has(sid)
+            ? {
+                active: true,
+                createdAtMs: Date.now() - 5_000,
+                expiresAtMs: Date.now() + 3_600_000,
+              }
+            : { active: false },
+        ),
+      });
+
+      const middlewareWithRevocation = new GatewayAuthMiddleware(
+        realVerifier,
+        configService as unknown as ConfigService,
+        revocationService,
+      );
+
+      return { activeDbSessions, revocationService, middlewareWithRevocation };
+    }
+
+    it('accepts active session and immediately rejects with 401 across Admin, KYC, Payment, Wallet after logout', async () => {
+      const { activeDbSessions, revocationService, middlewareWithRevocation } =
+        createSessionStack();
+
+      const { token: tokenA } = await realSigner.signAccessToken({
+        accountId,
+        userId,
+        sessionId: sidA,
+        roles: ['Admin', 'Customer'],
+        permissions: ['user:manage', 'profile:read'],
+      });
+      const { token: tokenB } = await realSigner.signAccessToken({
+        accountId,
+        userId,
+        sessionId: sidB,
+        roles: ['Admin', 'Customer'],
+        permissions: ['user:manage', 'profile:read'],
+      });
+
+      // 1. Before logout: all 4 P1 routes accept tokenA
+      for (const route of sensitiveRoutes) {
+        const localNext = vi.fn();
+        const req = buildReq({
+          originalUrl: route.path,
+          method: route.method,
+          headers: { authorization: `Bearer ${tokenA}` },
+        });
+        const { res } = buildRes();
+        await middlewareWithRevocation.use(req, res, localNext);
+        expect(localNext).toHaveBeenCalledOnce();
+        expect(req.headers['x-user-session-id']).toBe(sidA);
+      }
+
+      // 2. Logout device A
+      activeDbSessions.delete(sidA);
+      await revocationService.invalidateSession(sidA);
+
+      // 3. Immediately after logout: all 4 P1 routes reject tokenA with 401
+      for (const route of sensitiveRoutes) {
+        const localNext = vi.fn();
+        const req = buildReq({
+          originalUrl: route.path,
+          method: route.method,
+          headers: { authorization: `Bearer ${tokenA}` },
+        });
+        const { res, status, json } = buildRes();
+        await middlewareWithRevocation.use(req, res, localNext);
+        expect(localNext).not.toHaveBeenCalled();
+        expect(status).toHaveBeenCalledWith(401);
+        expect(json).toHaveBeenCalledWith(
+          expect.objectContaining({
+            statusCode: 401,
+            code: 'UNAUTHORIZED',
+          }),
+        );
+        expect(req.headers['x-user-id']).toBeUndefined();
+      }
+
+      // 4. Device B remains active
+      const nextB = vi.fn();
+      const reqB = buildReq({
+        originalUrl: '/api/v1/wallets/me',
+        method: 'GET',
+        headers: { authorization: `Bearer ${tokenB}` },
+      });
+      const { res: resB } = buildRes();
+      await middlewareWithRevocation.use(reqB, resB, nextB);
+      expect(nextB).toHaveBeenCalledOnce();
+    });
+
+    it('immediately rejects all devices with 401 across Admin, KYC, Payment, Wallet after changePassword', async () => {
+      const { activeDbSessions, revocationService, middlewareWithRevocation } =
+        createSessionStack();
+
+      const { token: tokenA } = await realSigner.signAccessToken({
+        accountId,
+        userId,
+        sessionId: sidA,
+        roles: ['Admin'],
+        permissions: ['user:manage'],
+      });
+      const { token: tokenB } = await realSigner.signAccessToken({
+        accountId,
+        userId,
+        sessionId: sidB,
+        roles: ['Admin'],
+        permissions: ['user:manage'],
+      });
+
+      // Warm Redis cache for both devices
+      for (const token of [tokenA, tokenB]) {
+        const localNext = vi.fn();
+        const req = buildReq({
+          originalUrl: '/api/v1/payments/me',
+          method: 'GET',
+          headers: { authorization: `Bearer ${token}` },
+        });
+        await middlewareWithRevocation.use(req, buildRes().res, localNext);
+        expect(localNext).toHaveBeenCalledOnce();
+      }
+
+      // Simulate changePassword -> revokeAllSessions
+      activeDbSessions.clear();
+      await revocationService.invalidateAccountSessions(accountId, [sidA, sidB]);
+
+      // Both Device A and Device B are rejected 401 on every P1 sensitive route
+      for (const token of [tokenA, tokenB]) {
+        for (const route of sensitiveRoutes) {
+          const localNext = vi.fn();
+          const req = buildReq({
+            originalUrl: route.path,
+            method: route.method,
+            headers: { authorization: `Bearer ${token}` },
+          });
+          const { res, status } = buildRes();
+          await middlewareWithRevocation.use(req, res, localNext);
+          expect(localNext).not.toHaveBeenCalled();
+          expect(status).toHaveBeenCalledWith(401);
+        }
+      }
     });
   });
 });

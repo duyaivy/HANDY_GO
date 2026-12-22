@@ -7,6 +7,7 @@ import {
   AuthModule,
   AuthSignerModule,
   SESSION_CACHE_STORE,
+  SESSION_STATUS_CHECKER,
   SessionRevocationService,
 } from '@app/auth';
 import { RedisModule, RedisService } from '@app/redis';
@@ -68,6 +69,14 @@ import {
     },
     SessionRevocationService,
     SessionService,
+    {
+      provide: SESSION_STATUS_CHECKER,
+      inject: [RedisService, SessionService],
+      useFactory: (redis: RedisService, sessions: SessionService) =>
+        new SessionRevocationService(redis, {
+          inspectSession: (input) => sessions.inspectAccessSession(input),
+        }),
+    },
     UserTrustClient,
     AuthSeedService,
     AuthOutboxRepository,
@@ -91,6 +100,7 @@ import {
     AuthModule,
     AuthSignerModule,
     SessionRevocationService,
+    SESSION_STATUS_CHECKER,
     SessionService,
     UserTrustClient,
     AuthSeedService,

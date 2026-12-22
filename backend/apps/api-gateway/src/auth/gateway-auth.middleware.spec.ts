@@ -2,7 +2,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { Request, Response, NextFunction } from 'express';
 import { UnauthorizedException } from '@nestjs/common';
 import { GatewayAuthMiddleware } from './gateway-auth.middleware.js';
-import type { TokenVerifierService, JwtPayload } from '@app/auth';
+import type {
+  TokenVerifierService,
+  JwtPayload,
+  SessionStatusChecker,
+} from '@app/auth';
 import type { ConfigService } from '@app/config';
 
 const mockPayload: JwtPayload = {
@@ -275,7 +279,7 @@ describe('GatewayAuthMiddleware (Unit)', () => {
       expect(req.headers['x-forwarded-for']).toBe('127.0.0.1');
     });
 
-    it('ghi đè (overwrite) các header x-user-* giả mạo từ client', async () => {
+    it('ghi đè (overwrite) các header x-user-* giả mạo từ client và truyền x-user-session-id', async () => {
       tokenVerifier.verifyAccessToken.mockResolvedValue(mockPayload);
       const req = buildReq({
         originalUrl: '/api/v1/orders',
@@ -284,6 +288,7 @@ describe('GatewayAuthMiddleware (Unit)', () => {
           authorization: 'Bearer valid.jwt.token',
           'x-user-id': 'hacker-id',
           'x-user-account-id': 'hacker-acc',
+          'x-user-session-id': 'hacker-sid',
           'x-user-roles': 'Admin',
           'x-user-permissions': 'all:super',
         },
@@ -295,8 +300,111 @@ describe('GatewayAuthMiddleware (Unit)', () => {
       expect(next).toHaveBeenCalledOnce();
       expect(req.headers['x-user-id']).toBe('user-uuid');
       expect(req.headers['x-user-account-id']).toBe('account-uuid');
+      expect(req.headers['x-user-session-id']).toBe('session-uuid');
       expect(req.headers['x-user-roles']).toBe('Customer');
       expect(req.headers['x-user-permissions']).toBe('profile:read');
+    });
+  });
+
+  describe('session revocation enforcement (HG-100 Task 3)', () => {
+    it.each([
+      ['/api/v1/admin/kyc-cases', 'GET', 'SESSION_REVOKED'],
+      ['/api/v1/users/me/kyc', 'POST', 'SESSION_REVOKED'],
+      ['/api/v1/payments/me', 'GET', 'ACCOUNT_REVOKED'],
+      ['/api/v1/wallets/me', 'GET', 'MISSING_SESSION_CLAIMS'],
+    ] as const)(
+      'trả 401 và không gắn x-user-* khi session bị từ chối (%s %s -> %s)',
+      async (path, method, reason) => {
+        const sessionChecker: SessionStatusChecker = {
+          isSessionActive: vi.fn().mockResolvedValue({
+            active: false,
+            reason,
+            source: 'redis_revoked',
+          }),
+        };
+        const guardedMiddleware = new GatewayAuthMiddleware(
+          tokenVerifier as unknown as TokenVerifierService,
+          configService as unknown as ConfigService,
+          sessionChecker,
+        );
+        const warn = vi
+          .spyOn((guardedMiddleware as any).logger, 'warn')
+          .mockImplementation(() => {});
+
+        tokenVerifier.verifyAccessToken.mockResolvedValue(mockPayload);
+        const req = buildReq({
+          originalUrl: path,
+          method,
+          headers: { authorization: 'Bearer revoked.jwt.token' },
+        });
+        const { res, status, json } = buildRes();
+
+        await guardedMiddleware.use(req, res, next);
+
+        expect(next).not.toHaveBeenCalled();
+        expect(status).toHaveBeenCalledWith(401);
+        expect(json).toHaveBeenCalledWith(
+          expect.objectContaining({
+            statusCode: 401,
+            code: 'UNAUTHORIZED',
+            message:
+              'Phiên đăng nhập không hợp lệ hoặc đã bị thu hồi. Vui lòng đăng nhập lại.',
+            data: expect.objectContaining({
+              path,
+              requestId: expect.any(String),
+            }),
+          }),
+        );
+        expect(req.headers['x-user-id']).toBeUndefined();
+        expect(req.headers['x-user-account-id']).toBeUndefined();
+        expect(req.headers['x-user-session-id']).toBeUndefined();
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining(`[401] ${reason}`),
+        );
+        warn.mockRestore();
+      },
+    );
+
+    it('fail-closed trả 503 khi không thể xác minh trạng thái phiên (SESSION_CHECK_UNAVAILABLE)', async () => {
+      const sessionChecker: SessionStatusChecker = {
+        isSessionActive: vi.fn().mockResolvedValue({
+          active: false,
+          reason: 'SESSION_CHECK_UNAVAILABLE',
+          source: 'fallback_error',
+        }),
+      };
+      const guardedMiddleware = new GatewayAuthMiddleware(
+        tokenVerifier as unknown as TokenVerifierService,
+        configService as unknown as ConfigService,
+        sessionChecker,
+      );
+      const warn = vi
+        .spyOn((guardedMiddleware as any).logger, 'warn')
+        .mockImplementation(() => {});
+
+      tokenVerifier.verifyAccessToken.mockResolvedValue(mockPayload);
+      const req = buildReq({
+        originalUrl: '/api/v1/wallets/me/withdrawals',
+        method: 'POST',
+        headers: { authorization: 'Bearer valid.jwt.token' },
+      });
+      const { res, status, json } = buildRes();
+
+      await guardedMiddleware.use(req, res, next);
+
+      expect(next).not.toHaveBeenCalled();
+      expect(status).toHaveBeenCalledWith(503);
+      expect(json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          statusCode: 503,
+          code: 'DEPENDENCY_UNAVAILABLE',
+        }),
+      );
+      expect(req.headers['x-user-id']).toBeUndefined();
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('[503] SESSION_CHECK_UNAVAILABLE'),
+      );
+      warn.mockRestore();
     });
   });
 });

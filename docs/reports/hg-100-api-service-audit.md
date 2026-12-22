@@ -4,7 +4,7 @@
 - **Mã phát hiện:** `HG-SEC-002` (`Medium` / `P1`)
 - **Ngày kiểm kê:** `22/12/2026`
 - **Phạm vi:** Toàn bộ 12 microservice NestJS trong `backend/apps/` (**74 controller** + WebSocket Socket.IO tại `message-service`), thư viện dùng chung `@app/auth` (`backend/libs/auth/`), tuyến proxy `ai-service` (FastAPI) qua `api-gateway`, và cấu hình triển khai (`backend/docker-compose.yml`, `backend/deploy/production/compose.production.yml`, `backend/deploy/production/nginx/handygo.conf`).
-- **Mục đích:** Đáp ứng Tiêu chí nghiệm thu #3 của `HG-100` (*"Có danh sách rà soát các API/service dùng verifier dùng chung, ghi rõ API nào đã có session revocation check và API nào chưa"*) và làm đầu vào triển khai cho các bước tích hợp session revocation (ưu tiên **Admin, KYC, Payment, Wallet**).
+- **Cập nhật trạng thái sau Task 3 (`22/12/2026`):** Đã tích hợp kiểm tra session revocation 2 lớp tại `GatewayAuthMiddleware` (`api-gateway`) và `JwtAuthGuard` (`auth-service`, `payment-service`, `user-trust-service`, `catalog-service`, `matching-service`). Cột **Sau** trong Mục 5 phản ánh đúng trạng thái mã nguồn hiện tại (**178 route đi qua Gateway + 2 nhóm AI proxy + 6 route `message-service` = Có**; 4 route Wallet Admin nội bộ chưa mở proxy Gateway = **N/A (Internal)**).
 
 ---
 
@@ -116,116 +116,116 @@
 
 | Service | Method & Path | Cơ chế Auth hiện tại | Nhóm nhạy cảm | Trước | Sau | Ghi chú |
 | :--- | :--- | :--- | :---: | :---: | :---: | :--- |
-| `api-gateway` | `GET /health/ai` | `GatewayAuthMiddleware` + `AdminRoleGuard` | Admin (P1) | Chưa | _(chờ Task 3)_ | Không thuộc `/health` public |
-| `api-gateway` | `POST /health/ai/probe` | `GatewayAuthMiddleware` + `AdminRoleGuard` | Admin (P1) | Chưa | _(chờ Task 3)_ | Probe AI thủ công |
-| `user-trust-service` | `GET /api/v1/admin/kyc-cases` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:manage`) | Admin / KYC (P1) | Chưa | _(chờ Task 3)_ | `kyc-admin.controller.ts` |
-| `user-trust-service` | `GET /api/v1/admin/kyc-cases/:id` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:manage`) | Admin / KYC (P1) | Chưa | _(chờ Task 3)_ | Dữ liệu CCCD, selfie, OCR |
-| `user-trust-service` | `POST /api/v1/admin/kyc-cases/:id/review` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:manage`) | Admin / KYC (P1) | Chưa | _(chờ Task 3)_ | Phê duyệt/từ chối KYC |
-| `user-trust-service` | `GET /api/v1/admin/reviews` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:manage`) | Admin (P1) | Chưa | _(chờ Task 3)_ | `reviews-admin.controller.ts` |
-| `user-trust-service` | `GET /api/v1/admin/reviews/stats` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:manage`) | Admin (P1) | Chưa | _(chờ Task 3)_ | `reviews-admin.controller.ts` |
-| `user-trust-service` | `POST /api/v1/admin/reviews/analyze` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:manage`) | Admin (P1) | Chưa | _(chờ Task 3)_ | `reviews-admin.controller.ts` |
-| `user-trust-service` | `GET /api/v1/admin/reviews/:id` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:manage`) | Admin (P1) | Chưa | _(chờ Task 3)_ | `reviews-admin.controller.ts` |
-| `user-trust-service` | `PATCH /api/v1/admin/reviews/:id/moderate` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:manage`) | Admin (P1) | Chưa | _(chờ Task 3)_ | Kiểm duyệt đánh giá |
-| `user-trust-service` | `GET /api/v1/users` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:read`) | Admin (P1) | Chưa | _(chờ Task 3)_ | Danh sách người dùng |
-| `user-trust-service` | `GET /api/v1/admin/users` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:read`) | Admin (P1) | Chưa | _(chờ Task 3)_ | URL alias của `GET /api/v1/users` |
-| `user-trust-service` | `GET /api/v1/admin/worker-registrations` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:manage`) | Admin (P1) | Chưa | _(chờ Task 3)_ | Danh sách đăng ký thợ |
-| `user-trust-service` | `GET /api/v1/admin/worker-registrations/:id` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:manage`) | Admin (P1) | Chưa | _(chờ Task 3)_ | Chi tiết đăng ký thợ |
-| `user-trust-service` | `POST /api/v1/admin/worker-registrations/:id/review` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:manage`) | Admin (P1) | Chưa | _(chờ Task 3)_ | Duyệt đăng ký thợ |
-| `payment-service` | `GET /api/v1/payments/admin/commission-rules` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(commission:manage)` | Admin / Payment (P1) | Chưa | _(chờ Task 3)_ | `commission-rules-admin.controller.ts` |
-| `payment-service` | `POST /api/v1/payments/admin/commission-rules` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(commission:manage)` | Admin / Payment (P1) | Chưa | _(chờ Task 3)_ | Tạo quy tắc hoa hồng |
-| `payment-service` | `GET /api/v1/payments/admin/records` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(payment:read:all)` | Admin / Payment (P1) | Chưa | _(chờ Task 3)_ | `payment-query.controller.ts` |
-| `payment-service` | `GET /api/v1/payments/admin/records/:id` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(payment:read:all)` | Admin / Payment (P1) | Chưa | _(chờ Task 3)_ | `payment-query.controller.ts` |
-| `payment-service` | `POST /api/v1/payments/admin/operations/payouts/:id/resolve-sandbox` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(payment:reconcile)` | Admin / Payment (P1) | Chưa | _(chờ Task 3)_ | `payout-admin.controller.ts` (chỉ sandbox) |
-| `payment-service` | `GET /api/v1/payments/admin/operations/dead-letters` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(payment:dlq:replay)` | Admin / Payment (P1) | Chưa | _(chờ Task 3)_ | `payment-operations.controller.ts` |
-| `payment-service` | `POST /api/v1/payments/admin/operations/replay` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(payment:dlq:replay)` | Admin / Payment (P1) | Chưa | _(chờ Task 3)_ | Replay sự kiện lỗi |
-| `payment-service` | `GET /api/v1/payments/admin/operations/reports` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(payment:reconcile)` | Admin / Payment (P1) | Chưa | _(chờ Task 3)_ | Báo cáo đối soát |
-| `payment-service` | `POST /api/v1/payments/admin/operations/reconcile` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(payment:reconcile)` | Admin / Payment (P1) | Chưa | _(chờ Task 3)_ | Chạy đối soát thủ công |
-| `payment-service` | `GET /api/v1/payments/admin/refunds` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(refund:read:all)` | Admin / Payment (P1) | Chưa | _(chờ Task 3)_ | `refunds.controller.ts` |
-| `payment-service` | `POST /api/v1/payments/admin/:id/refunds` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(refund:create)` | Admin / Payment (P1) | Chưa | _(chờ Task 3)_ | Admin khởi tạo hoàn tiền |
-| `payment-service` | `GET /api/v1/payments/admin/:id/refunds` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(refund:read:all)` | Admin / Payment (P1) | Chưa | _(chờ Task 3)_ | Lịch sử hoàn tiền |
-| `payment-service` | `POST /api/v1/payments/admin/refunds/:id/decision` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(refund:approve)` | Admin / Payment (P1) | Chưa | _(chờ Task 3)_ | Duyệt/từ chối hoàn tiền |
-| `wallet-service` | `POST /api/v1/internal/wallets/:userId/adjustments` | `x-internal-secret` + `requireAdminPermission(wallet:adjust)` | Admin / Wallet (P1) | Chưa | _(chờ Task 3)_ | Chưa mở proxy qua Gateway |
-| `wallet-service` | `GET /api/v1/internal/wallets/:userId/audit-logs` | `x-internal-secret` + `requireAdminPermission(wallet:audit:read)` | Admin / Wallet (P1) | Chưa | _(chờ Task 3)_ | Chưa mở proxy qua Gateway |
-| `wallet-service` | `GET /api/v1/internal/dead-letters` | `x-internal-secret` + `requireAdminPermission(wallet:dlq:read)` | Admin / Wallet (P1) | Chưa | _(chờ Task 3)_ | Chưa mở proxy qua Gateway |
-| `wallet-service` | `POST /api/v1/internal/dead-letters/:id/replay` | `x-internal-secret` + `requireAdminPermission(wallet:dlq:replay)` | Admin / Wallet (P1) | Chưa | _(chờ Task 3)_ | Chưa mở proxy qua Gateway |
-| `catalog-service` | `POST /api/v1/categories` | `GatewayAuthMiddleware` + Global `JwtAuthGuard` + `PermissionsGuard` (`catalog:create`) | Admin (P1) | Chưa | _(chờ Task 3)_ | `categories.controller.ts` |
-| `catalog-service` | `PATCH /api/v1/categories/:id` | `GatewayAuthMiddleware` + Global `JwtAuthGuard` + `PermissionsGuard` (`catalog:update`) | Admin (P1) | Chưa | _(chờ Task 3)_ | `categories.controller.ts` |
-| `catalog-service` | `PATCH /api/v1/categories/:id/status` | `GatewayAuthMiddleware` + Global `JwtAuthGuard` + `PermissionsGuard` (`catalog:update`) | Admin (P1) | Chưa | _(chờ Task 3)_ | `categories.controller.ts` |
-| `catalog-service` | `DELETE /api/v1/categories/:id` | `GatewayAuthMiddleware` + Global `JwtAuthGuard` + `PermissionsGuard` (`catalog:delete`) | Admin (P1) | Chưa | _(chờ Task 3)_ | `categories.controller.ts` |
-| `catalog-service` | `POST /api/v1/services` | `GatewayAuthMiddleware` + Global `JwtAuthGuard` + `PermissionsGuard` (`catalog:create`) | Admin (P1) | Chưa | _(chờ Task 3)_ | `services.controller.ts` |
-| `catalog-service` | `PATCH /api/v1/services/:id` | `GatewayAuthMiddleware` + Global `JwtAuthGuard` + `PermissionsGuard` (`catalog:update`) | Admin (P1) | Chưa | _(chờ Task 3)_ | `services.controller.ts` |
-| `catalog-service` | `PATCH /api/v1/services/:id/status` | `GatewayAuthMiddleware` + Global `JwtAuthGuard` + `PermissionsGuard` (`catalog:update`) | Admin (P1) | Chưa | _(chờ Task 3)_ | `services.controller.ts` |
-| `catalog-service` | `DELETE /api/v1/services/:id` | `GatewayAuthMiddleware` + Global `JwtAuthGuard` + `PermissionsGuard` (`catalog:delete`) | Admin (P1) | Chưa | _(chờ Task 3)_ | `services.controller.ts` |
-| `order-service` | `GET /api/v1/admin/orders` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | _(chờ Task 3)_ | `admin-orders.controller.ts` |
-| `order-service` | `GET /api/v1/admin/orders/disputes` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | _(chờ Task 3)_ | Hàng đợi tranh chấp |
-| `order-service` | `POST /api/v1/admin/orders/:id/resolve-dispute` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | _(chờ Task 3)_ | Phân xử tranh chấp |
-| `order-service` | `GET /api/v1/admin/orders/dispute-reconciliations` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | _(chờ Task 3)_ | Đối soát hoàn tiền tranh chấp |
-| `order-service` | `POST /api/v1/admin/orders/dispute-reconciliations/:eventId/replay` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | _(chờ Task 3)_ | Replay đối soát tranh chấp |
-| `order-service` | `GET /api/v1/admin/orders/dispute-resolutions/:resolutionId` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | _(chờ Task 3)_ | Chi tiết quyết định tranh chấp |
-| `order-service` | `GET /api/v1/admin/dashboard/overview` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | _(chờ Task 3)_ | `dashboard.controller.ts` |
-| `order-service` | `GET /api/v1/admin/dashboard/order-trend` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | _(chờ Task 3)_ | `dashboard.controller.ts` |
-| `order-service` | `GET /api/v1/admin/dashboard/order-status` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | _(chờ Task 3)_ | `dashboard.controller.ts` |
-| `order-service` | `GET /api/v1/admin/dashboard/top-workers` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | _(chờ Task 3)_ | `dashboard.controller.ts` |
-| `order-service` | `GET /api/v1/admin/dashboard/top-services` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | _(chờ Task 3)_ | `dashboard.controller.ts` |
-| `notification-service` | `POST /api/v1/notifications/admin/broadcast` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | _(chờ Task 3)_ | Phát thông báo toàn hệ thống |
+| `api-gateway` | `GET /health/ai` | `GatewayAuthMiddleware` + `AdminRoleGuard` | Admin (P1) | Chưa | **Có** | Không thuộc `/health` public |
+| `api-gateway` | `POST /health/ai/probe` | `GatewayAuthMiddleware` + `AdminRoleGuard` | Admin (P1) | Chưa | **Có** | Probe AI thủ công |
+| `user-trust-service` | `GET /api/v1/admin/kyc-cases` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:manage`) | Admin / KYC (P1) | Chưa | **Có** | `kyc-admin.controller.ts` |
+| `user-trust-service` | `GET /api/v1/admin/kyc-cases/:id` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:manage`) | Admin / KYC (P1) | Chưa | **Có** | Dữ liệu CCCD, selfie, OCR |
+| `user-trust-service` | `POST /api/v1/admin/kyc-cases/:id/review` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:manage`) | Admin / KYC (P1) | Chưa | **Có** | Phê duyệt/từ chối KYC |
+| `user-trust-service` | `GET /api/v1/admin/reviews` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:manage`) | Admin (P1) | Chưa | **Có** | `reviews-admin.controller.ts` |
+| `user-trust-service` | `GET /api/v1/admin/reviews/stats` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:manage`) | Admin (P1) | Chưa | **Có** | `reviews-admin.controller.ts` |
+| `user-trust-service` | `POST /api/v1/admin/reviews/analyze` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:manage`) | Admin (P1) | Chưa | **Có** | `reviews-admin.controller.ts` |
+| `user-trust-service` | `GET /api/v1/admin/reviews/:id` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:manage`) | Admin (P1) | Chưa | **Có** | `reviews-admin.controller.ts` |
+| `user-trust-service` | `PATCH /api/v1/admin/reviews/:id/moderate` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:manage`) | Admin (P1) | Chưa | **Có** | Kiểm duyệt đánh giá |
+| `user-trust-service` | `GET /api/v1/users` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:read`) | Admin (P1) | Chưa | **Có** | Danh sách người dùng |
+| `user-trust-service` | `GET /api/v1/admin/users` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:read`) | Admin (P1) | Chưa | **Có** | URL alias của `GET /api/v1/users` |
+| `user-trust-service` | `GET /api/v1/admin/worker-registrations` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:manage`) | Admin (P1) | Chưa | **Có** | Danh sách đăng ký thợ |
+| `user-trust-service` | `GET /api/v1/admin/worker-registrations/:id` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:manage`) | Admin (P1) | Chưa | **Có** | Chi tiết đăng ký thợ |
+| `user-trust-service` | `POST /api/v1/admin/worker-registrations/:id/review` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`user:manage`) | Admin (P1) | Chưa | **Có** | Duyệt đăng ký thợ |
+| `payment-service` | `GET /api/v1/payments/admin/commission-rules` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(commission:manage)` | Admin / Payment (P1) | Chưa | **Có** | `commission-rules-admin.controller.ts` |
+| `payment-service` | `POST /api/v1/payments/admin/commission-rules` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(commission:manage)` | Admin / Payment (P1) | Chưa | **Có** | Tạo quy tắc hoa hồng |
+| `payment-service` | `GET /api/v1/payments/admin/records` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(payment:read:all)` | Admin / Payment (P1) | Chưa | **Có** | `payment-query.controller.ts` |
+| `payment-service` | `GET /api/v1/payments/admin/records/:id` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(payment:read:all)` | Admin / Payment (P1) | Chưa | **Có** | `payment-query.controller.ts` |
+| `payment-service` | `POST /api/v1/payments/admin/operations/payouts/:id/resolve-sandbox` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(payment:reconcile)` | Admin / Payment (P1) | Chưa | **Có** | `payout-admin.controller.ts` (chỉ sandbox) |
+| `payment-service` | `GET /api/v1/payments/admin/operations/dead-letters` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(payment:dlq:replay)` | Admin / Payment (P1) | Chưa | **Có** | `payment-operations.controller.ts` |
+| `payment-service` | `POST /api/v1/payments/admin/operations/replay` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(payment:dlq:replay)` | Admin / Payment (P1) | Chưa | **Có** | Replay sự kiện lỗi |
+| `payment-service` | `GET /api/v1/payments/admin/operations/reports` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(payment:reconcile)` | Admin / Payment (P1) | Chưa | **Có** | Báo cáo đối soát |
+| `payment-service` | `POST /api/v1/payments/admin/operations/reconcile` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(payment:reconcile)` | Admin / Payment (P1) | Chưa | **Có** | Chạy đối soát thủ công |
+| `payment-service` | `GET /api/v1/payments/admin/refunds` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(refund:read:all)` | Admin / Payment (P1) | Chưa | **Có** | `refunds.controller.ts` |
+| `payment-service` | `POST /api/v1/payments/admin/:id/refunds` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(refund:create)` | Admin / Payment (P1) | Chưa | **Có** | Admin khởi tạo hoàn tiền |
+| `payment-service` | `GET /api/v1/payments/admin/:id/refunds` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(refund:read:all)` | Admin / Payment (P1) | Chưa | **Có** | Lịch sử hoàn tiền |
+| `payment-service` | `POST /api/v1/payments/admin/refunds/:id/decision` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `requireAdminPermission(refund:approve)` | Admin / Payment (P1) | Chưa | **Có** | Duyệt/từ chối hoàn tiền |
+| `wallet-service` | `POST /api/v1/internal/wallets/:userId/adjustments` | `x-internal-secret` + `requireAdminPermission(wallet:adjust)` | Admin / Wallet (P1) | Chưa | **N/A (Internal)** | Chưa mở proxy qua Gateway; bảo vệ bởi `x-internal-secret` |
+| `wallet-service` | `GET /api/v1/internal/wallets/:userId/audit-logs` | `x-internal-secret` + `requireAdminPermission(wallet:audit:read)` | Admin / Wallet (P1) | Chưa | **N/A (Internal)** | Chưa mở proxy qua Gateway; bảo vệ bởi `x-internal-secret` |
+| `wallet-service` | `GET /api/v1/internal/dead-letters` | `x-internal-secret` + `requireAdminPermission(wallet:dlq:read)` | Admin / Wallet (P1) | Chưa | **N/A (Internal)** | Chưa mở proxy qua Gateway; bảo vệ bởi `x-internal-secret` |
+| `wallet-service` | `POST /api/v1/internal/dead-letters/:id/replay` | `x-internal-secret` + `requireAdminPermission(wallet:dlq:replay)` | Admin / Wallet (P1) | Chưa | **N/A (Internal)** | Chưa mở proxy qua Gateway; bảo vệ bởi `x-internal-secret` |
+| `catalog-service` | `POST /api/v1/categories` | `GatewayAuthMiddleware` + Global `JwtAuthGuard` + `PermissionsGuard` (`catalog:create`) | Admin (P1) | Chưa | **Có** | `categories.controller.ts` |
+| `catalog-service` | `PATCH /api/v1/categories/:id` | `GatewayAuthMiddleware` + Global `JwtAuthGuard` + `PermissionsGuard` (`catalog:update`) | Admin (P1) | Chưa | **Có** | `categories.controller.ts` |
+| `catalog-service` | `PATCH /api/v1/categories/:id/status` | `GatewayAuthMiddleware` + Global `JwtAuthGuard` + `PermissionsGuard` (`catalog:update`) | Admin (P1) | Chưa | **Có** | `categories.controller.ts` |
+| `catalog-service` | `DELETE /api/v1/categories/:id` | `GatewayAuthMiddleware` + Global `JwtAuthGuard` + `PermissionsGuard` (`catalog:delete`) | Admin (P1) | Chưa | **Có** | `categories.controller.ts` |
+| `catalog-service` | `POST /api/v1/services` | `GatewayAuthMiddleware` + Global `JwtAuthGuard` + `PermissionsGuard` (`catalog:create`) | Admin (P1) | Chưa | **Có** | `services.controller.ts` |
+| `catalog-service` | `PATCH /api/v1/services/:id` | `GatewayAuthMiddleware` + Global `JwtAuthGuard` + `PermissionsGuard` (`catalog:update`) | Admin (P1) | Chưa | **Có** | `services.controller.ts` |
+| `catalog-service` | `PATCH /api/v1/services/:id/status` | `GatewayAuthMiddleware` + Global `JwtAuthGuard` + `PermissionsGuard` (`catalog:update`) | Admin (P1) | Chưa | **Có** | `services.controller.ts` |
+| `catalog-service` | `DELETE /api/v1/services/:id` | `GatewayAuthMiddleware` + Global `JwtAuthGuard` + `PermissionsGuard` (`catalog:delete`) | Admin (P1) | Chưa | **Có** | `services.controller.ts` |
+| `order-service` | `GET /api/v1/admin/orders` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | **Có** | `admin-orders.controller.ts` |
+| `order-service` | `GET /api/v1/admin/orders/disputes` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | **Có** | Hàng đợi tranh chấp |
+| `order-service` | `POST /api/v1/admin/orders/:id/resolve-dispute` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | **Có** | Phân xử tranh chấp |
+| `order-service` | `GET /api/v1/admin/orders/dispute-reconciliations` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | **Có** | Đối soát hoàn tiền tranh chấp |
+| `order-service` | `POST /api/v1/admin/orders/dispute-reconciliations/:eventId/replay` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | **Có** | Replay đối soát tranh chấp |
+| `order-service` | `GET /api/v1/admin/orders/dispute-resolutions/:resolutionId` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | **Có** | Chi tiết quyết định tranh chấp |
+| `order-service` | `GET /api/v1/admin/dashboard/overview` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | **Có** | `dashboard.controller.ts` |
+| `order-service` | `GET /api/v1/admin/dashboard/order-trend` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | **Có** | `dashboard.controller.ts` |
+| `order-service` | `GET /api/v1/admin/dashboard/order-status` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | **Có** | `dashboard.controller.ts` |
+| `order-service` | `GET /api/v1/admin/dashboard/top-workers` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | **Có** | `dashboard.controller.ts` |
+| `order-service` | `GET /api/v1/admin/dashboard/top-services` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | **Có** | `dashboard.controller.ts` |
+| `notification-service` | `POST /api/v1/notifications/admin/broadcast` | `GatewayAuthMiddleware` + `TrustedGatewayGuard` + `AdminGuard` | Admin (P1) | Chưa | **Có** | Phát thông báo toàn hệ thống |
 
 ### 5.3. Chưa có — Nhóm ưu tiên P1: KYC (User + AI Proxy)
 
 | Service | Method & Path | Cơ chế Auth hiện tại | Nhóm nhạy cảm | Trước | Sau | Ghi chú |
 | :--- | :--- | :--- | :---: | :---: | :---: | :--- |
-| `user-trust-service` | `POST /api/v1/users/me/kyc` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`profile:update`) | KYC (P1) | Chưa | _(chờ Task 3)_ | Nộp hồ sơ KYC |
-| `user-trust-service` | `GET /api/v1/users/me/kyc` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`profile:read`) | KYC (P1) | Chưa | _(chờ Task 3)_ | Xem trạng thái KYC |
-| `user-trust-service` | `GET /api/v1/users/me/kyc/jobs/:jobId` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`profile:read`) | KYC (P1) | Chưa | _(chờ Task 3)_ | Trạng thái job AI KYC |
-| `api-gateway` → `ai-service` | `ALL /api/v1/identity/verify` | `GatewayAuthMiddleware` (`pathRewrite` theo `x-user-id`) | KYC / AI (P1) | Chưa | _(chờ Task 3)_ | Xác minh danh tính/khuôn mặt |
-| `api-gateway` → `ai-service` | `ALL /api/v1/ocr/*`, `/ocr/*` | `GatewayAuthMiddleware` | KYC / OCR (P1) | Chưa | _(chờ Task 3)_ | OCR CCCD |
+| `user-trust-service` | `POST /api/v1/users/me/kyc` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`profile:update`) | KYC (P1) | Chưa | **Có** | Nộp hồ sơ KYC |
+| `user-trust-service` | `GET /api/v1/users/me/kyc` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`profile:read`) | KYC (P1) | Chưa | **Có** | Xem trạng thái KYC |
+| `user-trust-service` | `GET /api/v1/users/me/kyc/jobs/:jobId` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`profile:read`) | KYC (P1) | Chưa | **Có** | Trạng thái job AI KYC |
+| `api-gateway` → `ai-service` | `ALL /api/v1/identity/verify` | `GatewayAuthMiddleware` (`pathRewrite` theo `x-user-id`) | KYC / AI (P1) | Chưa | **Có** | Xác minh danh tính/khuôn mặt |
+| `api-gateway` → `ai-service` | `ALL /api/v1/ocr/*`, `/ocr/*` | `GatewayAuthMiddleware` | KYC / OCR (P1) | Chưa | **Có** | OCR CCCD |
 
 ### 5.4. Chưa có — Nhóm ưu tiên P1: Payment (User — 15 endpoints)
 
 | Service | Method & Path | Cơ chế Auth hiện tại | Nhóm nhạy cảm | Trước | Sau | Ghi chú |
 | :--- | :--- | :--- | :---: | :---: | :---: | :--- |
-| `payment-service` | `POST /api/v1/payments` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | _(chờ Task 3)_ | Khởi tạo thanh toán |
-| `payment-service` | `POST /api/v1/payments/:id/confirm-cash` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | _(chờ Task 3)_ | Xác nhận tiền mặt |
-| `payment-service` | `POST /api/v1/payments/:id/pay-with-points` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | _(chờ Task 3)_ | Trừ Point thanh toán đơn |
-| `payment-service` | `POST /api/v1/payments/:id/extra-costs/:extraCostId/pay-with-points` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | _(chờ Task 3)_ | Trừ Point chi phí phát sinh |
-| `payment-service` | `GET /api/v1/payments/me` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | _(chờ Task 3)_ | Lịch sử thanh toán |
-| `payment-service` | `GET /api/v1/payments/me/escrow-summary` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | _(chờ Task 3)_ | Tổng tiền ký quỹ thợ |
-| `payment-service` | `GET /api/v1/payments/order/:orderId` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | _(chờ Task 3)_ | Tra cứu theo đơn |
-| `payment-service` | `GET /api/v1/payments/:id/attempts` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | _(chờ Task 3)_ | Lịch sử lần thử thanh toán |
-| `payment-service` | `GET /api/v1/payments/:id` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | _(chờ Task 3)_ | Chi tiết giao dịch |
-| `payment-service` | `POST /api/v1/payments/:id/refunds` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | _(chờ Task 3)_ | Tạo yêu cầu hoàn tiền |
-| `payment-service` | `GET /api/v1/payments/:id/refunds` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | _(chờ Task 3)_ | Xem yêu cầu hoàn tiền |
-| `payment-service` | `POST /api/v1/payments/topups` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | _(chờ Task 3)_ | Tạo yêu cầu nạp tiền VNPAY |
-| `payment-service` | `GET /api/v1/payments/topups` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | _(chờ Task 3)_ | Lịch sử nạp tiền |
-| `payment-service` | `GET /api/v1/payments/topups/:id` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | _(chờ Task 3)_ | Chi tiết nạp tiền |
-| `payment-service` | `POST /api/v1/payments/topups/:id/simulate` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | _(chờ Task 3)_ | Giả lập nạp tiền (sandbox/dev) |
+| `payment-service` | `POST /api/v1/payments` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | **Có** | Khởi tạo thanh toán |
+| `payment-service` | `POST /api/v1/payments/:id/confirm-cash` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | **Có** | Xác nhận tiền mặt |
+| `payment-service` | `POST /api/v1/payments/:id/pay-with-points` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | **Có** | Trừ Point thanh toán đơn |
+| `payment-service` | `POST /api/v1/payments/:id/extra-costs/:extraCostId/pay-with-points` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | **Có** | Trừ Point chi phí phát sinh |
+| `payment-service` | `GET /api/v1/payments/me` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | **Có** | Lịch sử thanh toán |
+| `payment-service` | `GET /api/v1/payments/me/escrow-summary` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | **Có** | Tổng tiền ký quỹ thợ |
+| `payment-service` | `GET /api/v1/payments/order/:orderId` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | **Có** | Tra cứu theo đơn |
+| `payment-service` | `GET /api/v1/payments/:id/attempts` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | **Có** | Lịch sử lần thử thanh toán |
+| `payment-service` | `GET /api/v1/payments/:id` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | **Có** | Chi tiết giao dịch |
+| `payment-service` | `POST /api/v1/payments/:id/refunds` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | **Có** | Tạo yêu cầu hoàn tiền |
+| `payment-service` | `GET /api/v1/payments/:id/refunds` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | **Có** | Xem yêu cầu hoàn tiền |
+| `payment-service` | `POST /api/v1/payments/topups` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | **Có** | Tạo yêu cầu nạp tiền VNPAY |
+| `payment-service` | `GET /api/v1/payments/topups` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | **Có** | Lịch sử nạp tiền |
+| `payment-service` | `GET /api/v1/payments/topups/:id` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | **Có** | Chi tiết nạp tiền |
+| `payment-service` | `POST /api/v1/payments/topups/:id/simulate` | `GatewayAuthMiddleware` + `JwtAuthGuard` | Payment (P1) | Chưa | **Có** | Giả lập nạp tiền (sandbox/dev) |
 
 ### 5.5. Chưa có — Nhóm ưu tiên P1: Wallet & Tài khoản ngân hàng (10 endpoints)
 
 | Service | Method & Path | Cơ chế Auth hiện tại | Nhóm nhạy cảm | Trước | Sau | Ghi chú |
 | :--- | :--- | :--- | :---: | :---: | :---: | :--- |
-| `wallet-service` | `GET /api/v1/wallets/me` | `GatewayAuthMiddleware` + `x-internal-secret` + `x-user-id` | Wallet (P1) | Chưa | _(chờ Task 3)_ | Số dư ví |
-| `wallet-service` | `GET /api/v1/wallets/me/transactions` | `GatewayAuthMiddleware` + `x-internal-secret` + `x-user-id` | Wallet (P1) | Chưa | _(chờ Task 3)_ | Lịch sử giao dịch ví |
-| `wallet-service` | `GET /api/v1/wallets/me/transactions/:id` | `GatewayAuthMiddleware` + `x-internal-secret` + `x-user-id` | Wallet (P1) | Chưa | _(chờ Task 3)_ | Chi tiết giao dịch ví |
-| `wallet-service` | `POST /api/v1/wallets/me/withdrawals` | `GatewayAuthMiddleware` + `x-internal-secret` + `x-user-id` | Wallet (P1) | Chưa | _(chờ Task 3)_ | Tạo yêu cầu rút tiền |
-| `wallet-service` | `GET /api/v1/wallets/me/withdrawals` | `GatewayAuthMiddleware` + `x-internal-secret` + `x-user-id` | Wallet (P1) | Chưa | _(chờ Task 3)_ | Danh sách yêu cầu rút tiền |
-| `wallet-service` | `GET /api/v1/wallets/me/withdrawals/:id` | `GatewayAuthMiddleware` + `x-internal-secret` + `x-user-id` | Wallet (P1) | Chưa | _(chờ Task 3)_ | Chi tiết rút tiền |
-| `wallet-service` | `POST /api/v1/wallets/me/withdrawals/:id/cancel` | `GatewayAuthMiddleware` + `x-internal-secret` + `x-user-id` | Wallet (P1) | Chưa | _(chờ Task 3)_ | Hủy yêu cầu rút tiền |
-| `user-trust-service` | `GET /api/v1/users/me/bank-accounts` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`profile:read`) | Wallet / Bank (P1) | Chưa | _(chờ Task 3)_ | Danh sách ngân hàng rút tiền |
-| `user-trust-service` | `POST /api/v1/users/me/bank-accounts` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`profile:update`) | Wallet / Bank (P1) | Chưa | _(chờ Task 3)_ | Thêm tài khoản ngân hàng |
-| `user-trust-service` | `DELETE /api/v1/users/me/bank-accounts/:id` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`profile:update`) | Wallet / Bank (P1) | Chưa | _(chờ Task 3)_ | Xóa tài khoản ngân hàng |
+| `wallet-service` | `GET /api/v1/wallets/me` | `GatewayAuthMiddleware` + `x-internal-secret` + `x-user-id` | Wallet (P1) | Chưa | **Có** | Số dư ví |
+| `wallet-service` | `GET /api/v1/wallets/me/transactions` | `GatewayAuthMiddleware` + `x-internal-secret` + `x-user-id` | Wallet (P1) | Chưa | **Có** | Lịch sử giao dịch ví |
+| `wallet-service` | `GET /api/v1/wallets/me/transactions/:id` | `GatewayAuthMiddleware` + `x-internal-secret` + `x-user-id` | Wallet (P1) | Chưa | **Có** | Chi tiết giao dịch ví |
+| `wallet-service` | `POST /api/v1/wallets/me/withdrawals` | `GatewayAuthMiddleware` + `x-internal-secret` + `x-user-id` | Wallet (P1) | Chưa | **Có** | Tạo yêu cầu rút tiền |
+| `wallet-service` | `GET /api/v1/wallets/me/withdrawals` | `GatewayAuthMiddleware` + `x-internal-secret` + `x-user-id` | Wallet (P1) | Chưa | **Có** | Danh sách yêu cầu rút tiền |
+| `wallet-service` | `GET /api/v1/wallets/me/withdrawals/:id` | `GatewayAuthMiddleware` + `x-internal-secret` + `x-user-id` | Wallet (P1) | Chưa | **Có** | Chi tiết rút tiền |
+| `wallet-service` | `POST /api/v1/wallets/me/withdrawals/:id/cancel` | `GatewayAuthMiddleware` + `x-internal-secret` + `x-user-id` | Wallet (P1) | Chưa | **Có** | Hủy yêu cầu rút tiền |
+| `user-trust-service` | `GET /api/v1/users/me/bank-accounts` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`profile:read`) | Wallet / Bank (P1) | Chưa | **Có** | Danh sách ngân hàng rút tiền |
+| `user-trust-service` | `POST /api/v1/users/me/bank-accounts` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`profile:update`) | Wallet / Bank (P1) | Chưa | **Có** | Thêm tài khoản ngân hàng |
+| `user-trust-service` | `DELETE /api/v1/users/me/bank-accounts/:id` | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` (`profile:update`) | Wallet / Bank (P1) | Chưa | **Có** | Xóa tài khoản ngân hàng |
 
 ### 5.6. Chưa có — Các nhóm API bảo vệ còn lại (102 endpoints trên 8 service)
 
 | Service | Nhóm Route (Số lượng) | Cơ chế Auth hiện tại | Nhóm | Trước | Sau |
 | :--- | :--- | :--- | :---: | :---: | :---: |
-| `auth-service` | `GET /api/v1/auth/me`, `POST /api/v1/auth/change-password`, `POST /api/v1/auth/change-email/(request\|confirm)` (4) | `GatewayAuthMiddleware` + Global `JwtAuthGuard` + `PermissionsGuard` (`auth:me`) | Tài khoản (Cao) | Chưa | _(chờ Task 3)_ |
-| `api-gateway` | `GET /api/v1/requests/:requestId/candidates`, `POST /api/v1/uploads/(image\|video/init)` (3) | `GatewayAuthMiddleware` | BFF / Upload | Chưa | _(chờ Task 3)_ |
-| `user-trust-service` | Profile user (6), Worker registrations/offerings/profile/evidence/geocode (14), Reviews user (11) (tổng 31) | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` | Hồ sơ / Thợ / Review | Chưa | _(chờ Task 3)_ |
-| `matching-service` | `GET /api/v1/matching/requests/:id/recommendations`, `GET /api/v1/matching/me/requests` (2) | `GatewayAuthMiddleware` + `@UseGuards(JwtAuthGuard)` | Matching | Chưa | _(chờ Task 3)_ |
-| `order-service` | `orders` (19), `service-requests` (10), `booking-proposals` (8) (tổng 37) | `GatewayAuthMiddleware` → header `x-user-id`, `x-user-roles` | Đơn hàng / Yêu cầu | Chưa | _(chờ Task 3)_ |
-| `bidding-service` | `bids` CRUD/list/me (8), `bidding-status` (2), SSE `bids/requests/:requestId/events` (1) (tổng 11) | `GatewayAuthMiddleware` + `x-internal-secret` (ngoại trừ 2 route `bidding-status`) | Đấu giá | Chưa | _(chờ Task 3)_ |
-| `notification-service` | `notifications` (5), `devices` (2), `preferences` (2) (tổng 9) | `GatewayAuthMiddleware` + `TrustedGatewayGuard` | Thông báo | Chưa | _(chờ Task 3)_ |
-| `tracking-service` | `summary` (1), `timeline` + SSE `requests/:id/live` (4) (tổng 5) | `GatewayAuthMiddleware` + `TrustedGatewayGuard` | Theo dõi | Chưa | _(chờ Task 3)_ |
+| `auth-service` | `GET /api/v1/auth/me`, `POST /api/v1/auth/change-password`, `POST /api/v1/auth/change-email/(request\|confirm)` (4) | `GatewayAuthMiddleware` + Global `JwtAuthGuard` + `PermissionsGuard` (`auth:me`) | Tài khoản (Cao) | Chưa | **Có** |
+| `api-gateway` | `GET /api/v1/requests/:requestId/candidates`, `POST /api/v1/uploads/(image\|video/init)` (3) | `GatewayAuthMiddleware` | BFF / Upload | Chưa | **Có** |
+| `user-trust-service` | Profile user (6), Worker registrations/offerings/profile/evidence/geocode (14), Reviews user (11) (tổng 31) | `GatewayAuthMiddleware` + `JwtAuthGuard` + `PermissionsGuard` | Hồ sơ / Thợ / Review | Chưa | **Có** |
+| `matching-service` | `GET /api/v1/matching/requests/:id/recommendations`, `GET /api/v1/matching/me/requests` (2) | `GatewayAuthMiddleware` + `@UseGuards(JwtAuthGuard)` | Matching | Chưa | **Có** |
+| `order-service` | `orders` (19), `service-requests` (10), `booking-proposals` (8) (tổng 37) | `GatewayAuthMiddleware` → header `x-user-id`, `x-user-roles` | Đơn hàng / Yêu cầu | Chưa | **Có** |
+| `bidding-service` | `bids` CRUD/list/me (8), `bidding-status` (2), SSE `bids/requests/:requestId/events` (1) (tổng 11) | `GatewayAuthMiddleware` + `x-internal-secret` (ngoại trừ 2 route `bidding-status`) | Đấu giá | Chưa | **Có** |
+| `notification-service` | `notifications` (5), `devices` (2), `preferences` (2) (tổng 9) | `GatewayAuthMiddleware` + `TrustedGatewayGuard` | Thông báo | Chưa | **Có** |
+| `tracking-service` | `summary` (1), `timeline` + SSE `requests/:id/live` (4) (tổng 5) | `GatewayAuthMiddleware` + `TrustedGatewayGuard` | Theo dõi | Chưa | **Có** |
 
 ### 5.7. Các route Public & Internal S2S (N/A đối với Access Token Session Revocation)
 

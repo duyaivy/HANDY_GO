@@ -86,3 +86,33 @@ export class HttpSessionStatusAuthority implements SessionStatusAuthority {
     };
   }
 }
+
+export interface OptionalHttpSessionStatusAuthorityOptions {
+  authServiceUrl?: string;
+  internalSecret?: string;
+  timeoutMs?: number;
+  apiPrefix?: string;
+  fetchImpl?: typeof fetch;
+}
+
+/**
+ * Safely creates an `HttpSessionStatusAuthority` when both `authServiceUrl` and
+ * `internalSecret` are configured. Returns `undefined` otherwise so services do not
+ * crash at startup in minimal test environments while still failing closed on requests.
+ */
+export function createOptionalHttpSessionStatusAuthority(
+  options: OptionalHttpSessionStatusAuthorityOptions,
+): SessionStatusAuthority | undefined {
+  const authServiceUrl = options.authServiceUrl?.trim();
+  const internalSecret = options.internalSecret?.trim();
+  if (!authServiceUrl || !internalSecret) {
+    return undefined;
+  }
+  return new HttpSessionStatusAuthority({
+    authServiceUrl,
+    internalSecret,
+    timeoutMs: options.timeoutMs,
+    apiPrefix: options.apiPrefix,
+    fetchImpl: options.fetchImpl,
+  });
+}

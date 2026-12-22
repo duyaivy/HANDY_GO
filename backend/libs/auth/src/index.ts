@@ -9,4 +9,5 @@ export * from './permissions.guard.js';
 export * from './key-resolver.util.js';
 export * from './session-revocation.types.js';
 export * from './session-revocation.service.js';
+export * from './session-revocation.module.js';
 export * from './http-session-status.authority.js';
