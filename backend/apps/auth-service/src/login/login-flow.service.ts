@@ -272,7 +272,7 @@ export class LoginFlowService {
     const newPasswordHash = await bcrypt.hash(dto.newPassword, 10);
     const now = new Date();
 
-    await this.db.$transaction(async (tx) => {
+    const revokedSessions = await this.db.$transaction(async (tx) => {
       await tx.account.update({
         where: { id: accountId },
         data: {
@@ -281,8 +281,18 @@ export class LoginFlowService {
         },
       });
 
-      await this.sessionService.revokeAllSessions(accountId, tx);
+      return this.sessionService.revokeAllSessions(accountId, tx);
     });
+
+    if (
+      revokedSessions &&
+      typeof this.sessionService.finalizeAccountSessionsInvalidation ===
+        'function'
+    ) {
+      await this.sessionService.finalizeAccountSessionsInvalidation(
+        revokedSessions,
+      );
+    }
 
     return AuthResponseBuilder.buildChangePasswordResponse();
   }

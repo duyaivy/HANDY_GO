@@ -3,7 +3,13 @@ import { ThrottlerModule } from '@nestjs/throttler';
 import { ClientsModule, Transport } from '@nestjs/microservices';
 import { RabbitMQModule } from '@app/rabbitmq';
 import { AuthDatabaseModule, AuthPrismaService } from '@app/database';
-import { AuthModule, AuthSignerModule } from '@app/auth';
+import {
+  AuthModule,
+  AuthSignerModule,
+  SESSION_CACHE_STORE,
+  SessionRevocationService,
+} from '@app/auth';
+import { RedisModule, RedisService } from '@app/redis';
 import { OutboxPublisherService, OutboxRepository } from '@app/common';
 import { RateLimiterService } from './rate-limit/rate-limiter.service.js';
 import { PostgresThrottlerStorage } from './rate-limit/postgres-throttler-storage.js';
@@ -37,6 +43,7 @@ import {
       },
     ]),
     AuthDatabaseModule,
+    RedisModule,
     AuthModule,
     AuthSignerModule,
     ThrottlerModule.forRootAsync({
@@ -55,6 +62,11 @@ import {
     }),
   ],
   providers: [
+    {
+      provide: SESSION_CACHE_STORE,
+      useExisting: RedisService,
+    },
+    SessionRevocationService,
     SessionService,
     UserTrustClient,
     AuthSeedService,
@@ -75,8 +87,10 @@ import {
   exports: [
     RabbitMQModule,
     AuthDatabaseModule,
+    RedisModule,
     AuthModule,
     AuthSignerModule,
+    SessionRevocationService,
     SessionService,
     UserTrustClient,
     AuthSeedService,

@@ -5,8 +5,11 @@ import { AuthPrismaService } from '@app/database';
 import {
   REFRESH_TOKEN_EXPIRATION_DAYS,
   Role,
+  SessionRevocationService,
   TokenSignerService,
   TokenVerifierService,
+  type RevokedSessionsResult,
+  type SessionStatusAuthorityResponse,
 } from '@app/auth';
 import { AppException, ERROR_CODES } from '@app/common';
 import type { UserSummaryDto } from '../dto/auth-responses.dto.js';
@@ -60,7 +63,69 @@ export class SessionService {
     public readonly tokenSigner: TokenSignerService,
     private readonly userTrustClient: UserTrustClient,
     @Optional() private readonly tokenVerifier?: TokenVerifierService,
+    @Optional() private readonly sessionRevocation?: SessionRevocationService,
   ) {}
+
+  /**
+   * Authoritative DB check for general access-token session revocation (HG-100).
+   * Kept separate from `inspectChatSession` so `message-service` behavior remains untouched.
+   */
+  async inspectAccessSession(input: {
+    accountId: string;
+    userId: string;
+    sid: string;
+  }): Promise<SessionStatusAuthorityResponse> {
+    const now = new Date();
+    const absoluteCutoff = new Date(
+      now.getTime() - REFRESH_TOKEN_EXPIRATION_DAYS * 86_400_000,
+    );
+    const session = await this.db.refreshSession.findFirst({
+      where: {
+        id: input.sid,
+        accountId: input.accountId,
+        revokedAt: null,
+        expiresAt: { gt: now },
+        createdAt: { gt: absoluteCutoff },
+        account: { userId: input.userId, status: 'active' },
+      },
+      select: {
+        id: true,
+        createdAt: true,
+        expiresAt: true,
+        account: {
+          select: {
+            userId: true,
+            status: true,
+          },
+        },
+      },
+    });
+
+    if (
+      !session ||
+      session.account.userId !== input.userId ||
+      session.account.status !== 'active'
+    ) {
+      return { active: false };
+    }
+
+    const absoluteExpiresAtMs =
+      session.createdAt.getTime() + REFRESH_TOKEN_EXPIRATION_DAYS * 86_400_000;
+    const effectiveExpiresAtMs = Math.min(
+      session.expiresAt.getTime(),
+      absoluteExpiresAtMs,
+    );
+
+    if (effectiveExpiresAtMs <= now.getTime()) {
+      return { active: false };
+    }
+
+    return {
+      active: true,
+      createdAtMs: session.createdAt.getTime(),
+      expiresAtMs: effectiveExpiresAtMs,
+    };
+  }
 
   async inspectChatSession(input: {
     accountId: string;
@@ -265,6 +330,10 @@ export class SessionService {
         where: { id: session.id },
         data: { revokedAt: now },
       });
+      await this.sessionRevocation?.invalidateSession(
+        session.id,
+        now.getTime(),
+      );
       throw new AppException(
         HttpStatus.UNAUTHORIZED,
         ERROR_CODES.INVALID_REFRESH_TOKEN,
@@ -308,6 +377,10 @@ export class SessionService {
     });
 
     if (!account || account.status !== 'active' || !account.emailVerifiedAt) {
+      await this.sessionRevocation?.invalidateSession(
+        session.id,
+        now.getTime(),
+      );
       throw new AppException(
         HttpStatus.FORBIDDEN,
         ERROR_CODES.ACCOUNT_BLOCKED,
@@ -385,29 +458,105 @@ export class SessionService {
   }
 
   /**
-   * Revokes a session given a refresh token.
+   * Revokes a session given a refresh token and immediately invalidates its cache entry.
    */
   async revokeSession(refreshToken?: string): Promise<void> {
     if (!refreshToken) {
       return;
     }
     const hashed = this.tokenSigner.hashToken(refreshToken);
+    const now = new Date();
+
+    const existingSession =
+      typeof this.db.refreshSession.findFirst === 'function'
+        ? await this.db.refreshSession.findFirst({
+            where: { refreshTokenHash: hashed },
+            select: { id: true, accountId: true },
+          })
+        : null;
+
     await this.db.refreshSession.updateMany({
       where: { refreshTokenHash: hashed, revokedAt: null },
-      data: { revokedAt: new Date() },
+      data: { revokedAt: now },
     });
+
+    let sessionId = existingSession?.id;
+    if (!sessionId && this.tokenVerifier && refreshToken.split('.').length === 3) {
+      try {
+        const verified = await this.tokenVerifier.verifyRefreshToken(refreshToken);
+        sessionId = verified.sid;
+      } catch {
+        // Keep logout idempotent when token is malformed, expired, or forged
+      }
+    }
+
+    if (sessionId) {
+      await this.sessionRevocation?.invalidateSession(sessionId, now.getTime());
+    }
   }
 
   /**
    * Revokes all active refresh sessions for an account.
+   * When executed inside a Prisma transaction (`client !== this.db`), evicts active cache keys
+   * safely and returns a handle so the caller writes revocation tombstones right after commit
+   * via `finalizeAccountSessionsInvalidation`.
    */
   async revokeAllSessions(
     accountId: string,
     client: Prisma.TransactionClient | AuthPrismaService = this.db,
-  ): Promise<void> {
+  ): Promise<RevokedSessionsResult> {
+    const now = new Date();
+    const activeSessions =
+      typeof client.refreshSession.findMany === 'function'
+        ? await client.refreshSession.findMany({
+            where: { accountId, revokedAt: null },
+            select: { id: true },
+          })
+        : [];
+    const sessionIds = activeSessions.map((row) => row.id);
+
     await client.refreshSession.updateMany({
       where: { accountId, revokedAt: null },
-      data: { revokedAt: new Date() },
+      data: { revokedAt: now },
     });
+
+    const isExternalTransaction = client !== this.db;
+    if (isExternalTransaction) {
+      await this.sessionRevocation?.clearActiveSessions(sessionIds);
+      return {
+        accountId,
+        sessionIds,
+        revokedAt: now,
+        invalidated: false,
+      };
+    }
+
+    await this.sessionRevocation?.invalidateAccountSessions(
+      accountId,
+      sessionIds,
+      now.getTime(),
+    );
+    return {
+      accountId,
+      sessionIds,
+      revokedAt: now,
+      invalidated: true,
+    };
+  }
+
+  /**
+   * Completes post-commit Redis invalidation for sessions revoked inside a Prisma transaction.
+   */
+  async finalizeAccountSessionsInvalidation(
+    result: RevokedSessionsResult,
+  ): Promise<void> {
+    if (result.invalidated) {
+      return;
+    }
+    await this.sessionRevocation?.invalidateAccountSessions(
+      result.accountId,
+      result.sessionIds,
+      result.revokedAt.getTime(),
+    );
   }
 }

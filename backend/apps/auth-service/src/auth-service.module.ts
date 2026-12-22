@@ -1,4 +1,5 @@
 import { ChatSessionController } from './internal/chat-session.controller.js';
+import { SessionStatusController } from './internal/session-status.controller.js';
 import { Module } from '@nestjs/common';
 import { LoggerModule } from '@app/logger';
 import { ConfigModule } from '@app/config';
@@ -11,7 +12,12 @@ import { DashboardCustomersController } from './internal/dashboard-customers.con
 import { UserContactController } from './internal/user-contact.controller.js';
 
 @Module({
-  controllers: [ChatSessionController, DashboardCustomersController, UserContactController],
+  controllers: [
+    ChatSessionController,
+    SessionStatusController,
+    DashboardCustomersController,
+    UserContactController,
+  ],
   imports: [
     ConfigModule.forRoot({
       serviceName: 'auth-service',
