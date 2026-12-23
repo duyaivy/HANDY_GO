@@ -38,6 +38,20 @@ function assertBasePriceRange(min: unknown, max: unknown): void {
   }
 }
 
+function assertInspectionFee(fee: unknown): void {
+  if (fee !== undefined && fee !== 0 && !isWholeVndAmount(fee)) {
+    throw new AppException(
+      HttpStatus.BAD_REQUEST,
+      'INVALID_INSPECTION_FEE',
+      'Inspection fee must be a nonnegative whole VND amount within the supported range',
+    );
+  }
+}
+
+function serializeService<T extends { inspectionFee: Prisma.Decimal | null }>(service: T) {
+  return { ...service, inspectionFee: service.inspectionFee?.toString() ?? null };
+}
+
 @Injectable()
 export class ServicesService {
   constructor(
@@ -70,6 +84,7 @@ export class ServicesService {
         isActive: true,
         basePriceMin: true,
         basePriceMax: true,
+        inspectionFee: true,
       },
     });
     if (!service) throw new NotFoundException(`Service with ID '${id}' not found`);
@@ -79,10 +94,12 @@ export class ServicesService {
       isActive: service.isActive,
       basePriceMin: service.basePriceMin == null ? null : Number(service.basePriceMin),
       basePriceMax: service.basePriceMax == null ? null : Number(service.basePriceMax),
+      inspectionFee: service.inspectionFee?.toString() ?? null,
     };
   }
 
   async create(dto: CreateServiceDto) {
+    assertInspectionFee(dto.inspectionFee);
     const category = await this.prisma.category.findUnique({
       where: { id: dto.categoryId },
     });
@@ -121,6 +138,7 @@ export class ServicesService {
           ...(suggestionGroups !== undefined && { suggestionGroups }),
           ...(dto.basePriceMin !== undefined && { basePriceMin: dto.basePriceMin }),
           ...(dto.basePriceMax !== undefined && { basePriceMax: dto.basePriceMax }),
+          ...(dto.inspectionFee !== undefined && { inspectionFee: dto.inspectionFee }),
         },
         include: {
           category: {
@@ -156,12 +174,12 @@ export class ServicesService {
 
     void this.outboxPublisher.triggerPublish();
     await this.invalidateCatalogCache();
-    return result;
+    return serializeService(result);
   }
 
   async findAll(query: QueryServiceDto) {
     const categoryIds = normalizeMultiSelectValues(query.categoryId);
-    const cacheKey = `catalog:services:list:v3:${JSON.stringify([
+    const cacheKey = `catalog:services:list:v4:${JSON.stringify([
       query.isActive ?? null,
       query.search ?? '',
       categoryIds.length > 0 ? [...categoryIds].sort() : null,
@@ -233,7 +251,7 @@ export class ServicesService {
       : await load(this.prisma);
 
     const result = {
-      data: items,
+      data: items.map(serializeService),
       meta: {
         total,
         page,
@@ -247,7 +265,7 @@ export class ServicesService {
   }
 
   async findOne(id: string) {
-    const cacheKey = `catalog:service:v2:${id}`;
+    const cacheKey = `catalog:service:v3:${id}`;
     const cached = await this.redis.get<unknown>(cacheKey);
     if (cached) {
       return cached;
@@ -273,11 +291,13 @@ export class ServicesService {
       throw new NotFoundException(`Service with ID '${id}' not found`);
     }
 
-    await this.redis.set(cacheKey, service, 3600);
-    return service;
+    const result = serializeService(service);
+    await this.redis.set(cacheKey, result, 3600);
+    return result;
   }
 
   async update(id: string, dto: UpdateServiceDto) {
+    assertInspectionFee(dto.inspectionFee);
     const service = await this.prisma.service.findUnique({
       where: { id },
     });
@@ -318,6 +338,7 @@ export class ServicesService {
     const suggestionGroups = toPrismaSuggestionGroups(dto.suggestionGroups);
 
     const validatePricing = dto.basePriceMin !== undefined || dto.basePriceMax !== undefined || dto.isActive === true;
+    const updateInspectionFee = dto.inspectionFee !== undefined;
     if (validatePricing) {
       assertBasePriceRange(
         dto.basePriceMin === undefined ? Number(service.basePriceMin) : dto.basePriceMin,
@@ -333,6 +354,7 @@ export class ServicesService {
             basePriceMin: service.basePriceMin,
             basePriceMax: service.basePriceMax,
           }),
+          ...(updateInspectionFee && { inspectionFee: service.inspectionFee }),
         },
         data: {
           ...(dto.name !== undefined && { name: dto.name }),
@@ -345,6 +367,7 @@ export class ServicesService {
           ...(suggestionGroups !== undefined && { suggestionGroups }),
           ...(dto.basePriceMin !== undefined && { basePriceMin: dto.basePriceMin }),
           ...(dto.basePriceMax !== undefined && { basePriceMax: dto.basePriceMax }),
+          ...(updateInspectionFee && { inspectionFee: dto.inspectionFee }),
         },
         include: {
           category: {
@@ -377,7 +400,7 @@ export class ServicesService {
 
       return res;
     }).catch((error: unknown) => {
-      if (validatePricing && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+      if ((validatePricing || updateInspectionFee) && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
         throw new ConflictException('Catalog pricing changed concurrently. Reload the service and retry.');
       }
       throw error;
@@ -385,7 +408,7 @@ export class ServicesService {
 
     void this.outboxPublisher.triggerPublish();
     await this.invalidateCatalogCache();
-    return updated;
+    return serializeService(updated);
   }
 
   async remove(id: string, hard = false) {
@@ -443,7 +466,7 @@ export class ServicesService {
     await this.invalidateCatalogCache();
     return {
       message: `Service '${service.name}' deactivated successfully`,
-      data: updated,
+      data: serializeService(updated),
     };
   }
 
@@ -493,6 +516,6 @@ export class ServicesService {
 
     void this.outboxPublisher.triggerPublish();
     await this.invalidateCatalogCache();
-    return updated;
+    return serializeService(updated);
   }
 }

@@ -222,7 +222,10 @@ describe('Catalog Service Base Prices', () => {
       $transaction: (callback: any) => callback({ service: { update }, outboxEvent: { create } }),
     } as any, { triggerPublish: vi.fn() } as any, { delByPattern } as any);
 
-    await expect(service.update(previous.id, { basePriceMin: 160000 })).resolves.toEqual(updated);
+    await expect(service.update(previous.id, { basePriceMin: 160000 })).resolves.toEqual({
+      ...updated,
+      inspectionFee: null,
+    });
     expect(update).toHaveBeenCalledWith(expect.objectContaining({ where: previous }));
     expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({
       payload: expect.objectContaining({ basePriceMin: '160000', basePriceMax: '450000' }),

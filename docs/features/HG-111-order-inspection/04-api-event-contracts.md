@@ -1,14 +1,14 @@
 # HG-111 — API và event contracts
 
-Các đường dẫn HTTP có prefix `/api/v1`. Giữ envelope `{statusCode,message,data}` cho thành công và AppException envelope theo từng service. ID là UUID, thời gian UTC ISO 8601, response tiền là chuỗi VND nguyên hoặc null theo contract. Các mã nghiệp vụ tên bên dưới là **đề xuất** trừ khi đánh dấu hiện có. Khi được duyệt, cập nhật cả file này, OpenAPI và contract test trong cùng task.
+Các đường dẫn HTTP có prefix `/api/v1`. Giữ envelope `{statusCode,message,data}` cho thành công và AppException envelope theo từng service. ID là UUID, thời gian UTC ISO 8601, các field tiền HG-111 trả về theo kiểu ghi ở từng contract. Các mã nghiệp vụ tên bên dưới là **đề xuất** trừ khi đánh dấu hiện có.
 
 ## Contract hiện có
 
 | Method và route | Actor hay consumer | Hành vi cần giữ |
 | --- | --- | --- |
 | GET `/services`, `/services/:id` | Public | Xem dịch vụ, giá tham chiếu. |
-| POST `/services`, PATCH `/services/:id` | Admin với catalog:create hoặc catalog:update | Tạo hoặc chỉnh dịch vụ. |
-| GET `/internal/services/:id/pricing` | Order, internal secret | Giá gốc và trạng thái dịch vụ. |
+| POST `/services`, PATCH `/services/:id` | Admin với catalog:create hoặc catalog:update tương ứng | T01 nhận `inspectionFee?: number` trong khoảng 0..9999999999. Omit khi tạo lưu null, omit khi sửa giữ giá. Body gửi null trả 400. Khi cập nhật và giá trị đã bị thay đổi sau lần đọc, trả 409 như giá gốc. Các read/write response của Service trả `inspectionFee: string \| null`. |
+| GET `/internal/services/:id/pricing` | Order, internal secret | T01 thêm `inspectionFee: string \| null` đọc trực tiếp từ DB Catalog. Giữ kiểu number/null của giá gốc. |
 | POST `/requests/:id/bids`, POST `/bids/requests/:id`, PATCH `/bids/:id` | Worker hợp lệ | Gửi/sửa báo giá. |
 | GET `/internal/service-requests/:id/bidding-eligibility` | Bidding, internal secret | Có `minimumBidPriceSnapshot`, null thể hiện legacy của mức sàn hiện tại. |
 | POST `/booking-proposals`, POST `/booking-proposals/:id/accept` | Khách gửi đề xuất, thợ được chọn accept | Tạo Order dưới khóa. |
@@ -30,7 +30,6 @@ API công khai hiện có giữ nguyên access. API mutation mới dùng bearer 
 
 | Route | Request và response đề xuất | Validation và replay |
 | --- | --- | --- |
-| POST/PATCH `/services[/:id]`, GET `/services[/:id]`, GET `/internal/services/:id/pricing` | Write `inspectionFee?: number`. Read `inspectionFee: string \| null`. | Integer 0..9999999999, optional giữ client cũ, omit trên PATCH giữ giá. Chốt null/readiness theo BD-08. Concurrent write dùng kiểm tra giá cũ như Catalog. |
 | GET `/internal/service-requests/:id/bidding-eligibility` | Thêm `inspectionPolicyVersion: string \| null`, `inspectionFee: number \| null`, `minimumAllowedPrice: number \| null`. GET service request detail trả các trường tương ứng cho người có quyền, tiền dạng chuỗi. | Worker bid/proposal thấp hơn effective floor dùng `BID_PRICE_BELOW_MINIMUM` hoặc `PROPOSAL_PRICE_BELOW_MINIMUM` hiện có. Nếu enabled mà contract thiếu dữ liệu, fail closed trong Bidding và accept. |
 | POST `/orders/:id/inspection-acknowledgement` | Customer owner gửi `{inspectionFeeSnapshot:string,policyVersion:string}`. Trả `{acknowledgedAt,inspectionFeeSnapshot,policyVersion}`. | Chỉ order thuộc luồng mới và còn có thể checkout. Đồng nhất snapshot và version server. Terms stale: `INSPECTION_TERMS_CHANGED`. Cùng terms trả acknowledgement đã lưu. Payment eligibility có `inspectionAcknowledged` và snapshot. Thiếu xác nhận: `INSPECTION_ACK_REQUIRED`. |
 | POST `/orders/:id/inspection` | Assigned Worker gửi `{clientReportId,actualCondition,arrivalConfirmed,photos:[{publicId,uploadReceipt}],recommendation,extraCost?}`. Recommendation `retain_price\|additional_cost`, extraCost gồm `itemName,amount,reason`. Trả InspectionView. | confirmed, base paid, điều kiện BD-02. Đề xuất mô tả 1–2000 ký tự sau trim, 1–5 ảnh, amount dương nguyên theo DTO hiện tại, lý do khi tăng. Xác minh receipt và lấy URL từ nguồn kiểm chứng. Duplicate cùng ID/cùng nội dung trả báo cáo đã lưu. Report khác sau khi nộp: `INSPECTION_REPORT_CONFLICT`. |

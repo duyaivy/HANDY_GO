@@ -1,8 +1,8 @@
-# HG-111 — Migration đề xuất
+# HG-111 — Database migrations
 
 | Database owner | Thay đổi tối thiểu | Invariant |
 | --- | --- | --- |
-| Catalog | `catalog_service.services.inspection_fee DECIMAL(12,2) NULL` | VND nguyên 0..9999999999. Null chưa cấu hình. Giữ create/update của client cũ. |
+| Catalog | T01 thêm `catalog_service.services.inspection_fee NUMERIC NULL` bằng `backend/apps/catalog-service/prisma/migrations/20261223160400_add_service_inspection_fee/migration.sql` | CHECK giới hạn VND nguyên 0..9999999999. NUMERIC không cố định số chữ số thập phân để CHECK nhận được dữ liệu gốc và từ chối cả giá trị như 0,001 có thể bị làm tròn khi ghi vào DECIMAL(12,2). Null chưa cấu hình, hàng cũ giữ null. |
 | Order | Marker `inspection_policy_version` nullable trên service_requests. Snapshot, acknowledgement version/by/at trên orders. Một bảng `order_inspections` với orderId unique, clientReportId, condition, recommendation, submittedAt, extraCostId unique nếu có, quyết định và audit, disposition/tài chính projection. Dùng OrderEvidence đã có, loại inspection và FK liên kết báo cáo nếu cần ràng buộc. | Snapshot chỉ được ghi lúc tạo và cố định sau đó bằng write path và test. Kiểm tra DB write-once nếu dùng trigger thì thêm test và inventory ngay trong T03. Một báo cáo quyết định có thẩm quyền trên mỗi đơn, khóa Order cho thao tác liên quan. Không thay OrderStatus enum. |
 | Payment | Nullable `inspection_fee_snapshot BIGINT` trên payments. Bảng `payment_inspection_resolutions` cho ý định, bước điều phối, allocation, liên kết Refund/Settlement và transfer, retry/needs_review. | Một intent trên paymentId và khóa ngữ nghĩa decisionId, amount nonnegative, tổng bảo toàn, trạng thái đã xác minh không lùi. Không thêm global funding. |
 | Bidding, Wallet, Notification, Tracking | Dự kiến dùng schema hiện có. | Nếu contract test chứng minh cần migration Wallet, cập nhật plan và runbook trước, xác minh admission của toàn bộ bút toán. |
