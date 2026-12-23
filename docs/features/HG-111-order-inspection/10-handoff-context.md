@@ -6,9 +6,9 @@
 | --- | --- |
 | Current branch | `feature/HG-111_order_inspection`, theo dõi `origin/feature/HG-111_order_inspection`. |
 | Base commit | `ed394804b2053ccdcafcdaf179fd5dfd9046d51e` |
-| Latest relevant commit | `e985f7c63d9dc73cbe1f80934ce6243e163d13f9` là commit T02, sau T01 `87223e35`. |
+| Latest relevant commit | `81a660b55ef7060d20eaf4edafec7b983dffa6f0` là commit T03, sau T02 `e985f7c6` và T01 `87223e35`. |
 | Current phase | Phase 3, T03 đã xác minh và T04 đang chờ quyết định. |
-| Completed | Phase 1. T01 VERIFIED, commit `87223e35`. T02 VERIFIED, commit `e985f7c6`. T03 VERIFIED, xem checkpoint Git và tracker. Xem [bằng chứng](09-progress-tracker.md#bằng-chứng-t01). |
+| Completed | Phase 1. T01 VERIFIED, commit `87223e35`. T02 VERIFIED, commit `e985f7c6`. T03 VERIFIED, commit `81a660b5`. Xem [bằng chứng](09-progress-tracker.md#bằng-chứng-t01). |
 | In progress | Không có task đang triển khai. T04 BLOCKED. |
 | Uncommitted changes | T01, T02 và T03 được đóng theo checkpoint riêng. |
 | Pending migrations | Các migration T01–T03 đã apply và kiểm status trên PostgreSQL PGlite cô lập, gồm snapshot/ack Order và snapshot Payment. Chưa apply lên môi trường phát hành. Xem [05](05-database-migrations.md). |
