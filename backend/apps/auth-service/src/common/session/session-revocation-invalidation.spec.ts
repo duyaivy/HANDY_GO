@@ -449,4 +449,97 @@ describe('SessionService + SessionRevocationService Redis invalidation (HG-100 T
       await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
     ).toEqual({ active: true, source: 'authority' });
   });
+
+  it('logout and changePassword do not lose revocation state when Redis write/del fails and Redis later recovers with warm cache', async () => {
+    const refreshA = await seedActiveSession(SID_A);
+    await seedActiveSession(SID_B);
+
+    // Warm Redis cache for both sessions
+    expect(
+      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
+    ).toEqual({ active: true, source: 'authority' });
+    expect(
+      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
+    ).toEqual({ active: true, source: 'redis_cache' });
+    expect(
+      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
+    ).toEqual({ active: true, source: 'authority' });
+    expect(
+      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
+    ).toEqual({ active: true, source: 'redis_cache' });
+
+    // Simulate Redis failing del/set during logout of SID_A while warm active:{SID_A} stays in Redis
+    const origSet = redis.set.getMockImplementation()!;
+    const origDel = redis.del.getMockImplementation()!;
+    redis.set.mockImplementation(async () => {
+      throw new Error('Redis is not connected');
+    });
+    redis.del.mockImplementation(async () => {
+      throw new Error('Redis is not connected');
+    });
+
+    await sessionService.revokeSession(refreshA);
+    expect(revocationService.hasPendingInvalidations()).toBe(true);
+    expect(redis.map.has(`auth:session:active:${SID_A}`)).toBe(true);
+
+    // Redis recovers (stale active:{SID_A} still in map!)
+    redis.set.mockImplementation(origSet);
+    redis.del.mockImplementation(origDel);
+
+    // SID_A MUST remain rejected (never served from stale active cache)
+    expect(
+      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
+    ).toEqual({ active: false, reason: 'SESSION_REVOKED', source: 'redis_revoked' });
+    expect(redis.map.has(`auth:session:active:${SID_A}`)).toBe(false);
+
+    // Now test changePassword failing Redis write/del and recovering
+    redis.set.mockImplementation(async () => {
+      throw new Error('Redis write timeout');
+    });
+    redis.del.mockImplementation(async () => {
+      throw new Error('Redis del timeout');
+    });
+
+    const oldPassword = 'OldPassword123!';
+    const passwordHash = await bcrypt.hash(oldPassword, 4);
+    dbMock.account.findUnique.mockResolvedValue({
+      id: ACCOUNT_ID,
+      userId: USER_ID,
+      status: 'active',
+      passwordHash,
+    });
+    const txObj = {
+      account: { update: vi.fn().mockResolvedValue({}) },
+      refreshSession: {
+        findMany: dbMock.refreshSession.findMany,
+        updateMany: dbMock.refreshSession.updateMany,
+      },
+    };
+    dbMock.$transaction.mockImplementation(async (cb: (tx: any) => Promise<any>) => cb(txObj));
+
+    const loginFlow = new LoginFlowService(
+      dbMock,
+      {} as RateLimiterService,
+      {} as LoginLockoutService,
+      {} as OtpService,
+      {} as UserTrustClient,
+      sessionService,
+    );
+
+    await loginFlow.changePassword(ACCOUNT_ID, {
+      oldPassword,
+      newPassword: 'NewPassword456!',
+    });
+    expect(revocationService.hasPendingInvalidations()).toBe(true);
+
+    // Recover Redis -> SID_B must be rejected immediately, never accepted from stale cache
+    redis.set.mockImplementation(origSet);
+    redis.del.mockImplementation(origDel);
+
+    expect(
+      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
+    ).toEqual({ active: false, reason: 'SESSION_REVOKED', source: 'redis_revoked' });
+    expect(revocationService.hasPendingInvalidations()).toBe(false);
+    revocationService.onModuleDestroy();
+  });
 });

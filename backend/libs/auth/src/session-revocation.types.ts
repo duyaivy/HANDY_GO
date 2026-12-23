@@ -6,10 +6,12 @@ export const SESSION_REVOCATION_OPTIONS = 'SESSION_REVOCATION_OPTIONS';
 export const SESSION_ACTIVE_KEY_PREFIX = 'auth:session:active:';
 export const SESSION_REVOKED_KEY_PREFIX = 'auth:session:revoked:';
 export const ACCOUNT_REVOKED_BEFORE_KEY_PREFIX = 'auth:account:revoked-before:';
+export const SESSION_CACHE_VALID_AFTER_KEY = 'auth:session:cache-valid-after';
 
 export const DEFAULT_SESSION_ACTIVE_CACHE_TTL_SECONDS = 300;
 export const DEFAULT_SESSION_REVOKED_TTL_SECONDS = 86_400;
 export const DEFAULT_SESSION_STATUS_TIMEOUT_MS = 2_000;
+export const DEFAULT_SESSION_SYNC_RETRY_INTERVAL_MS = 1_000;
 
 export function buildActiveSessionCacheKey(sid: string): string {
   return `${SESSION_ACTIVE_KEY_PREFIX}${sid}`;
@@ -27,6 +29,15 @@ export interface SessionCacheStore {
   get<T>(key: string): Promise<T | null>;
   set(key: string, value: unknown, ttlSeconds?: number): Promise<void>;
   del(key: string | string[]): Promise<void>;
+  /**
+   * Optional strict variants (implemented by RedisService) that throw on disconnect/command failure
+   * instead of swallowing errors as cache misses or no-ops.
+   */
+  getStrict?<T>(key: string): Promise<T | null>;
+  setStrict?(key: string, value: unknown, ttlSeconds?: number): Promise<void>;
+  delStrict?(key: string | string[]): Promise<void>;
+  /** Optional hook invoked when Redis reconnects and becomes ready to accept commands. */
+  onReconnect?(listener: () => void): () => void;
 }
 
 export interface CachedActiveSession {
@@ -34,6 +45,8 @@ export interface CachedActiveSession {
   userId: string;
   createdAtMs: number;
   expiresAtMs: number;
+  /** Timestamp (ms) when this active session entry was cached in Redis. */
+  cachedAtMs?: number;
 }
 
 export interface CachedRevokedSession {
@@ -42,6 +55,10 @@ export interface CachedRevokedSession {
 
 export interface CachedAccountRevocation {
   revokedBeforeMs: number;
+}
+
+export interface CachedSyncBarrier {
+  validAfterMs: number;
 }
 
 export interface SessionStatusInput {
@@ -99,6 +116,8 @@ export interface SessionRevocationOptions {
   activeCacheTtlSeconds?: number;
   /** TTL in seconds for revocation tombstones and account-wide revocation markers. Default: 86400s. */
   revokedTtlSeconds?: number;
+  /** Retry interval in milliseconds while pending Redis invalidations await sync. Default: 1000ms. */
+  retryIntervalMs?: number;
   /** Optional clock provider for deterministic testing. */
   now?: () => number;
 }

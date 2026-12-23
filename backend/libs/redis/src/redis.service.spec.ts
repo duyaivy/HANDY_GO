@@ -24,6 +24,9 @@ describe('RedisService', () => {
 
     service = module.get<RedisService>(RedisService);
     clientMock = {
+      get: vi.fn().mockResolvedValue(JSON.stringify({ ok: true })),
+      set: vi.fn().mockResolvedValue('OK'),
+      del: vi.fn().mockResolvedValue(1),
       llen: vi.fn().mockResolvedValue(5),
       zadd: vi.fn().mockResolvedValue(1),
       zrem: vi.fn().mockResolvedValue(1),
@@ -164,5 +167,50 @@ describe('RedisService', () => {
     await expect(
       service.publishStrict('test:chan', { hello: 'world' }),
     ).rejects.toThrow('Redis is not connected');
+    await expect(service.getStrict('auth:session:active:1')).rejects.toThrow(
+      'Redis is not connected',
+    );
+    await expect(
+      service.setStrict('auth:session:revoked:1', { revokedAtMs: 1 }, 60),
+    ).rejects.toThrow('Redis is not connected');
+    await expect(service.delStrict('auth:session:active:1')).rejects.toThrow(
+      'Redis is not connected',
+    );
+  });
+
+  it('should support getStrict, setStrict, delStrict and propagate client errors', async () => {
+    expect(await service.getStrict<{ ok: boolean }>('k:1')).toEqual({ ok: true });
+    expect(clientMock.get).toHaveBeenCalledWith('k:1');
+
+    clientMock.get.mockResolvedValueOnce(null);
+    expect(await service.getStrict('k:missing')).toBeNull();
+
+    await service.setStrict('k:2', { a: 1 }, 300);
+    expect(clientMock.set).toHaveBeenCalledWith('k:2', JSON.stringify({ a: 1 }), 'EX', 300);
+
+    await service.setStrict('k:3', { b: 2 });
+    expect(clientMock.set).toHaveBeenCalledWith('k:3', JSON.stringify({ b: 2 }));
+
+    await service.delStrict(['k:1', 'k:2']);
+    expect(clientMock.del).toHaveBeenCalledWith('k:1', 'k:2');
+
+    clientMock.get.mockRejectedValueOnce(new Error('READONLY'));
+    await expect(service.getStrict('k:1')).rejects.toThrow('READONLY');
+
+    clientMock.set.mockRejectedValueOnce(new Error('ECONNRESET'));
+    await expect(service.setStrict('k:2', { a: 1 }, 60)).rejects.toThrow('ECONNRESET');
+
+    clientMock.del.mockRejectedValueOnce(new Error('ETIMEDOUT'));
+    await expect(service.delStrict('k:2')).rejects.toThrow('ETIMEDOUT');
+
+    await expect(service.setStrict('k:undef', undefined, 60)).rejects.toThrow(TypeError);
+  });
+
+  it('should register and unregister reconnect listeners via onReconnect', () => {
+    const listener = vi.fn();
+    const unsubscribe = service.onReconnect(listener);
+    expect((service as any).reconnectListeners.has(listener)).toBe(true);
+    unsubscribe();
+    expect((service as any).reconnectListeners.has(listener)).toBe(false);
   });
 });

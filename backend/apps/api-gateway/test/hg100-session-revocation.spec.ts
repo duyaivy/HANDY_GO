@@ -70,15 +70,28 @@ interface StoredSession {
 
 function createSharedMemoryRedis() {
   const store = new Map<string, { value: unknown; expiresAtMs?: number }>();
+  const reconnectListeners = new Set<() => void>();
   let failAll = false;
 
   const cache: SessionCacheStore & {
     store: typeof store;
     setFailAll: (fail: boolean) => void;
+    emitReconnect: () => void;
   } = {
     store,
     setFailAll(fail: boolean) {
       failAll = fail;
+    },
+    emitReconnect() {
+      for (const listener of reconnectListeners) {
+        listener();
+      }
+    },
+    onReconnect(listener: () => void) {
+      reconnectListeners.add(listener);
+      return () => {
+        reconnectListeners.delete(listener);
+      };
     },
     get: vi.fn(async <T>(key: string): Promise<T | null> => {
       if (failAll) throw new Error('ECONNREFUSED');
@@ -626,6 +639,41 @@ describe('HG-100 Acceptance Suite (Real HTTP Auth -> Gateway & JwtAuthGuard + Sh
       .get('/api/v1/direct/payments/me')
       .set('Authorization', `Bearer ${session.accessToken}`);
     expect(failClosedDirect.status).toBe(503);
+  });
+
+  it('Revocation is NOT lost when Redis fails during logout and recovers while stale active cache still exists', async () => {
+    const session = await sessionService.createSession(mockAccount, '127.0.0.1');
+    const payload = JSON.parse(
+      Buffer.from(session.accessToken.split('.')[1], 'base64url').toString(),
+    );
+
+    // 1. Warm Redis active cache via Gateway
+    const warmRes = await request(gatewayApp.getHttpServer())
+      .get('/api/v1/wallets/me')
+      .set('Authorization', `Bearer ${session.accessToken}`);
+    expect(warmRes.status).toBe(200);
+    expect(sharedRedis.store.has(`auth:session:active:${payload.sid}`)).toBe(true);
+
+    // 2. Redis goes down during logout (stale active key remains in Redis memory)
+    sharedRedis.setFailAll(true);
+    await loginFlow.logout({ refreshToken: session.refreshToken });
+    expect(sharedRedis.store.has(`auth:session:active:${payload.sid}`)).toBe(true);
+
+    // 3. Redis recovers and emits reconnect -> auth-service replays pending invalidation + sync barrier
+    sharedRedis.setFailAll(false);
+    sharedRedis.emitReconnect();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // 4. Both Gateway and direct downstream JwtAuthGuard reject the revoked session with 401
+    const gwAfterRecovery = await request(gatewayApp.getHttpServer())
+      .get('/api/v1/wallets/me')
+      .set('Authorization', `Bearer ${session.accessToken}`);
+    expect(gwAfterRecovery.status).toBe(401);
+
+    const directAfterRecovery = await request(downstreamApp.getHttpServer())
+      .get('/api/v1/direct/payments/me')
+      .set('Authorization', `Bearer ${session.accessToken}`);
+    expect(directAfterRecovery.status).toBe(401);
   });
 
   it('TC-07 (Message Service HTTP contract): POST /api/v1/internal/auth/chat-session stays active before logout and returns active:false after logout', async () => {

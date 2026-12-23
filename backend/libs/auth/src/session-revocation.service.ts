@@ -1,16 +1,25 @@
-import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  Optional,
+  type OnModuleDestroy,
+} from '@nestjs/common';
 import {
   buildAccountRevokedBeforeKey,
   buildActiveSessionCacheKey,
   buildRevokedSessionCacheKey,
   DEFAULT_SESSION_ACTIVE_CACHE_TTL_SECONDS,
   DEFAULT_SESSION_REVOKED_TTL_SECONDS,
+  DEFAULT_SESSION_SYNC_RETRY_INTERVAL_MS,
   SESSION_CACHE_STORE,
+  SESSION_CACHE_VALID_AFTER_KEY,
   SESSION_REVOCATION_OPTIONS,
   SESSION_STATUS_AUTHORITY,
   type CachedAccountRevocation,
   type CachedActiveSession,
   type CachedRevokedSession,
+  type CachedSyncBarrier,
   type SessionCacheStore,
   type SessionCheckResult,
   type SessionRevocationOptions,
@@ -26,12 +35,32 @@ function isValidUuid(value: unknown): value is string {
   return typeof value === 'string' && UUID_REGEX.test(value);
 }
 
+type CacheReadResult<T> =
+  | { ok: true; value: T | null }
+  | { ok: false; error: Error };
+
+type CacheWriteResult = { ok: true } | { ok: false; error: Error };
+
 @Injectable()
-export class SessionRevocationService implements SessionStatusChecker {
+export class SessionRevocationService
+  implements SessionStatusChecker, OnModuleDestroy
+{
   private readonly logger = new Logger(SessionRevocationService.name);
   private readonly activeCacheTtlSeconds: number;
   private readonly revokedTtlSeconds: number;
+  private readonly retryIntervalMs: number;
   private readonly now: () => number;
+
+  private readonly pendingSessionInvalidations = new Map<string, number>();
+  private readonly pendingAccountInvalidations = new Map<
+    string,
+    { revokedAtMs: number; sessionIds: Set<string> }
+  >();
+  private readonly pendingActiveClears = new Set<string>();
+  private pendingSyncBarrier = false;
+  private localCacheUntrustedUntilMs = 0;
+  private retryTimer?: ReturnType<typeof setInterval>;
+  private unsubscribeReconnect?: () => void;
 
   constructor(
     @Optional()
@@ -52,7 +81,193 @@ export class SessionRevocationService implements SessionStatusChecker {
       options?.revokedTtlSeconds && options.revokedTtlSeconds > 0
         ? Math.floor(options.revokedTtlSeconds)
         : DEFAULT_SESSION_REVOKED_TTL_SECONDS;
+    this.retryIntervalMs =
+      options?.retryIntervalMs && options.retryIntervalMs > 0
+        ? Math.floor(options.retryIntervalMs)
+        : DEFAULT_SESSION_SYNC_RETRY_INTERVAL_MS;
     this.now = options?.now ?? (() => Date.now());
+
+    if (this.cache?.onReconnect) {
+      this.unsubscribeReconnect = this.cache.onReconnect(() => {
+        if (this.needsInvalidationSync()) {
+          void this.flushPendingInvalidations();
+        }
+      });
+    }
+  }
+
+  onModuleDestroy(): void {
+    this.clearRetryTimer();
+    this.unsubscribeReconnect?.();
+    this.unsubscribeReconnect = undefined;
+  }
+
+  hasPendingInvalidations(): boolean {
+    return (
+      this.pendingSessionInvalidations.size > 0 ||
+      this.pendingAccountInvalidations.size > 0 ||
+      this.pendingActiveClears.size > 0 ||
+      this.pendingSyncBarrier
+    );
+  }
+
+  /**
+   * Publishes a global cache sync barrier (`auth:session:cache-valid-after`) so all services
+   * invalidate any active session entries cached at or before `validAfterMs`.
+   * If Redis is unavailable, enters fail-closed local bypass and retries until synced.
+   */
+  async markCacheSyncBarrier(validAfterMs = this.now()): Promise<boolean> {
+    if (!this.cache) {
+      return false;
+    }
+
+    const result = await this.writeCacheStrict(
+      SESSION_CACHE_VALID_AFTER_KEY,
+      { validAfterMs } satisfies CachedSyncBarrier,
+      this.revokedTtlSeconds,
+    );
+
+    if (!result.ok) {
+      this.pendingSyncBarrier = true;
+      this.markLocalCacheUntrusted(validAfterMs);
+      this.logger.warn(
+        `Failed to publish session cache sync barrier to Redis: ${result.error.message}`,
+      );
+      return false;
+    }
+
+    this.pendingSyncBarrier = false;
+    return true;
+  }
+
+  /**
+   * Replays all pending Redis invalidations accumulated during a Redis outage, then writes
+   * a global sync barrier so other instances discard any stale pre-recovery active cache entries.
+   */
+  async flushPendingInvalidations(): Promise<boolean> {
+    if (!this.cache) {
+      return false;
+    }
+
+    if (!this.needsInvalidationSync()) {
+      this.clearRetryTimer();
+      return true;
+    }
+
+    let allSucceeded = true;
+
+    for (const [sid, revokedAtMs] of Array.from(
+      this.pendingSessionInvalidations.entries(),
+    )) {
+      const [delRes, setRes] = await Promise.all([
+        this.deleteCacheStrict(buildActiveSessionCacheKey(sid)),
+        this.writeCacheStrict(
+          buildRevokedSessionCacheKey(sid),
+          { revokedAtMs } satisfies CachedRevokedSession,
+          this.revokedTtlSeconds,
+        ),
+      ]);
+
+      if (delRes.ok && setRes.ok) {
+        if (this.pendingSessionInvalidations.get(sid) === revokedAtMs) {
+          this.pendingSessionInvalidations.delete(sid);
+        }
+        this.pendingActiveClears.delete(sid);
+      } else {
+        allSucceeded = false;
+      }
+    }
+
+    for (const [accountId, pending] of Array.from(
+      this.pendingAccountInvalidations.entries(),
+    )) {
+      const snapshotRevokedAtMs = pending.revokedAtMs;
+      const snapshotSessionIds = [...pending.sessionIds];
+      const ops: Promise<CacheWriteResult>[] = [
+        this.writeCacheStrict(
+          buildAccountRevokedBeforeKey(accountId),
+          {
+            revokedBeforeMs: snapshotRevokedAtMs,
+          } satisfies CachedAccountRevocation,
+          this.revokedTtlSeconds,
+        ),
+      ];
+
+      if (snapshotSessionIds.length > 0) {
+        ops.push(
+          this.deleteCacheStrict(
+            snapshotSessionIds.map(buildActiveSessionCacheKey),
+          ),
+        );
+        for (const sid of snapshotSessionIds) {
+          ops.push(
+            this.writeCacheStrict(
+              buildRevokedSessionCacheKey(sid),
+              {
+                revokedAtMs: snapshotRevokedAtMs,
+              } satisfies CachedRevokedSession,
+              this.revokedTtlSeconds,
+            ),
+          );
+        }
+      }
+
+      const results = await Promise.all(ops);
+      if (results.every((r) => r.ok)) {
+        const current = this.pendingAccountInvalidations.get(accountId);
+        if (current) {
+          for (const sid of snapshotSessionIds) {
+            current.sessionIds.delete(sid);
+            this.pendingActiveClears.delete(sid);
+          }
+          if (
+            current.revokedAtMs === snapshotRevokedAtMs &&
+            current.sessionIds.size === 0
+          ) {
+            this.pendingAccountInvalidations.delete(accountId);
+          }
+        }
+      } else {
+        allSucceeded = false;
+      }
+    }
+
+    if (this.pendingActiveClears.size > 0) {
+      const clearIds = [...this.pendingActiveClears];
+      const delRes = await this.deleteCacheStrict(
+        clearIds.map(buildActiveSessionCacheKey),
+      );
+      if (delRes.ok) {
+        for (const sid of clearIds) {
+          this.pendingActiveClears.delete(sid);
+        }
+      } else {
+        allSucceeded = false;
+      }
+    }
+
+    if (
+      allSucceeded &&
+      this.pendingSessionInvalidations.size === 0 &&
+      this.pendingAccountInvalidations.size === 0 &&
+      this.pendingActiveClears.size === 0
+    ) {
+      const barrierRes = await this.writeCacheStrict(
+        SESSION_CACHE_VALID_AFTER_KEY,
+        { validAfterMs: this.now() } satisfies CachedSyncBarrier,
+        this.revokedTtlSeconds,
+      );
+      if (barrierRes.ok) {
+        this.pendingSyncBarrier = false;
+        this.localCacheUntrustedUntilMs = 0;
+        this.clearRetryTimer();
+        return true;
+      }
+      this.pendingSyncBarrier = true;
+      return false;
+    }
+
+    return false;
   }
 
   async isSessionActive(input: SessionStatusInput): Promise<SessionCheckResult> {
@@ -73,14 +288,34 @@ export class SessionRevocationService implements SessionStatusChecker {
     const revokedKey = buildRevokedSessionCacheKey(sid);
     const accountRevokedKey = buildAccountRevokedBeforeKey(accountId);
 
-    // 1. Check revocation tombstones & cached active state in Redis first
-    if (this.cache) {
-      const [revokedSession, accountRevocation] = await Promise.all([
-        this.safeCacheGet<CachedRevokedSession>(revokedKey),
-        this.safeCacheGet<CachedAccountRevocation>(accountRevokedKey),
-      ]);
+    // 1. If previous invalidations failed to sync to Redis, attempt immediate replay first.
+    if (this.cache && this.needsInvalidationSync()) {
+      await this.flushPendingInvalidations();
+    }
 
-      if (revokedSession) {
+    // Never allow a session that is explicitly pending revocation locally.
+    const localRevocation = this.checkLocalExplicitRevocation(accountId, sid);
+    if (localRevocation) {
+      return localRevocation;
+    }
+
+    const hasUnsyncedInvalidations = this.isLocalCacheUntrusted();
+
+    // 2. Check revocation tombstones, global sync barrier, and cached active state in Redis.
+    //    Distinguish Redis errors from cache misses: if ANY revocation/barrier read fails,
+    //    NEVER trust the active cache and fall through directly to the authority.
+    if (this.cache) {
+      const [revokedRes, accountRevokedRes, syncBarrierRes] = await Promise.all(
+        [
+          this.readCacheStrict<CachedRevokedSession>(revokedKey),
+          this.readCacheStrict<CachedAccountRevocation>(accountRevokedKey),
+          this.readCacheStrict<CachedSyncBarrier>(
+            SESSION_CACHE_VALID_AFTER_KEY,
+          ),
+        ],
+      );
+
+      if (revokedRes.ok && revokedRes.value) {
         return {
           active: false,
           reason: 'SESSION_REVOKED',
@@ -88,44 +323,61 @@ export class SessionRevocationService implements SessionStatusChecker {
         };
       }
 
-      const cachedActive =
-        await this.safeCacheGet<CachedActiveSession>(activeKey);
-      if (cachedActive) {
-        const nowMs = this.now();
-        const matchesIdentity =
-          cachedActive.accountId === accountId &&
-          cachedActive.userId === userId;
-        const notExpired =
-          typeof cachedActive.expiresAtMs === 'number' &&
-          cachedActive.expiresAtMs > nowMs;
+      const canTrustActiveCache =
+        !hasUnsyncedInvalidations &&
+        revokedRes.ok &&
+        accountRevokedRes.ok &&
+        syncBarrierRes.ok;
 
-        if (
-          accountRevocation &&
-          typeof accountRevocation.revokedBeforeMs === 'number' &&
-          typeof cachedActive.createdAtMs === 'number' &&
-          cachedActive.createdAtMs <= accountRevocation.revokedBeforeMs
-        ) {
-          await this.safeCacheDel(activeKey);
-          return {
-            active: false,
-            reason: 'ACCOUNT_REVOKED',
-            source: 'redis_revoked',
-          };
+      if (canTrustActiveCache) {
+        const activeRes =
+          await this.readCacheStrict<CachedActiveSession>(activeKey);
+        if (activeRes.ok && activeRes.value) {
+          const cachedActive = activeRes.value;
+          const nowMs = this.now();
+          const matchesIdentity =
+            cachedActive.accountId === accountId &&
+            cachedActive.userId === userId;
+          const notExpired =
+            typeof cachedActive.expiresAtMs === 'number' &&
+            cachedActive.expiresAtMs > nowMs;
+
+          const accountRevocation = accountRevokedRes.value;
+          if (
+            accountRevocation &&
+            typeof accountRevocation.revokedBeforeMs === 'number' &&
+            typeof cachedActive.createdAtMs === 'number' &&
+            cachedActive.createdAtMs <= accountRevocation.revokedBeforeMs
+          ) {
+            await this.deleteCacheStrict(activeKey);
+            return {
+              active: false,
+              reason: 'ACCOUNT_REVOKED',
+              source: 'redis_revoked',
+            };
+          }
+
+          const syncBarrier = syncBarrierRes.value;
+          const invalidatedByBarrier =
+            syncBarrier !== null &&
+            typeof syncBarrier.validAfterMs === 'number' &&
+            (typeof cachedActive.cachedAtMs !== 'number' ||
+              cachedActive.cachedAtMs <= syncBarrier.validAfterMs);
+
+          if (!invalidatedByBarrier && matchesIdentity && notExpired) {
+            return {
+              active: true,
+              source: 'redis_cache',
+            };
+          }
+
+          // Stale, barrier-invalidated, or mismatched cache entry: evict and consult authority
+          await this.deleteCacheStrict(activeKey);
         }
-
-        if (matchesIdentity && notExpired) {
-          return {
-            active: true,
-            source: 'redis_cache',
-          };
-        }
-
-        // Stale or mismatched cache entry: evict and consult authority
-        await this.safeCacheDel(activeKey);
       }
     }
 
-    // 2. Cache miss or Redis unavailable: query source of truth (fail-closed)
+    // 3. Cache miss, untrusted cache, or Redis unavailable: query source of truth (fail-closed)
     if (!this.authority) {
       this.logger.warn(
         `Session authority is not configured; fail-closed for sid=${sid}`,
@@ -183,16 +435,23 @@ export class SessionRevocationService implements SessionStatusChecker {
       };
     }
 
-    // 3. Re-check tombstones to prevent concurrent logout/password-change race resurrection
-    if (this.cache) {
-      const [revokedAfterFlight, accountRevokedAfterFlight] = await Promise.all(
-        [
-          this.safeCacheGet<CachedRevokedSession>(revokedKey),
-          this.safeCacheGet<CachedAccountRevocation>(accountRevokedKey),
-        ],
-      );
+    // 4. Re-check local pending revocations & Redis tombstones to prevent concurrent race resurrection
+    const localRevocationAfter = this.checkLocalRevocationWithCreatedAt(
+      accountId,
+      sid,
+      createdAtMs,
+    );
+    if (localRevocationAfter) {
+      return localRevocationAfter;
+    }
 
-      if (revokedAfterFlight) {
+    if (this.cache) {
+      const [revokedAfterRes, accountRevokedAfterRes] = await Promise.all([
+        this.readCacheStrict<CachedRevokedSession>(revokedKey),
+        this.readCacheStrict<CachedAccountRevocation>(accountRevokedKey),
+      ]);
+
+      if (revokedAfterRes.ok && revokedAfterRes.value) {
         return {
           active: false,
           reason: 'SESSION_REVOKED',
@@ -201,9 +460,10 @@ export class SessionRevocationService implements SessionStatusChecker {
       }
 
       if (
-        accountRevokedAfterFlight &&
-        typeof accountRevokedAfterFlight.revokedBeforeMs === 'number' &&
-        createdAtMs <= accountRevokedAfterFlight.revokedBeforeMs
+        accountRevokedAfterRes.ok &&
+        accountRevokedAfterRes.value &&
+        typeof accountRevokedAfterRes.value.revokedBeforeMs === 'number' &&
+        createdAtMs <= accountRevokedAfterRes.value.revokedBeforeMs
       ) {
         return {
           active: false,
@@ -212,19 +472,28 @@ export class SessionRevocationService implements SessionStatusChecker {
         };
       }
 
-      const ttlSeconds = this.computeActiveCacheTtlSeconds(
-        nowMs,
-        expiresAtMs,
-        tokenExp,
-      );
-      if (ttlSeconds >= 1) {
-        const entry: CachedActiveSession = {
-          accountId,
-          userId,
-          createdAtMs,
+      // Only cache active session if Redis tombstone reads succeeded and no unsynced invalidations exist
+      const canWriteActiveCache =
+        revokedAfterRes.ok &&
+        accountRevokedAfterRes.ok &&
+        !this.isLocalCacheUntrusted();
+
+      if (canWriteActiveCache) {
+        const ttlSeconds = this.computeActiveCacheTtlSeconds(
+          nowMs,
           expiresAtMs,
-        };
-        await this.safeCacheSet(activeKey, entry, ttlSeconds);
+          tokenExp,
+        );
+        if (ttlSeconds >= 1) {
+          const entry: CachedActiveSession = {
+            accountId,
+            userId,
+            createdAtMs,
+            expiresAtMs,
+            cachedAtMs: nowMs,
+          };
+          await this.writeCacheStrict(activeKey, entry, ttlSeconds);
+        }
       }
     }
 
@@ -236,7 +505,9 @@ export class SessionRevocationService implements SessionStatusChecker {
 
   /**
    * Immediately invalidates a single session (e.g., on logout or absolute 7-day expiry).
-   * Evicts active cache and writes a revocation tombstone so concurrent reads cannot resurrect it.
+   * Evicts active cache and writes a revocation tombstone using strict Redis commands.
+   * On any Redis failure, records a pending invalidation and enters fail-closed cache bypass
+   * until Redis sync succeeds.
    */
   async invalidateSession(
     sid: string,
@@ -247,15 +518,39 @@ export class SessionRevocationService implements SessionStatusChecker {
     }
     const activeKey = buildActiveSessionCacheKey(sid);
     const revokedKey = buildRevokedSessionCacheKey(sid);
-    await Promise.all([
-      this.safeCacheDel(activeKey),
-      this.safeCacheSet(revokedKey, { revokedAtMs } satisfies CachedRevokedSession, this.revokedTtlSeconds),
+    const [delResult, setResult] = await Promise.all([
+      this.deleteCacheStrict(activeKey),
+      this.writeCacheStrict(
+        revokedKey,
+        { revokedAtMs } satisfies CachedRevokedSession,
+        this.revokedTtlSeconds,
+      ),
     ]);
+
+    if (!delResult.ok || !setResult.ok) {
+      const prev = this.pendingSessionInvalidations.get(sid) ?? 0;
+      this.pendingSessionInvalidations.set(sid, Math.max(prev, revokedAtMs));
+      this.markLocalCacheUntrusted();
+      const errMsg = !delResult.ok
+        ? delResult.error.message
+        : (setResult as { ok: false; error: Error }).error.message;
+      this.logger.error(
+        `Failed to sync session revocation to Redis for sid=${sid} (${errMsg}); queuing replay and bypassing active cache`,
+      );
+      return;
+    }
+
+    const existingPending = this.pendingSessionInvalidations.get(sid);
+    if (existingPending !== undefined && existingPending <= revokedAtMs) {
+      this.pendingSessionInvalidations.delete(sid);
+    }
+    this.pendingActiveClears.delete(sid);
   }
 
   /**
    * Rollback-safe cache eviction of active session keys (safe to call inside a transaction).
    * Does not write revocation tombstones; a rollback merely triggers a harmless DB cache miss.
+   * On Redis failure, queues eviction retry and distrusts local active cache until synced.
    */
   async clearActiveSessions(sessionIds: readonly string[]): Promise<void> {
     if (!this.cache || sessionIds.length === 0) {
@@ -265,12 +560,25 @@ export class SessionRevocationService implements SessionStatusChecker {
     if (uniqueIds.length === 0) {
       return;
     }
-    await this.safeCacheDel(uniqueIds.map(buildActiveSessionCacheKey));
+    const delResult = await this.deleteCacheStrict(
+      uniqueIds.map(buildActiveSessionCacheKey),
+    );
+    if (!delResult.ok) {
+      for (const sid of uniqueIds) {
+        this.pendingActiveClears.add(sid);
+      }
+      this.markLocalCacheUntrusted();
+      this.logger.warn(
+        `Failed to evict active session keys from Redis (${delResult.error.message}); queuing retry and bypassing active cache`,
+      );
+    }
   }
 
   /**
    * Immediately invalidates all sessions of an account (e.g., changePassword, resetPassword, account ban).
    * Evicts active keys, writes per-session tombstones, and records an account-level revocation timestamp.
+   * On any Redis failure, records a pending account invalidation and enters fail-closed cache bypass
+   * until Redis sync succeeds.
    */
   async invalidateAccountSessions(
     accountId: string,
@@ -282,8 +590,8 @@ export class SessionRevocationService implements SessionStatusChecker {
     }
 
     const uniqueIds = [...new Set(sessionIds.filter(Boolean))];
-    const operations: Promise<void>[] = [
-      this.safeCacheSet(
+    const operations: Promise<CacheWriteResult>[] = [
+      this.writeCacheStrict(
         buildAccountRevokedBeforeKey(accountId),
         { revokedBeforeMs: revokedAtMs } satisfies CachedAccountRevocation,
         this.revokedTtlSeconds,
@@ -292,11 +600,11 @@ export class SessionRevocationService implements SessionStatusChecker {
 
     if (uniqueIds.length > 0) {
       operations.push(
-        this.safeCacheDel(uniqueIds.map(buildActiveSessionCacheKey)),
+        this.deleteCacheStrict(uniqueIds.map(buildActiveSessionCacheKey)),
       );
       for (const sid of uniqueIds) {
         operations.push(
-          this.safeCacheSet(
+          this.writeCacheStrict(
             buildRevokedSessionCacheKey(sid),
             { revokedAtMs } satisfies CachedRevokedSession,
             this.revokedTtlSeconds,
@@ -305,7 +613,118 @@ export class SessionRevocationService implements SessionStatusChecker {
       }
     }
 
-    await Promise.all(operations);
+    const results = await Promise.all(operations);
+    const failed = results.find(
+      (r): r is { ok: false; error: Error } => !r.ok,
+    );
+
+    if (failed) {
+      const existing = this.pendingAccountInvalidations.get(accountId);
+      if (existing) {
+        existing.revokedAtMs = Math.max(existing.revokedAtMs, revokedAtMs);
+        for (const sid of uniqueIds) {
+          existing.sessionIds.add(sid);
+        }
+      } else {
+        this.pendingAccountInvalidations.set(accountId, {
+          revokedAtMs,
+          sessionIds: new Set(uniqueIds),
+        });
+      }
+      this.markLocalCacheUntrusted();
+      this.logger.error(
+        `Failed to sync account session revocation to Redis for accountId=${accountId} (${failed.error.message}); queuing replay and bypassing active cache`,
+      );
+      return;
+    }
+
+    for (const sid of uniqueIds) {
+      this.pendingActiveClears.delete(sid);
+    }
+  }
+
+  private needsInvalidationSync(): boolean {
+    return (
+      this.hasPendingInvalidations() || this.localCacheUntrustedUntilMs > 0
+    );
+  }
+
+  private isLocalCacheUntrusted(): boolean {
+    return (
+      this.hasPendingInvalidations() ||
+      this.now() < this.localCacheUntrustedUntilMs
+    );
+  }
+
+  private markLocalCacheUntrusted(nowMs = this.now()): void {
+    this.localCacheUntrustedUntilMs = Math.max(
+      this.localCacheUntrustedUntilMs,
+      nowMs + this.activeCacheTtlSeconds * 1000,
+    );
+    this.ensureRetryTimer();
+  }
+
+  private ensureRetryTimer(): void {
+    if (this.retryTimer || !this.cache) {
+      return;
+    }
+    this.retryTimer = setInterval(() => {
+      void this.flushPendingInvalidations();
+    }, this.retryIntervalMs);
+    this.retryTimer.unref?.();
+  }
+
+  private clearRetryTimer(): void {
+    if (this.retryTimer) {
+      clearInterval(this.retryTimer);
+      this.retryTimer = undefined;
+    }
+  }
+
+  private checkLocalExplicitRevocation(
+    accountId: string,
+    sid: string,
+  ): SessionCheckResult | null {
+    if (this.pendingSessionInvalidations.has(sid)) {
+      return {
+        active: false,
+        reason: 'SESSION_REVOKED',
+        source: 'redis_revoked',
+      };
+    }
+
+    const pendingAccount = this.pendingAccountInvalidations.get(accountId);
+    if (pendingAccount?.sessionIds.has(sid)) {
+      return {
+        active: false,
+        reason: 'SESSION_REVOKED',
+        source: 'redis_revoked',
+      };
+    }
+
+    return null;
+  }
+
+  private checkLocalRevocationWithCreatedAt(
+    accountId: string,
+    sid: string,
+    createdAtMs: number,
+  ): SessionCheckResult | null {
+    const explicit = this.checkLocalExplicitRevocation(accountId, sid);
+    if (explicit) {
+      return explicit;
+    }
+
+    const pendingAccount = this.pendingAccountInvalidations.get(accountId);
+    if (pendingAccount && createdAtMs <= pendingAccount.revokedAtMs) {
+      return {
+        active: false,
+        reason: 'ACCOUNT_REVOKED',
+        source: 'redis_revoked',
+      };
+    }
+
+    return null;
   }
 
   private computeActiveCacheTtlSeconds(
@@ -326,41 +745,65 @@ export class SessionRevocationService implements SessionStatusChecker {
     );
   }
 
-  private async safeCacheGet<T>(key: string): Promise<T | null> {
-    if (!this.cache) return null;
+  private async readCacheStrict<T>(key: string): Promise<CacheReadResult<T>> {
+    if (!this.cache) {
+      return { ok: false, error: new Error('Session cache is not configured') };
+    }
     try {
-      return await this.cache.get<T>(key);
+      const value = this.cache.getStrict
+        ? await this.cache.getStrict<T>(key)
+        : await this.cache.get<T>(key);
+      return { ok: true, value };
     } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
       this.logger.warn(
-        `Session cache get failed for key "${key}": ${(error as Error).message}`,
+        `Session cache strict get failed for key "${key}": ${err.message}`,
       );
-      return null;
+      return { ok: false, error: err };
     }
   }
 
-  private async safeCacheSet(
+  private async writeCacheStrict(
     key: string,
     value: unknown,
     ttlSeconds: number,
-  ): Promise<void> {
-    if (!this.cache) return;
+  ): Promise<CacheWriteResult> {
+    if (!this.cache) {
+      return { ok: false, error: new Error('Session cache is not configured') };
+    }
     try {
-      await this.cache.set(key, value, ttlSeconds);
+      if (this.cache.setStrict) {
+        await this.cache.setStrict(key, value, ttlSeconds);
+      } else {
+        await this.cache.set(key, value, ttlSeconds);
+      }
+      return { ok: true };
     } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
       this.logger.warn(
-        `Session cache set failed for key "${key}": ${(error as Error).message}`,
+        `Session cache strict set failed for key "${key}": ${err.message}`,
       );
+      return { ok: false, error: err };
     }
   }
 
-  private async safeCacheDel(key: string | string[]): Promise<void> {
-    if (!this.cache) return;
+  private async deleteCacheStrict(
+    key: string | string[],
+  ): Promise<CacheWriteResult> {
+    if (!this.cache) {
+      return { ok: false, error: new Error('Session cache is not configured') };
+    }
     try {
-      await this.cache.del(key);
+      if (this.cache.delStrict) {
+        await this.cache.delStrict(key);
+      } else {
+        await this.cache.del(key);
+      }
+      return { ok: true };
     } catch (error) {
-      this.logger.warn(
-        `Session cache del failed: ${(error as Error).message}`,
-      );
+      const err = error instanceof Error ? error : new Error(String(error));
+      this.logger.warn(`Session cache strict del failed: ${err.message}`);
+      return { ok: false, error: err };
     }
   }
 }

@@ -13,6 +13,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(RedisService.name);
   private client!: Redis;
   private isConnected = false;
+  private readonly reconnectListeners = new Set<() => void>();
 
   private subClient?: Redis;
 
@@ -31,9 +32,31 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       this.logger.log('Successfully connected to Redis');
     });
 
+    this.client.on('ready', () => {
+      this.isConnected = true;
+      this.logger.log('Redis client is ready');
+      for (const listener of this.reconnectListeners) {
+        try {
+          listener();
+        } catch (err) {
+          this.logger.warn(
+            `Redis reconnect listener error: ${(err as Error).message}`,
+          );
+        }
+      }
+    });
+
     this.client.on('error', (err) => {
       this.isConnected = false;
       this.logger.warn(`Redis client error: ${err.message}`);
+    });
+
+    this.client.on('close', () => {
+      this.isConnected = false;
+    });
+
+    this.client.on('end', () => {
+      this.isConnected = false;
     });
 
     this.client.connect().catch((err) => {
@@ -41,7 +64,15 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  onReconnect(listener: () => void): () => void {
+    this.reconnectListeners.add(listener);
+    return () => {
+      this.reconnectListeners.delete(listener);
+    };
+  }
+
   async onModuleDestroy(): Promise<void> {
+    this.reconnectListeners.clear();
     if (this.subClient) {
       await this.subClient.quit().catch(() => {});
     }
@@ -86,6 +117,48 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       }
     } catch (error) {
       this.logger.warn(`Redis del error: ${(error as Error).message}`);
+    }
+  }
+
+  /**
+   * Strict variant of `get`: throws when Redis is disconnected or the command fails,
+   * allowing callers (e.g., SessionRevocationService) to distinguish Redis errors from cache misses.
+   */
+  async getStrict<T>(key: string): Promise<T | null> {
+    this.assertConnected();
+    const data = await this.client.get(key);
+    if (data === null) return null;
+    return JSON.parse(data) as T;
+  }
+
+  /**
+   * Strict variant of `set`: throws when Redis is disconnected, value is unserializable, or command fails.
+   */
+  async setStrict(
+    key: string,
+    value: unknown,
+    ttlSeconds?: number,
+  ): Promise<void> {
+    this.assertConnected();
+    const serialized = JSON.stringify(value);
+    if (serialized === undefined) {
+      throw new TypeError(`Value for Redis key "${key}" is not serializable`);
+    }
+    if (ttlSeconds && ttlSeconds > 0) {
+      await this.client.set(key, serialized, 'EX', ttlSeconds);
+    } else {
+      await this.client.set(key, serialized);
+    }
+  }
+
+  /**
+   * Strict variant of `del`: throws when Redis is disconnected or the command fails.
+   */
+  async delStrict(key: string | string[]): Promise<void> {
+    this.assertConnected();
+    const keys = Array.isArray(key) ? key : [key];
+    if (keys.length > 0) {
+      await this.client.del(...keys);
     }
   }
 
