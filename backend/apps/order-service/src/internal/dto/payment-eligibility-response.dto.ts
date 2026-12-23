@@ -75,6 +75,15 @@ export class PaymentEligibilityResponseDto {
   @ApiProperty({ description: 'Whether the order can be paid right now under its paymentFlow' })
   isEligibleForPayment: boolean;
 
+  @ApiPropertyOptional({ type: String, nullable: true })
+  inspectionFeeSnapshot?: string | null;
+
+  @ApiPropertyOptional({ type: String, nullable: true })
+  inspectionPolicyVersion?: string | null;
+
+  @ApiPropertyOptional({ type: Boolean })
+  inspectionAcknowledged?: boolean;
+
   @ApiPropertyOptional({ description: 'Reason if not eligible for payment' })
   paymentReason?: string;
 

@@ -2,6 +2,7 @@ import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { AppException, ERROR_CODES } from '@app/common';
 import { ConfigService } from '@app/config';
 import { isUUID } from 'class-validator';
+import { parseInspectionTerms } from '../domain/inspection-terms.js';
 import { parseOrderAmount } from '../money/payment-money.js';
 
 export type OrderPaymentFlow = 'legacy_postpaid' | 'upfront_escrow';
@@ -52,6 +53,9 @@ export interface OrderPaymentEligibility {
   amount: bigint;
   currency: 'VND';
   isEligibleForPayment: boolean;
+  inspectionFeeSnapshot?: bigint;
+  inspectionPolicyVersion?: string;
+  inspectionAcknowledged?: boolean;
   paymentReason?: string;
   isEligibleForSettlement: boolean;
   hasOpenDispute: boolean;
@@ -365,6 +369,18 @@ export class OrderEligibilityClient {
       throw this.unavailable('Order service returned an invalid VND amount');
     }
 
+    let inspectionTerms: ReturnType<typeof parseInspectionTerms>;
+    const inspectionAcknowledged = fields.inspectionAcknowledged === true;
+    try {
+      inspectionTerms = parseInspectionTerms(fields.inspectionFeeSnapshot, fields.inspectionPolicyVersion, amount);
+      if ((inspectionTerms && (paymentFlow !== 'upfront_escrow' ||
+        typeof fields.inspectionAcknowledged !== 'boolean')) || (!inspectionTerms && inspectionAcknowledged)) {
+        throw new Error('Invalid inspection acknowledgement');
+      }
+    } catch {
+      throw this.unavailable('Order service returned invalid inspection terms');
+    }
+
     let extraCostsTotal: bigint | undefined;
     if (fields.extraCostsTotal !== undefined && fields.extraCostsTotal !== null) {
       if (typeof fields.extraCostsTotal !== 'string') {
@@ -419,6 +435,7 @@ export class OrderEligibilityClient {
       amount,
       currency: 'VND',
       isEligibleForPayment: fields.isEligibleForPayment,
+      ...(inspectionTerms && { ...inspectionTerms, inspectionAcknowledged }),
       ...(typeof fields.paymentReason === 'string' ? { paymentReason: fields.paymentReason } : {}),
       isEligibleForSettlement: fields.isEligibleForSettlement,
       hasOpenDispute: fields.hasOpenDispute,

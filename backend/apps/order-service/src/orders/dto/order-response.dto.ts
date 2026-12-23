@@ -65,6 +65,15 @@ export class OrderResponseDto {
   })
   agreedPrice: string;
 
+  @ApiPropertyOptional({ type: String, nullable: true, description: 'Immutable inspection fee in whole VND.' })
+  inspectionFeeSnapshot?: string | null;
+
+  @ApiPropertyOptional({ type: String, nullable: true })
+  inspectionPolicyVersion?: string | null;
+
+  @ApiPropertyOptional({ type: Date, nullable: true })
+  inspectionAcknowledgedAt?: Date | null;
+
   @ApiProperty({
     description: 'Cumulative total of paid upfront extra costs (decimal string)',
     example: '0',

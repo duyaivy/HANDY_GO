@@ -111,6 +111,8 @@ model Payment {
   customerUserId        String               @map("customer_user_id") @db.Uuid
   workerUserId          String               @map("worker_user_id") @db.Uuid
   baseAmount            BigInt?              @map("base_amount")
+  inspectionFeeSnapshot BigInt?              @map("inspection_fee_snapshot")
+  inspectionPolicyVersion String?           @map("inspection_policy_version") @db.VarChar(40)
   amount                BigInt
   currency              String               @default("VND") @db.VarChar(10)
   method                PaymentMethod?

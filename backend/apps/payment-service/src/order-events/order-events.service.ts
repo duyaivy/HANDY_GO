@@ -2,6 +2,7 @@ import { Injectable, Logger, Optional, type OnModuleInit } from '@nestjs/common'
 import { EVENT_PATTERNS } from '@app/common';
 import { PaymentPrismaService } from '../common/database/payment-prisma.service.js';
 import { markOrderCompleted } from '../common/domain/order-completion.js';
+import { parseInspectionTerms } from '../common/domain/inspection-terms.js';
 import { resolveSettlementHoldMs } from '../common/domain/settlement-hold.js';
 import { PaymentInboxService } from '../common/inbound/payment-inbox.service.js';
 import {
@@ -136,13 +137,22 @@ export class OrderEventsService implements OnModuleInit {
     const order = parseOrderEvent(data, 'createdAt');
     const paymentFlow =
       data.paymentFlow === 'legacy_postpaid' ? 'legacy_postpaid' : 'upfront_escrow';
+    let inspectionTerms: ReturnType<typeof parseInspectionTerms>;
+    try {
+      inspectionTerms = parseInspectionTerms(data.inspectionFeeSnapshot, data.inspectionPolicyVersion, order.amount);
+      if (inspectionTerms && paymentFlow !== 'upfront_escrow') throw new Error('Invalid inspection payment flow');
+    } catch {
+      throw new PermanentInboundError('order.created includes invalid inspection terms');
+    }
     const existing = await tx.payment.findUnique({ where: { orderId: order.orderId } });
     if (existing) {
       const existingBase = existing.baseAmount ?? existing.amount;
       if (
         existing.customerUserId !== order.customerUserId ||
         existing.workerUserId !== order.workerUserId ||
-        existingBase !== order.amount
+        existingBase !== order.amount ||
+        (existing.inspectionFeeSnapshot ?? null) !== (inspectionTerms?.inspectionFeeSnapshot ?? null) ||
+        (existing.inspectionPolicyVersion ?? null) !== (inspectionTerms?.inspectionPolicyVersion ?? null)
       ) {
         throw new PermanentInboundError('order.created contradicts the existing payment snapshot');
       }
@@ -157,6 +167,7 @@ export class OrderEventsService implements OnModuleInit {
         paymentFlow,
         baseAmount: order.amount,
         amount: order.amount,
+        ...inspectionTerms,
         commissionRuleId: snapshot.commissionRuleId,
         commissionRatePercent: snapshot.commissionRatePercent,
         platformFee: snapshot.platformFee,
