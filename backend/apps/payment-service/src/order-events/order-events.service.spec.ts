@@ -116,6 +116,19 @@ describe('parseOrderEvent', () => {
 });
 
 describe('OrderEventsService', () => {
+  it('persists a zero-fee enabled snapshot and rejects replay with different terms', async () => {
+    const terms = { inspectionFeeSnapshot: '0', inspectionPolicyVersion: 'inspection-v1' };
+    const fresh = setup();
+    await fresh.service.onCreated({ ...created, ...terms }, fresh.tx);
+    expect(fresh.txMock.payment.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+      inspectionFeeSnapshot: 0n, inspectionPolicyVersion: 'inspection-v1', amount: 350000n,
+    }) }));
+    const existing = setup(stored('pending', { ...terms, inspectionFeeSnapshot: 0n }));
+    await expect(existing.service.onCreated({ ...created, ...terms, inspectionFeeSnapshot: '1' }, existing.tx))
+      .rejects.toThrow(PermanentInboundError);
+    expect(existing.txMock.payment.create).not.toHaveBeenCalled();
+  });
+
   it('registers all eight order lifecycle, dispute, and extra-cost handlers', () => {
     const { service, inbox } = setup();
     service.onModuleInit();

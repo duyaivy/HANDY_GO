@@ -1,24 +1,24 @@
 # HG-111 — Handoff context
 
-**Mốc 2026-12-23.** Thư mục này là điểm phục hồi giữa các phiên. Dùng tracker cho chi tiết task, dùng file này cho hành động kế tiếp.
+**Mốc 2026-12-24.** Thư mục này là điểm phục hồi giữa các phiên. Dùng tracker cho chi tiết task, dùng file này cho hành động kế tiếp.
 
 | Trường | Trạng thái |
 | --- | --- |
 | Current branch | `feature/HG-111_order_inspection`, theo dõi `origin/feature/HG-111_order_inspection`. |
 | Base commit | `ed394804b2053ccdcafcdaf179fd5dfd9046d51e` |
-| Latest relevant commit | `87223e356c8909d50d420efff0ed1fc0fc334baa` là commit T01. |
-| Current phase | Phase 2 đã xác minh. Bước kế tiếp là T03. |
-| Completed | Phase 1. T01 VERIFIED, commit `87223e35`. T02 VERIFIED, xem checkpoint Git và bằng chứng test. Xem [bằng chứng](09-progress-tracker.md#bằng-chứng-t01). |
-| In progress | Chuẩn bị T03 sau checkpoint T02. |
-| Uncommitted changes | T01 và T02 được đóng theo checkpoint riêng. |
-| Pending migrations | `20261223160400_add_service_inspection_fee` và `20261223161600_add_request_inspection_policy` đã apply và kiểm status trên PostgreSQL PGlite cô lập. Chưa apply lên môi trường phát hành. Xem [05](05-database-migrations.md). |
-| API/event contracts | T01 thêm `inspectionFee?: number` trên create/update và `inspectionFee: string \| null` ở read Service và pricing nội bộ. T02 thêm marker publish, kinh doanh giá hiệu lực ở Bidding/Proposal và contract eligibility. Event payload giữ như baseline. Xem [04](04-api-event-contracts.md). |
+| Latest relevant commit | `e985f7c63d9dc73cbe1f80934ce6243e163d13f9` là commit T02, sau T01 `87223e35`. |
+| Current phase | Phase 3, T03 đã xác minh và T04 đang chờ quyết định. |
+| Completed | Phase 1. T01 VERIFIED, commit `87223e35`. T02 VERIFIED, commit `e985f7c6`. T03 VERIFIED, xem checkpoint Git và tracker. Xem [bằng chứng](09-progress-tracker.md#bằng-chứng-t01). |
+| In progress | Không có task đang triển khai. T04 BLOCKED. |
+| Uncommitted changes | T01, T02 và T03 được đóng theo checkpoint riêng. |
+| Pending migrations | Các migration T01–T03 đã apply và kiểm status trên PostgreSQL PGlite cô lập, gồm snapshot/ack Order và snapshot Payment. Chưa apply lên môi trường phát hành. Xem [05](05-database-migrations.md). |
+| API/event contracts | T01 thêm `inspectionFee?: number` trên create/update và `inspectionFee: string \| null` ở read Service và pricing nội bộ. T02 thêm marker publish và sàn hiệu lực Bidding/Proposal. T03 thêm snapshot/version vào Order và order.created, xác nhận qua API Order và guard trong open/debit Payment. Xem [04](04-api-event-contracts.md). |
 | Approved business decisions | Chủ feature đã duyệt triển khai và BD-07–09. Xem [bằng chứng](03-business-decisions.md). |
 | Unresolved decisions | Xem [03](03-business-decisions.md). Commission/release, valid inspection, cancel/fault/dispute, quyết định giá và phụ phí, legacy/rollout, pricing linearization. |
 | Known bugs và conflicts | Chưa có bug HG-111 được xác nhận bằng test. Baseline không hỗ trợ evidence/Extra Cost/dispute ở confirmed, hủy hiện có refund toàn phần theo điều kiện, settlement yêu cầu completed và tính commission. Xem [01](01-source-code-analysis.md). |
-| Failed tests | RED Catalog 17 fail đúng lý do thiếu tính năng. GREEN cuối Catalog 105 pass, 0 fail. Full backend 2.864 pass, 184 skip, 0 fail. Lệnh, môi trường và lint tại [tracker](09-progress-tracker.md#bằng-chứng-t01). |
-| Blocking issues | BD-01–06 còn PENDING. Phần nội dung hoàn/hủy/lỗi thợ/Dispute của checkout phải theo quyết định tương ứng trước khi công bố cho khách. |
-| Exact next action | Đọc T03 và prompt Phase 3. Bắt đầu phần độc lập của T03 bằng RED cho lần đọc Catalog lúc acceptProposal, từ chối giá thấp hoặc phí thiếu và ghi snapshot cùng Order. Giữ production off. |
+| Failed tests | T01 Catalog 105 pass. T02 464 pass và 12 skip. T03 431 pass và 1 skip. Các lần GREEN không có fail. Lệnh, RED, môi trường và DB status tại [tracker](09-progress-tracker.md). |
+| Blocking issues | BD-02 chặn T04. BD-01, 03–06 còn PENDING cho các task phụ thuộc. Nội dung hoàn/hủy/lỗi thợ/Dispute đưa vào Web/Mobile ở T09 theo các quyết định tương ứng. |
+| Exact next action | Chốt BD-02 với chủ feature về khai đã tới nơi, ảnh, mô tả, xác nhận của khách và xử lý vắng mặt/không phản hồi. Ghi bằng chứng vào 03. Sau đó mở T04, đọc 06 và prompt Phase 3, viết test assigned Worker và evidence TC12–14 rồi chạy RED từ `backend/`: `pnpm test apps/order-service/src/orders`. Giữ production off. |
 
 ## Lệnh kiểm trạng thái
 

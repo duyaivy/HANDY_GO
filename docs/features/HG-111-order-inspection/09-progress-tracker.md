@@ -1,6 +1,6 @@
 # HG-111 — Progress tracker
 
-**Cập nhật:** 2026-12-23 · **Branch dự kiến:** `feature/HG-111_order_inspection` · **Baseline:** `ed394804b2053ccdcafcdaf179fd5dfd9046d51e`
+**Cập nhật:** 2026-12-24 · **Branch dự kiến:** `feature/HG-111_order_inspection` · **Baseline:** `ed394804b2053ccdcafcdaf179fd5dfd9046d51e`
 
 | Trạng thái | Bằng chứng cần có |
 | --- | --- |
@@ -16,7 +16,7 @@
 | --- | --- | --- | --- |
 | 1 · Analysis and Design | COMPLETED | Phân tích tĩnh và hồ sơ | Chủ feature duyệt plan và BD còn mở. Không có test sản phẩm cho scope hồ sơ. |
 | 2 · Catalog và Bidding | VERIFIED | T01–T02 | Hai task đã qua nghiệm thu phạm vi phase. |
-| 3 · Order Inspection | NOT_STARTED | T03–T06 | Sau Catalog/Bidding và BD liên quan. |
+| 3 · Order Inspection | BLOCKED | T03–T06 | T03 đã xác minh. T04 cần duyệt BD-02, các task sau theo dependency. |
 | 4 · Payment và Wallet | NOT_STARTED | T07–T08 | Sau disposition contract và duyệt tài chính. |
 | 5 · Mobile, Admin, Notification | NOT_STARTED | T09–T10 | Sau contract tương ứng. |
 | 6 · Integration Testing | NOT_STARTED | T11 | Chuẩn bị stack cô lập và evidence. |
@@ -31,9 +31,9 @@ Ký hiệu `—` là chưa có dữ liệu. Nhánh `HG-111 local` dưới đây 
 | Task | Status | Dependency | Assignee | Branch | Commit | PR | Test command | Result | Còn lại | Next action | Last updated |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | T01 | VERIFIED | Duyệt triển khai và BD-08 đã APPROVED | Codex | HG-111 local | `87223e35` | — | `./node_modules/.bin/vitest run apps/catalog-service`, Prisma migrate deploy/status | 105 pass, 0 fail, 0 skip. Migration DB test đạt. | — | Chuyển sang T02 | 2026-12-23 |
-| T02 | VERIFIED | T01 VERIFIED, BD-07–09 APPROVED | Codex | HG-111 local | Commit checkpoint T02 | — | Suite Bidding và Order liên quan, Prisma deploy/status Order | 464 pass, 12 skip, 0 fail. Migration trên PGlite đạt. | Phần accept TC08/09/19 thuộc T03 | Mở T03 cho snapshot và kiểm tra khi accept | 2026-12-23 |
-| T03 | NOT_STARTED | T02, BD-07–09 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Mở task snapshot/ack | 2026-12-23 |
-| T04 | NOT_STARTED | T03, BD-02 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Mở task report/evidence | 2026-12-23 |
+| T02 | VERIFIED | T01 VERIFIED, BD-07–09 APPROVED | Codex | HG-111 local | `e985f7c6` | — | Suite Bidding và Order liên quan, Prisma deploy/status Order | 464 pass, 12 skip, 0 fail. Migration trên PGlite đạt. | Phần accept TC08/09/19 thuộc T03 | Mở T03 cho snapshot và kiểm tra khi accept | 2026-12-23 |
+| T03 | VERIFIED | T02 VERIFIED, BD-07–09 APPROVED | Codex | HG-111 local | Commit checkpoint T03 | — | Suite Order và Payment liên quan, Prisma deploy/status | 431 pass, 1 skip, 0 fail. Migration Order + Payment trên PGlite đạt. | Nội dung hiển thị ở T09 theo BD liên quan | Chờ BD-02 để mở T04 | 2026-12-24 |
+| T04 | BLOCKED | BD-02 | — | HG-111 local | — | — | — | Chưa chạy | Chủ feature duyệt tiêu chí kiểm tra hợp lệ | Mở task report/evidence khi BD-02 được ghi nhận | 2026-12-24 |
 | T05 | NOT_STARTED | T04, BD-02/04/05 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Mở task decision/extra | 2026-12-23 |
 | T06 | NOT_STARTED | T05, BD-02–06 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Mở task disposition/dispute | 2026-12-23 |
 | T07 | NOT_STARTED | T03, T06, BD-01/03/05/06 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Mở task refund intent | 2026-12-23 |
@@ -73,3 +73,12 @@ Codex xác minh ngày 2026-12-23 trên nhánh `feature/HG-111_order_inspection`,
 - `./node_modules/.bin/tsc --noEmit -p tsconfig.build.json`, `./node_modules/.bin/tsc --noEmit -p tsconfig.prisma.json`, `./node_modules/.bin/oxlint apps/order-service/ apps/bidding-service/` và `git diff --check` đạt. Lần này chạy test tập trung theo yêu cầu.
 - Review độc lập phát hiện hai điểm, đều đã có RED riêng rồi GREEN. Giữ sàn gốc cho việc xác thực báo giá nguồn, dùng phí mới cho giá đề xuất đã thương lượng. Draft cũ có giá tham khảo tối đa dưới sàn nhận 409 để xem lại. Luồng tạo draft hoặc lưu lại service/description cập nhật giá tham khảo và trả lại dải mới, kể cả khi phí cao hơn toàn bộ dải cũ.
 - Marker phiên bản `inspection-v1` chỉ ghi lúc publish khi `ORDER_INSPECTION_ENABLED=true` và phí khác null. Chưa kích hoạt production. Recommendation được tạo từ request đã publish ở Matching và không mang giá. Order kiểm lại nguồn recommendation và sàn của agreedPrice khi tạo proposal.
+
+## Bằng chứng T03
+
+Codex xác minh ngày 2026-12-24 trên nhánh `feature/HG-111_order_inspection`, từ base `e985f7c63d9dc73cbe1f80934ce6243e163d13f9`.
+
+- RED `./node_modules/.bin/vitest run apps/order-service/src/orders/orders.service.spec.ts`: 4 fail, 93 pass trước khi có snapshot. RED tiếp theo tái hiện thiếu acknowledgement ở Order và Payment, Payment bỏ qua khác phí/version, replay mâu thuẫn, và thiếu guard trên HTTP. Test mới sau review tái hiện thiếu đối chiếu giá gốc và thợ.
+- GREEN `./node_modules/.bin/vitest run apps/order-service/src/orders apps/order-service/src/internal apps/payment-service/src/payment-orders apps/payment-service/src/order-events apps/payment-service/src/common/clients/order-eligibility.client.spec.ts`: 22 suite đạt, 1 suite skip, 431 pass, 1 skip, 0 fail. Bao phủ fee 0, giá đúng sàn, từ chối giá dưới phí và pricing không đọc được, snapshot còn nguyên sau khi Catalog đổi phí, đúng Customer, stale terms, authorization gateway và Wallet không debit khi thiếu hoặc lệch terms. Có test hủy thắng khóa Payment trước khi tạo attempt và reject replay mâu thuẫn. T11 vẫn cần outage/out-of-order và tích hợp escrow.
+- Prisma generate Order và Payment đạt. Chạy `./node_modules/.bin/prisma migrate deploy` và `migrate status` với `--schema=apps/<service>-service/prisma/schema.prisma --config=apps/<service>-service/prisma/prisma.config.ts` cho Order và Payment trên PostgreSQL PGlite 0.4.3 cô lập. Đã seed một hàng legacy mỗi DB trước khi apply hai migration T03. Hàng legacy giữ null, phí 0 giữ nguyên, Order CHECK chặn actor/version sai, Payment CHECK chặn phí cao hơn giá gốc. Deploy lại không pending, status up to date. Chưa kiểm thử production PostgreSQL.
+- `./node_modules/.bin/tsc --noEmit -p tsconfig.build.json`, `./node_modules/.bin/tsc --noEmit -p tsconfig.prisma.json`, `./node_modules/.bin/oxlint apps/order-service/ apps/payment-service/ libs/common/` và `git diff --check` đạt. Review độc lập đã được xử lý bằng guard Gateway trên route mới và đối chiếu giá gốc/thợ với Payment trước tạo debit.

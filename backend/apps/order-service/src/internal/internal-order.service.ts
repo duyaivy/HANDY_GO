@@ -7,6 +7,7 @@ import {
 import { Prisma } from '@prisma/order-client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CatalogPricingClient } from '../service-requests/services/catalog-pricing.client.js';
+import { hasInspectionAcknowledgement } from '../common/utils/inspection-acknowledgement.js';
 import { resolveSettlementHoldMs } from '../common/constants/order.constants.js';
 import {
   ORDER_ERROR_CODES,
@@ -311,7 +312,10 @@ export class InternalOrderService {
       order.paymentState === 'unpaid' ||
       order.paymentState === 'pending' ||
       order.paymentState === 'failed';
-    const isEligibleForPayment = isStatusPayable && isPaymentStatePayable;
+    const requiresInspectionAcknowledgement = order.inspectionFeeSnapshot != null || order.inspectionPolicyVersion != null;
+    const inspectionAcknowledged = order.inspectionFeeSnapshot != null && hasInspectionAcknowledgement(order);
+    const isEligibleForPayment = isStatusPayable && isPaymentStatePayable &&
+      (!requiresInspectionAcknowledgement || inspectionAcknowledged);
 
     let paymentReason: string | undefined;
     if (!isStatusPayable) {
@@ -321,6 +325,8 @@ export class InternalOrderService {
           : `Order status is '${order.status}', upfront payment is only allowed in 'created' or 'confirmed'`;
     } else if (!isPaymentStatePayable) {
       paymentReason = `Order is already in '${order.paymentState}' payment state`;
+    } else if (requiresInspectionAcknowledgement && !inspectionAcknowledged) {
+      paymentReason = 'Inspection terms must be acknowledged before payment';
     }
 
     const agreedDec = toDecimal(order.agreedPrice);
@@ -352,6 +358,11 @@ export class InternalOrderService {
       completedAt,
       settlementEligibleAt,
       isEligibleForPayment,
+      ...(requiresInspectionAcknowledgement && {
+        inspectionFeeSnapshot: order.inspectionFeeSnapshot?.toString() ?? null,
+        inspectionPolicyVersion: order.inspectionPolicyVersion,
+        inspectionAcknowledged,
+      }),
       paymentReason,
       isEligibleForSettlement,
       hasOpenDispute,

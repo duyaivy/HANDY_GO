@@ -17,7 +17,9 @@ import {
   type OrderStatusChangedPayload,
 } from '@app/common';
 import { assertProposalAmount, assertProposalMinimum } from '../common/utils/assert-proposal-minimum.js';
+import { hasInspectionAcknowledgement } from '../common/utils/inspection-acknowledgement.js';
 import { ProposalSourceVerifierService } from '../booking-proposals/services/proposal-source-verifier.service.js';
+import { CatalogPricingClient } from '../service-requests/services/catalog-pricing.client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { OrderOutboxRepository } from '../common/outbox/order-outbox.repository.js';
 import { generateOrderCode } from '../common/utils/code-generator.util.js';
@@ -27,6 +29,7 @@ import {
   ORDER_ERROR_MESSAGES,
 } from '../common/constants/order-errors.js';
 import type { QueryOrderDto } from './dto/query-order.dto.js';
+import type { AcknowledgeInspectionDto } from './dto/acknowledge-inspection.dto.js';
 import type { AdminQueryOrderDto } from './dto/admin-query-order.dto.js';
 import {
   DisputeSortBy,
@@ -76,6 +79,7 @@ export class OrdersService {
     private readonly outboxRepo: OrderOutboxRepository,
     @Optional() private readonly paymentRefundClient?: PaymentRefundClient,
     @Optional() private readonly proposalSourceVerifier?: ProposalSourceVerifierService,
+    private readonly catalogPricing?: CatalogPricingClient,
   ) { }
 
   /**
@@ -91,7 +95,14 @@ export class OrdersService {
     // 1. Initial query to resolve serviceRequestId for consistent hierarchical locking
     const initialProposal = await this.prisma.bookingProposal.findUnique({
       where: { id: proposalId },
-      select: { id: true, serviceRequestId: true, workerUserId: true },
+      select: {
+        id: true,
+        serviceRequestId: true,
+        workerUserId: true,
+        serviceRequest: {
+          select: { serviceId: true, minimumBidPriceSnapshot: true, inspectionPolicyVersion: true },
+        },
+      },
     });
 
     if (!initialProposal) {
@@ -106,6 +117,14 @@ export class OrdersService {
         code: ORDER_ERROR_CODES.NOT_PROPOSAL_PARTICIPANT,
         message: 'Only the assigned worker can accept this booking proposal',
       });
+    }
+
+    const initialRequest = initialProposal.serviceRequest;
+    const inspectionPolicyVersion = initialRequest?.inspectionPolicyVersion ?? null;
+    let inspectionPricing: Awaited<ReturnType<CatalogPricingClient['getInspectionPricing']>> | null = null;
+    if (inspectionPolicyVersion !== null) {
+      if (!this.catalogPricing) throw new ServiceUnavailableException('Catalog pricing unavailable');
+      inspectionPricing = await this.catalogPricing.getInspectionPricing(initialRequest);
     }
 
     return this.prisma.$transaction(async (tx) => {
@@ -187,10 +206,19 @@ export class OrdersService {
 
       const minimumPrice = request.minimumBidPriceSnapshot == null ? null : Number(request.minimumBidPriceSnapshot);
       const agreedPrice = Number(proposal.agreedPrice);
+      if ((request.inspectionPolicyVersion ?? null) !== inspectionPolicyVersion ||
+        (inspectionPricing && (request.serviceId !== initialRequest.serviceId ||
+          minimumPrice !== Number(initialRequest.minimumBidPriceSnapshot)))) {
+        throw new ConflictException({
+          code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+          message: 'Request inspection terms changed. Reload the proposal and retry.',
+        });
+      }
       // Persisted terms on legacy requests keep their price floor exemption. Payment still requires whole VND.
-      if (minimumPrice === null) assertProposalAmount(agreedPrice);
+      if (inspectionPricing) assertProposalMinimum(agreedPrice, inspectionPricing.minimumAllowedPrice);
+      else if (minimumPrice === null) assertProposalAmount(agreedPrice);
       else assertProposalMinimum(agreedPrice, minimumPrice);
-      if (proposal.selectionSource === 'bid') {
+      if (proposal.selectionSource === 'bid' || inspectionPricing) {
         if (!this.proposalSourceVerifier) throw new ServiceUnavailableException('Bidding verification unavailable');
         // shortcut: Verify under Order locks until Bidding can guarantee eligibility across the commit.
         await this.proposalSourceVerifier.verifyProposalSource({
@@ -198,6 +226,7 @@ export class OrdersService {
           serviceRequestId: request.id,
           workerUserId,
           sourceBidId: proposal.sourceBidId ?? undefined,
+          ...(inspectionPricing && { sourceMatchResultId: proposal.sourceMatchResultId ?? undefined }),
           minimumPrice,
           purpose: 'accept-proposal',
         });
@@ -275,6 +304,10 @@ export class OrdersService {
           selectedBidId: proposal.sourceBidId,
           selectedMatchResultId: proposal.sourceMatchResultId,
           agreedPrice: proposal.agreedPrice,
+          ...(inspectionPricing && {
+            inspectionFeeSnapshot: inspectionPricing.inspectionFee,
+            inspectionPolicyVersion,
+          }),
           agreedScope: proposal.agreedScope,
           scheduledAt: proposal.scheduledAt ?? request.scheduledAt,
           addressText: request.addressText ?? '',
@@ -369,6 +402,10 @@ export class OrdersService {
             selectedMatchResultId: createdOrder.selectedMatchResultId ?? null,
             serviceId: createdOrder.serviceId,
             agreedPrice: createdOrder.agreedPrice.toString(),
+            ...(inspectionPricing && {
+              inspectionFeeSnapshot: inspectionPricing.inspectionFee.toString(),
+              inspectionPolicyVersion,
+            }),
             currency: 'VND',
             paymentFlow:
               (createdOrder as { paymentFlow?: 'legacy_postpaid' | 'upfront_escrow' })
@@ -391,6 +428,46 @@ export class OrdersService {
         ...createdOrder,
         statusHistory: [historyEntry],
       });
+    });
+  }
+
+  async acknowledgeInspection(orderId: string, customerUserId: string, dto: AcknowledgeInspectionDto) {
+    return this.prisma.$transaction(async (tx) => {
+      const order = await this.lockAndGetOrderOrThrow(orderId, tx);
+      if (order.customerUserId !== customerUserId) {
+        throw new ForbiddenException({
+          code: ORDER_ERROR_CODES.NOT_ORDER_OWNER,
+          message: 'Only the customer can acknowledge inspection terms for this order.',
+        });
+      }
+      const inspectionFeeSnapshot = order.inspectionFeeSnapshot?.toString();
+      const policyVersion = order.inspectionPolicyVersion;
+      if (inspectionFeeSnapshot === undefined || !policyVersion ||
+        inspectionFeeSnapshot !== dto.inspectionFeeSnapshot || policyVersion !== dto.policyVersion) {
+        throw new ConflictException({
+          code: 'INSPECTION_TERMS_CHANGED',
+          message: 'Inspection terms changed. Reload the order and review the terms.',
+        });
+      }
+      if (hasInspectionAcknowledgement(order)) {
+        return { inspectionFeeSnapshot, policyVersion, acknowledgedAt: order.inspectionAcknowledgedAt };
+      }
+      if (!['created', 'confirmed'].includes(order.status) ||
+        !['unpaid', 'pending', 'failed'].includes(order.paymentState)) {
+        throw new ConflictException({
+          code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+          message: 'Inspection terms cannot be acknowledged after checkout has closed.',
+        });
+      }
+      const updated = await tx.order.update({
+        where: { id: orderId },
+        data: {
+          inspectionAcknowledgedBy: customerUserId,
+          inspectionAcknowledgedVersion: policyVersion,
+          inspectionAcknowledgedAt: new Date(),
+        },
+      });
+      return { inspectionFeeSnapshot, policyVersion, acknowledgedAt: updated.inspectionAcknowledgedAt };
     });
   }
 
@@ -3038,6 +3115,9 @@ export class OrdersService {
       selectedBidId: order.selectedBidId,
       selectedMatchResultId: order.selectedMatchResultId,
       agreedPrice,
+      inspectionFeeSnapshot: order.inspectionFeeSnapshot?.toString() ?? null,
+      inspectionPolicyVersion: order.inspectionPolicyVersion ?? null,
+      inspectionAcknowledgedAt: order.inspectionAcknowledgedAt ?? null,
       extraCostsTotal,
       finalTotalAmount,
       hasUnpaidApprovedExtraCosts,

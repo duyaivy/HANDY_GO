@@ -64,10 +64,10 @@
 
 **Interfaces:** `OrdersService.acceptProposal` đọc fee theo BD-09. `acknowledgeInspection(orderId, customerUserId, dto)`; payload, eligibility và event theo 04.
 
-- [ ] Thêm TC07, 08, 09, 18, 19, 20. Assert accepted fee bất biến, fee cao hơn quote trả conflict/validation, no ack không gọi Wallet ở open/debit, version stale 409, legacy đi tiếp. Test duplicate order.created mâu thuẫn snapshot.
-- [ ] Từ backend chạy `pnpm test apps/order-service/src/orders apps/order-service/src/internal apps/payment-service/src/payment-orders apps/payment-service/src/order-events`. RED tại snapshot/ack.
-- [ ] Đọc fee trực tiếp khi accept, kiểm lại source và identity dưới khóa. Thêm write-once và ack server-side, bảo vệ tạo Payment và debit. Thử trường 0 và cạnh tranh với hủy.
-- [ ] Chạy lại command và migrate/status Order + Payment trên test DB. GREEN: thu đúng giá gốc, snapshot giữ qua cập nhật Catalog. Ghi tracker/handoff.
+- [x] Thêm TC07, 08, 09, 18, 19, 20. Assert accepted fee bất biến, fee cao hơn quote trả conflict/validation, no ack không gọi Wallet ở open/debit, version stale 409, legacy đi tiếp. Test duplicate order.created mâu thuẫn snapshot.
+- [x] Từ backend chạy `pnpm test apps/order-service/src/orders apps/order-service/src/internal apps/payment-service/src/payment-orders apps/payment-service/src/order-events`. RED tại snapshot/ack.
+- [x] Đọc fee trực tiếp khi accept, kiểm lại source và identity dưới khóa. Thêm write-once và ack server-side, bảo vệ tạo Payment và debit. Thử trường 0 và cạnh tranh với hủy.
+- [x] Chạy lại command và migrate/status Order + Payment trên test DB. GREEN: thu đúng giá gốc, snapshot giữ qua cập nhật Catalog. Nội dung hiển thị cho khách thuộc T09 và các BD liên quan. Ghi tracker/handoff.
 
 **Acceptance:** Không có checkout luồng mới đi qua khi thiếu terms đã xác nhận. **Commit:** `feat(order): snapshot inspection terms and gate checkout`.
 

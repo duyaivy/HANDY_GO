@@ -221,6 +221,19 @@ describe('InternalOrderService (BE-03)', () => {
       completedAt: null as Date | null,
     };
 
+    it.each([null, 'inspection-v2', 'inspection-v1'])('requires valid acknowledgement for a zero fee order (%s)', async (version) => {
+      prismaMock.order.findUnique.mockResolvedValue({
+        ...baseOrder, inspectionFeeSnapshot: 0, inspectionPolicyVersion: 'inspection-v1',
+        inspectionAcknowledgedAt: version ? new Date() : null,
+        inspectionAcknowledgedVersion: version, inspectionAcknowledgedBy: version ? mockCustomerId : null,
+      });
+      const acknowledged = version === 'inspection-v1';
+      await expect(service.getPaymentEligibility(mockOrderId)).resolves.toMatchObject({
+        inspectionFeeSnapshot: '0', inspectionPolicyVersion: 'inspection-v1',
+        inspectionAcknowledged: acknowledged, isEligibleForPayment: acknowledged,
+      });
+    });
+
     it('resolveSettlementHoldMs defaults to 36h and accepts non-negative integer env override', () => {
       expect(resolveSettlementHoldMs({})).toBe(ORDER_CONSTANTS.DEFAULT_SETTLEMENT_HOLD_MS);
       expect(resolveSettlementHoldMs({ SETTLEMENT_HOLD_MS: '10000' })).toBe(10_000);

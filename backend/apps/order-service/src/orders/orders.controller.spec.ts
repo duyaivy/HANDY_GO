@@ -1,12 +1,45 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { HttpStatus } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { HttpStatus, ValidationPipe } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { ConfigService } from '@app/config';
+import request from 'supertest';
 import { OrdersController } from './orders.controller.js';
-import type { OrdersService } from './orders.service.js';
+import { OrdersService } from './orders.service.js';
 import type { QueryOrderDto } from './dto/query-order.dto.js';
 import type { CreateOrderEvidenceDto } from './dto/create-order-evidence.dto.js';
 import type { RequestReworkDto } from './dto/request-rework.dto.js';
 import type { CancelOrderDto } from './dto/cancel-order.dto.js';
 import type { DisputeOrderDto } from './dto/dispute-order.dto.js';
+
+it('requires trusted gateway authentication before acknowledging inspection terms', async () => {
+  const acknowledgeInspection = vi.fn().mockResolvedValue({ inspectionFeeSnapshot: '0', policyVersion: 'inspection-v1' });
+  const module = await Test.createTestingModule({
+    controllers: [OrdersController],
+    providers: [
+      { provide: OrdersService, useValue: { acknowledgeInspection } },
+      { provide: ConfigService, useValue: { internalServiceSecret: 'test-internal-secret' } },
+    ],
+  }).compile();
+  const app = module.createNestApplication();
+  app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+  await app.init();
+  const orderId = randomUUID();
+  const userId = randomUUID();
+  const post = () => request(app.getHttpServer()).post(`/orders/${orderId}/inspection-acknowledgement`)
+    .set('x-user-id', userId);
+  const terms = { inspectionFeeSnapshot: '0', policyVersion: 'inspection-v1' };
+  try {
+    await post().send(terms).expect(403);
+    await post().set('x-internal-secret', 'invalid-test-secret').send(terms).expect(403);
+    await post().set('x-internal-secret', 'test-internal-secret').send({ ...terms, inspectionFeeSnapshot: '0.5' }).expect(400);
+    expect(acknowledgeInspection).not.toHaveBeenCalled();
+    await post().set('x-internal-secret', 'test-internal-secret').send(terms).expect(200);
+    expect(acknowledgeInspection).toHaveBeenCalledWith(orderId, userId, terms);
+  } finally {
+    await app.close();
+  }
+});
 
 describe('OrdersController', () => {
   let controller: OrdersController;
