@@ -4,6 +4,7 @@ import {
   buildActiveSessionCacheKey,
   buildRevokedSessionCacheKey,
   HttpSessionStatusAuthority,
+  SESSION_CACHE_EPOCH_KEY,
   SESSION_CACHE_VALID_AFTER_KEY,
   SessionRevocationService,
   type SessionCacheStore,
@@ -708,6 +709,320 @@ describe('SessionRevocationService & HttpSessionStatusAuthority (HG-100 Task 2)'
 
     authRevocation.onModuleDestroy();
     gatewayRevocation.onModuleDestroy();
+  });
+
+  it('distrusts stale active cache on reader instances immediately after Redis read error or reconnect even BEFORE auth-service finishes replaying', async () => {
+    const now = { value: 1_700_000_000_000 };
+    const base = createInMemoryCache(now);
+    const activeInDb = new Set<string>([SID_A, SID_B]);
+    const authority: SessionStatusAuthority = {
+      inspectSession: vi.fn(async ({ sid }) =>
+        activeInDb.has(sid)
+          ? {
+              active: true,
+              createdAtMs: now.value - 5_000,
+              expiresAtMs: now.value + 3_600_000,
+            }
+          : { active: false },
+      ),
+    };
+
+    // Scenario A: gateway saw a Redis read error during outage, then Redis recovered BEFORE auth-service flushed
+    let redisDown = false;
+    const gatewayCacheA: SessionCacheStore = {
+      get: base.get,
+      set: base.set,
+      del: base.del,
+      getStrict: vi.fn(async <T>(key: string) => {
+        if (redisDown) throw new Error('Redis is not connected');
+        return base.get<T>(key);
+      }),
+      setStrict: vi.fn(async (key: string, value: unknown, ttl?: number) => {
+        if (redisDown) throw new Error('Redis is not connected');
+        return base.set(key, value, ttl);
+      }),
+      delStrict: vi.fn(async (key: string | string[]) => {
+        if (redisDown) throw new Error('Redis is not connected');
+        return base.del(key);
+      }),
+    };
+
+    const gatewayA = new SessionRevocationService(gatewayCacheA, authority, {
+      now: () => now.value,
+      activeCacheTtlSeconds: 300,
+    });
+
+    // Warm active cache for SID_A
+    expect(
+      await gatewayA.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
+    ).toEqual({ active: true, source: 'authority' });
+    expect(
+      await gatewayA.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
+    ).toEqual({ active: true, source: 'redis_cache' });
+
+    // Redis goes down; gateway observes read error on SID_B while SID_A is revoked in DB (active:{SID_A} stays in Redis!)
+    redisDown = true;
+    activeInDb.delete(SID_A);
+    expect(
+      await gatewayA.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
+    ).toEqual({ active: true, source: 'authority' });
+
+    // Redis comes back online BEFORE auth-service has replayed revocation for SID_A
+    redisDown = false;
+    now.value += 1_000;
+    expect(base.raw.has(buildActiveSessionCacheKey(SID_A))).toBe(true);
+    expect(base.raw.has(buildRevokedSessionCacheKey(SID_A))).toBe(false);
+
+    // Gateway MUST NOT trust stale active:{SID_A} and must consult authority -> rejected!
+    expect(
+      await gatewayA.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
+    ).toEqual({ active: false, reason: 'SESSION_INACTIVE', source: 'authority' });
+    gatewayA.onModuleDestroy();
+
+    // Scenario B: gateway had ZERO requests during outage, only observed Redis reconnect (isInitialConnect: false)
+    base.raw.clear();
+    activeInDb.clear();
+    activeInDb.add(SID_A);
+    const reconnectListeners = new Set<(info?: { isInitialConnect?: boolean }) => void>();
+    const gatewayCacheB: SessionCacheStore = {
+      get: base.get,
+      set: base.set,
+      del: base.del,
+      getStrict: base.get,
+      setStrict: base.set,
+      delStrict: base.del,
+      onReconnect: (listener) => {
+        reconnectListeners.add(listener);
+        return () => reconnectListeners.delete(listener);
+      },
+    };
+    const gatewayB = new SessionRevocationService(gatewayCacheB, authority, {
+      now: () => now.value,
+      activeCacheTtlSeconds: 300,
+    });
+
+    // Initial healthy connect must NOT break normal active caching
+    for (const listener of reconnectListeners) {
+      listener({ isInitialConnect: true });
+    }
+    expect(
+      await gatewayB.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
+    ).toEqual({ active: true, source: 'authority' });
+    expect(
+      await gatewayB.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
+    ).toEqual({ active: true, source: 'redis_cache' });
+
+    // Redis disconnects & reconnects while SID_A was revoked in DB (no auth flush yet!)
+    activeInDb.delete(SID_A);
+    now.value += 1_000;
+    for (const listener of reconnectListeners) {
+      listener({ isInitialConnect: false });
+    }
+
+    expect(
+      await gatewayB.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
+    ).toEqual({ active: false, reason: 'SESSION_INACTIVE', source: 'authority' });
+    gatewayB.onModuleDestroy();
+  });
+
+  it('invalidates pre-barrier active cache via monotonic Redis epoch even under severe cross-host clock skew', async () => {
+    const authNow = { value: 1_700_000_000_000 };
+    const gatewayNow = { value: 1_700_000_060_000 }; // Gateway clock is 60s AHEAD of auth-service!
+    const base = createInMemoryCache(authNow);
+    const activeInDb = new Set<string>([SID_A, SID_B]);
+    const authority: SessionStatusAuthority = {
+      inspectSession: vi.fn(async ({ sid }) =>
+        activeInDb.has(sid)
+          ? {
+              active: true,
+              createdAtMs: authNow.value - 5_000,
+              expiresAtMs: gatewayNow.value + 3_600_000,
+            }
+          : { active: false },
+      ),
+    };
+
+    const epochCapableCache: SessionCacheStore = {
+      get: base.get,
+      set: base.set,
+      del: base.del,
+      getStrict: base.get,
+      setStrict: base.set,
+      delStrict: base.del,
+      incrStrict: vi.fn(async (key: string) => {
+        const current = (await base.get<number>(key)) ?? 0;
+        const next = current + 1;
+        await base.set(key, next);
+        return next;
+      }),
+    };
+
+    const authRevocation = new SessionRevocationService(
+      epochCapableCache,
+      authority,
+      { now: () => authNow.value },
+    );
+    const gatewayRevocation = new SessionRevocationService(
+      epochCapableCache,
+      authority,
+      { now: () => gatewayNow.value },
+    );
+
+    // Gateway warms active cache for SID_A with its skewed clock (cachedAtMs = authNow + 60s, cacheEpoch = 0)
+    expect(
+      await gatewayRevocation.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
+    ).toEqual({ active: true, source: 'authority' });
+    expect(
+      await gatewayRevocation.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
+    ).toEqual({ active: true, source: 'redis_cache' });
+
+    // SID_A is revoked in DB and auth-service publishes sync barrier (authNow is STILL 59s behind gateway's cachedAtMs!)
+    activeInDb.delete(SID_A);
+    authNow.value += 1_000;
+    expect(await authRevocation.markCacheSyncBarrier(authNow.value)).toBe(true);
+    expect(base.raw.get(SESSION_CACHE_EPOCH_KEY)?.value).toBe(1);
+
+    // Gateway rejects stale SID_A via epoch mismatch despite gatewayNow >> authNow
+    expect(
+      await gatewayRevocation.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
+    ).toEqual({ active: false, reason: 'SESSION_INACTIVE', source: 'authority' });
+
+    // Fresh post-barrier SID_B caches cleanly with cacheEpoch=1 even if authNow is ahead/behind gatewayNow
+    expect(
+      await gatewayRevocation.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
+    ).toEqual({ active: true, source: 'authority' });
+    expect(
+      await gatewayRevocation.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
+    ).toEqual({ active: true, source: 'redis_cache' });
+
+    authRevocation.onModuleDestroy();
+    gatewayRevocation.onModuleDestroy();
+  });
+
+  it('does not cache stale authority response when sync barrier advances while authority RPC is in flight', async () => {
+    const now = { value: 1_700_000_000_000 };
+    const base = createInMemoryCache(now);
+    const epochCache: SessionCacheStore = {
+      get: base.get,
+      set: base.set,
+      del: base.del,
+      getStrict: base.get,
+      setStrict: base.set,
+      delStrict: base.del,
+      incrStrict: vi.fn(async (key: string) => {
+        const next = ((await base.get<number>(key)) ?? 0) + 1;
+        await base.set(key, next);
+        return next;
+      }),
+    };
+
+    let resolveAuthority!: (val: { active: boolean; createdAtMs: number; expiresAtMs: number }) => void;
+    const authority: SessionStatusAuthority = {
+      inspectSession: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveAuthority = resolve;
+          }),
+      ),
+    };
+
+    const gateway = new SessionRevocationService(epochCache, authority, {
+      now: () => now.value,
+    });
+    const authWriter = new SessionRevocationService(epochCache, authority, {
+      now: () => now.value,
+    });
+
+    const pending = gateway.isSessionActive({
+      accountId: ACCOUNT_ID,
+      userId: USER_ID,
+      sid: SID_A,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Sync barrier advances while authority RPC is still in flight
+    now.value += 500;
+    await authWriter.markCacheSyncBarrier(now.value);
+
+    // Stale pre-barrier authority response arrives
+    now.value += 500;
+    resolveAuthority({
+      active: true,
+      createdAtMs: now.value - 5_000,
+      expiresAtMs: now.value + 3_600_000,
+    });
+
+    const result = await pending;
+    expect(result).toEqual({ active: true, source: 'authority' });
+    // MUST NOT have populated active:{SID_A} under the new epoch!
+    expect(base.raw.has(buildActiveSessionCacheKey(SID_A))).toBe(false);
+
+    gateway.onModuleDestroy();
+    authWriter.onModuleDestroy();
+  });
+
+  it('keeps retryTimer active and pending invalidations intact when a new invalidation fails while flushPendingInvalidations writes the sync barrier', async () => {
+    const now = { value: 1_700_000_000_000 };
+    const base = createInMemoryCache(now);
+    const authority: SessionStatusAuthority = {
+      inspectSession: vi.fn().mockResolvedValue({ active: false }),
+    };
+
+    let failWrite = true;
+    let triggerConcurrentFailureOnBarrier = false;
+    let service!: SessionRevocationService;
+
+    const racyCache: SessionCacheStore = {
+      get: base.get,
+      set: base.set,
+      del: base.del,
+      getStrict: base.get,
+      delStrict: vi.fn(async (key: string | string[]) => {
+        if (failWrite) throw new Error('Redis del failed');
+        return base.del(key);
+      }),
+      setStrict: vi.fn(async (key: string, value: unknown, ttl?: number) => {
+        if (
+          triggerConcurrentFailureOnBarrier &&
+          key === SESSION_CACHE_VALID_AFTER_KEY
+        ) {
+          triggerConcurrentFailureOnBarrier = false;
+          // Simulate a concurrent logout failing while flushPendingInvalidations awaits barrier write
+          failWrite = true;
+          await service.invalidateSession(SID_B, now.value + 50);
+          failWrite = false;
+        }
+        if (failWrite) throw new Error('Redis set failed');
+        return base.set(key, value, ttl);
+      }),
+    };
+
+    service = new SessionRevocationService(racyCache, authority, {
+      now: () => now.value,
+      retryIntervalMs: 60_000,
+    });
+
+    // Queue SID_A failure
+    await service.invalidateSession(SID_A, now.value);
+    expect(service.hasPendingInvalidations()).toBe(true);
+
+    // Flush SID_A while injecting a failing SID_B invalidation mid-barrier write
+    failWrite = false;
+    triggerConcurrentFailureOnBarrier = true;
+    const flushed = await service.flushPendingInvalidations();
+
+    expect(flushed).toBe(false);
+    expect(service.hasPendingInvalidations()).toBe(true);
+    expect((service as any).retryTimer).toBeDefined();
+
+    // Subsequent flush replays SID_B cleanly and then stops retryTimer
+    expect(await service.flushPendingInvalidations()).toBe(true);
+    expect(service.hasPendingInvalidations()).toBe(false);
+    expect(base.raw.has(buildRevokedSessionCacheKey(SID_B))).toBe(true);
+    expect((service as any).retryTimer).toBeUndefined();
+
+    service.onModuleDestroy();
   });
 
   describe('HttpSessionStatusAuthority', () => {

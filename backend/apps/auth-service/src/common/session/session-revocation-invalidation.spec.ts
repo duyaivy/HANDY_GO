@@ -494,7 +494,13 @@ describe('SessionService + SessionRevocationService Redis invalidation (HG-100 T
     await expect(sessionService.rotateSession(rotated.refreshToken)).rejects.toThrow(
       'Refresh token không hợp lệ hoặc đã hết hạn',
     );
-    // Redis unavailable fallback ALSO agrees SID_A is inactive
+    // Device B (SID_B) remains completely unaffected in DB & Redis (still hits redis_cache before outage)
+    expect(dbSessions.get(SID_B)!.revokedAt).toBeNull();
+    expect(
+      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
+    ).toEqual({ active: true, source: 'redis_cache' });
+
+    // Redis unavailable fallback ALSO agrees SID_A is inactive, and after recovery SID_B is verified fail-closed via authority
     const origGet = redis.get.getMockImplementation()!;
     redis.get.mockImplementation(async () => {
       throw new Error('ECONNREFUSED');
@@ -504,11 +510,9 @@ describe('SessionService + SessionRevocationService Redis invalidation (HG-100 T
     ).toEqual({ active: false, reason: 'SESSION_INACTIVE', source: 'authority' });
     redis.get.mockImplementation(origGet);
 
-    // Device B (SID_B) remains completely unaffected in DB & Redis
-    expect(dbSessions.get(SID_B)!.revokedAt).toBeNull();
     expect(
       await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
-    ).toEqual({ active: true, source: 'redis_cache' });
+    ).toEqual({ active: true, source: 'authority' });
 
     // 3. Idempotent repeat logout with v1 after Redis cache flush re-populates tombstone because DB confirms revokedAt != null
     redis.map.clear();
@@ -686,7 +690,7 @@ describe('SessionService + SessionRevocationService Redis invalidation (HG-100 T
     revocationService.onModuleDestroy();
   });
 
-  it('logout and changePassword do not lose revocation state when Redis write/del fails and Redis later recovers with warm cache', async () => {
+  it('logout, changePassword, and resetPassword do not lose revocation state when Redis write/del fails and Redis later recovers with warm cache', async () => {
     const refreshA = await seedActiveSession(SID_A);
     await seedActiveSession(SID_B);
 
@@ -775,6 +779,65 @@ describe('SessionService + SessionRevocationService Redis invalidation (HG-100 T
     expect(
       await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
     ).toEqual({ active: false, reason: 'SESSION_REVOKED', source: 'redis_revoked' });
+    expect(revocationService.hasPendingInvalidations()).toBe(false);
+
+    // Now test resetPassword with warm active cache, Redis write/del failure, and Redis recovery
+    const sidC = '55555555-5555-4555-8555-555555555555';
+    await seedActiveSession(sidC, new Date(Date.now() + 1_000));
+    expect(
+      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: sidC }),
+    ).toEqual({ active: true, source: 'authority' });
+    expect(
+      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: sidC }),
+    ).toEqual({ active: true, source: 'redis_cache' });
+    expect(redis.map.has(`auth:session:active:${sidC}`)).toBe(true);
+
+    redis.set.mockImplementation(async () => {
+      throw new Error('Redis write failed during resetPassword');
+    });
+    redis.del.mockImplementation(async () => {
+      throw new Error('Redis del failed during resetPassword');
+    });
+
+    const grant = {
+      id: 'grant-recovery-1',
+      accountId: ACCOUNT_ID,
+      tokenHash: 'hashed-reset-token',
+      isUsed: false,
+      expiresAt: new Date(Date.now() + 600_000),
+    };
+    const repoMock: any = {
+      findGrantByTokenHash: vi.fn().mockResolvedValue(grant),
+      completePasswordReset: vi.fn(async ({ revokeSessions }: any) => {
+        await revokeSessions(txObj);
+        return true;
+      }),
+    };
+    const resetFlow = new PasswordResetFlowService(
+      repoMock,
+      { hash: vi.fn().mockResolvedValue('reset-new-hash') } as any,
+      { hashToken: vi.fn().mockReturnValue('hashed-reset-token') } as any,
+      {} as any,
+      {} as any,
+      sessionService,
+      {} as any,
+    );
+
+    await resetFlow.resetPassword({
+      resetToken: 'raw-reset-token',
+      newPassword: 'ResetPassword999!',
+    });
+    expect(revocationService.hasPendingInvalidations()).toBe(true);
+    expect(redis.map.has(`auth:session:active:${sidC}`)).toBe(true);
+
+    // Recover Redis while stale active:{sidC} is still in Redis memory -> MUST reject immediately
+    redis.set.mockImplementation(origSet);
+    redis.del.mockImplementation(origDel);
+
+    expect(
+      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: sidC }),
+    ).toEqual({ active: false, reason: 'SESSION_REVOKED', source: 'redis_revoked' });
+    expect(redis.map.has(`auth:session:active:${sidC}`)).toBe(false);
     expect(revocationService.hasPendingInvalidations()).toBe(false);
     revocationService.onModuleDestroy();
   });

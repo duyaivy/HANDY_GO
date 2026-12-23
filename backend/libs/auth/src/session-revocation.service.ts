@@ -12,6 +12,7 @@ import {
   DEFAULT_SESSION_ACTIVE_CACHE_TTL_SECONDS,
   DEFAULT_SESSION_REVOKED_TTL_SECONDS,
   DEFAULT_SESSION_SYNC_RETRY_INTERVAL_MS,
+  SESSION_CACHE_EPOCH_KEY,
   SESSION_CACHE_STORE,
   SESSION_CACHE_VALID_AFTER_KEY,
   SESSION_REVOCATION_OPTIONS,
@@ -40,6 +41,8 @@ type CacheReadResult<T> =
   | { ok: false; error: Error };
 
 type CacheWriteResult = { ok: true } | { ok: false; error: Error };
+
+type CacheIncrResult = { ok: true; value: number } | { ok: false; error: Error };
 
 @Injectable()
 export class SessionRevocationService
@@ -88,9 +91,14 @@ export class SessionRevocationService
     this.now = options?.now ?? (() => Date.now());
 
     if (this.cache?.onReconnect) {
-      this.unsubscribeReconnect = this.cache.onReconnect(() => {
-        if (this.needsInvalidationSync()) {
+      this.unsubscribeReconnect = this.cache.onReconnect((info) => {
+        if (this.hasPendingInvalidations()) {
           void this.flushPendingInvalidations();
+        } else if (!info?.isInitialConnect) {
+          // A reader service (e.g. api-gateway or downstream) just reconnected after a Redis outage.
+          // Distrust pre-recovery active cache entries until the active TTL window elapses so requests
+          // arriving before auth-service finishes replaying invalidations still consult the authority.
+          this.markLocalCacheUntrustedForReadError();
         }
       });
     }
@@ -121,11 +129,7 @@ export class SessionRevocationService
       return false;
     }
 
-    const result = await this.writeCacheStrict(
-      SESSION_CACHE_VALID_AFTER_KEY,
-      { validAfterMs } satisfies CachedSyncBarrier,
-      this.revokedTtlSeconds,
-    );
+    const result = await this.publishSyncBarrierStrict(validAfterMs);
 
     if (!result.ok) {
       this.pendingSyncBarrier = true;
@@ -142,14 +146,14 @@ export class SessionRevocationService
 
   /**
    * Replays all pending Redis invalidations accumulated during a Redis outage, then writes
-   * a global sync barrier so other instances discard any stale pre-recovery active cache entries.
+   * a global sync barrier + monotonic epoch so other instances discard stale pre-recovery active cache entries.
    */
   async flushPendingInvalidations(): Promise<boolean> {
     if (!this.cache) {
       return false;
     }
 
-    if (!this.needsInvalidationSync()) {
+    if (!this.hasPendingInvalidations()) {
       this.clearRetryTimer();
       return true;
     }
@@ -252,16 +256,18 @@ export class SessionRevocationService
       this.pendingAccountInvalidations.size === 0 &&
       this.pendingActiveClears.size === 0
     ) {
-      const barrierRes = await this.writeCacheStrict(
-        SESSION_CACHE_VALID_AFTER_KEY,
-        { validAfterMs: this.now() } satisfies CachedSyncBarrier,
-        this.revokedTtlSeconds,
-      );
+      const barrierRes = await this.publishSyncBarrierStrict(this.now());
       if (barrierRes.ok) {
         this.pendingSyncBarrier = false;
-        this.localCacheUntrustedUntilMs = 0;
-        this.clearRetryTimer();
-        return true;
+        // Re-check AFTER awaiting Redis: a concurrent invalidation failure may have arrived
+        // while publishSyncBarrierStrict() was in flight. Never clear the retry timer if so.
+        if (!this.hasPendingInvalidations()) {
+          this.localCacheUntrustedUntilMs = 0;
+          this.clearRetryTimer();
+          return true;
+        }
+        this.ensureRetryTimer();
+        return false;
       }
       this.pendingSyncBarrier = true;
       return false;
@@ -288,8 +294,8 @@ export class SessionRevocationService
     const revokedKey = buildRevokedSessionCacheKey(sid);
     const accountRevokedKey = buildAccountRevokedBeforeKey(accountId);
 
-    // 1. If previous invalidations failed to sync to Redis, attempt immediate replay first.
-    if (this.cache && this.needsInvalidationSync()) {
+    // 1. If previous invalidations failed to sync to Redis on this instance, attempt immediate replay first.
+    if (this.cache && this.hasPendingInvalidations()) {
       await this.flushPendingInvalidations();
     }
 
@@ -299,21 +305,37 @@ export class SessionRevocationService
       return localRevocation;
     }
 
-    const hasUnsyncedInvalidations = this.isLocalCacheUntrusted();
+    let epochBeforeAuthority: number | null = null;
+    let barrierValidAfterBeforeAuthority: number | null = null;
 
-    // 2. Check revocation tombstones, global sync barrier, and cached active state in Redis.
+    // 2. Check revocation tombstones, global sync barrier/epoch, and cached active state in Redis.
     //    Distinguish Redis errors from cache misses: if ANY revocation/barrier read fails,
-    //    NEVER trust the active cache and fall through directly to the authority.
+    //    distrust active cache (fail-closed) and fall through directly to the authority.
     if (this.cache) {
-      const [revokedRes, accountRevokedRes, syncBarrierRes] = await Promise.all(
-        [
+      const [revokedRes, accountRevokedRes, syncBarrierRes, epochRes] =
+        await Promise.all([
           this.readCacheStrict<CachedRevokedSession>(revokedKey),
           this.readCacheStrict<CachedAccountRevocation>(accountRevokedKey),
           this.readCacheStrict<CachedSyncBarrier>(
             SESSION_CACHE_VALID_AFTER_KEY,
           ),
-        ],
-      );
+          this.cache.incrStrict
+            ? this.readCacheStrict<number>(SESSION_CACHE_EPOCH_KEY)
+            : Promise.resolve<CacheReadResult<number>>({
+                ok: true,
+                value: null,
+              }),
+        ]);
+
+      const anyReadFailed =
+        !revokedRes.ok ||
+        !accountRevokedRes.ok ||
+        !syncBarrierRes.ok ||
+        !epochRes.ok;
+
+      if (anyReadFailed) {
+        this.markLocalCacheUntrustedForReadError();
+      }
 
       if (revokedRes.ok && revokedRes.value) {
         return {
@@ -323,16 +345,26 @@ export class SessionRevocationService
         };
       }
 
+      if (!anyReadFailed) {
+        epochBeforeAuthority = this.resolveEffectiveEpoch(
+          epochRes.value,
+          syncBarrierRes.value,
+        );
+        barrierValidAfterBeforeAuthority =
+          typeof syncBarrierRes.value?.validAfterMs === 'number'
+            ? syncBarrierRes.value.validAfterMs
+            : null;
+      }
+
       const canTrustActiveCache =
-        !hasUnsyncedInvalidations &&
-        revokedRes.ok &&
-        accountRevokedRes.ok &&
-        syncBarrierRes.ok;
+        !this.isLocalCacheUntrusted() && !anyReadFailed;
 
       if (canTrustActiveCache) {
         const activeRes =
           await this.readCacheStrict<CachedActiveSession>(activeKey);
-        if (activeRes.ok && activeRes.value) {
+        if (!activeRes.ok) {
+          this.markLocalCacheUntrustedForReadError();
+        } else if (activeRes.value) {
           const cachedActive = activeRes.value;
           const nowMs = this.now();
           const matchesIdentity =
@@ -358,11 +390,12 @@ export class SessionRevocationService
           }
 
           const syncBarrier = syncBarrierRes.value;
-          const invalidatedByBarrier =
-            syncBarrier !== null &&
-            typeof syncBarrier.validAfterMs === 'number' &&
-            (typeof cachedActive.cachedAtMs !== 'number' ||
-              cachedActive.cachedAtMs <= syncBarrier.validAfterMs);
+          const effectiveEpoch = epochBeforeAuthority ?? 0;
+          const invalidatedByBarrier = this.isCachedActiveInvalidatedByBarrier(
+            cachedActive,
+            effectiveEpoch,
+            syncBarrier,
+          );
 
           if (!invalidatedByBarrier && matchesIdentity && notExpired) {
             return {
@@ -389,6 +422,7 @@ export class SessionRevocationService
       };
     }
 
+    const authorityStartedAtMs = this.now();
     let inspected;
     try {
       inspected = await this.authority.inspectSession({
@@ -435,7 +469,7 @@ export class SessionRevocationService
       };
     }
 
-    // 4. Re-check local pending revocations & Redis tombstones to prevent concurrent race resurrection
+    // 4. Re-check local pending revocations & Redis tombstones/barrier to prevent concurrent race resurrection
     const localRevocationAfter = this.checkLocalRevocationWithCreatedAt(
       accountId,
       sid,
@@ -446,10 +480,32 @@ export class SessionRevocationService
     }
 
     if (this.cache) {
-      const [revokedAfterRes, accountRevokedAfterRes] = await Promise.all([
+      const [
+        revokedAfterRes,
+        accountRevokedAfterRes,
+        syncBarrierAfterRes,
+        epochAfterRes,
+      ] = await Promise.all([
         this.readCacheStrict<CachedRevokedSession>(revokedKey),
         this.readCacheStrict<CachedAccountRevocation>(accountRevokedKey),
+        this.readCacheStrict<CachedSyncBarrier>(SESSION_CACHE_VALID_AFTER_KEY),
+        this.cache.incrStrict
+          ? this.readCacheStrict<number>(SESSION_CACHE_EPOCH_KEY)
+          : Promise.resolve<CacheReadResult<number>>({
+              ok: true,
+              value: null,
+            }),
       ]);
+
+      const anyAfterReadFailed =
+        !revokedAfterRes.ok ||
+        !accountRevokedAfterRes.ok ||
+        !syncBarrierAfterRes.ok ||
+        !epochAfterRes.ok;
+
+      if (anyAfterReadFailed) {
+        this.markLocalCacheUntrustedForReadError();
+      }
 
       if (revokedAfterRes.ok && revokedAfterRes.value) {
         return {
@@ -472,27 +528,38 @@ export class SessionRevocationService
         };
       }
 
-      // Only cache active session if Redis tombstone reads succeeded and no unsynced invalidations exist
-      const canWriteActiveCache =
-        revokedAfterRes.ok &&
-        accountRevokedAfterRes.ok &&
-        !this.isLocalCacheUntrusted();
-
-      if (canWriteActiveCache) {
-        const ttlSeconds = this.computeActiveCacheTtlSeconds(
-          nowMs,
-          expiresAtMs,
-          tokenExp,
+      // Only cache active session if Redis reads succeeded before & after authority RPC,
+      // no sync barrier/epoch advanced during the RPC, and local cache is trusted.
+      if (!anyAfterReadFailed && epochBeforeAuthority !== null) {
+        const epochAfterAuthority = this.resolveEffectiveEpoch(
+          epochAfterRes.value,
+          syncBarrierAfterRes.value,
         );
-        if (ttlSeconds >= 1) {
-          const entry: CachedActiveSession = {
-            accountId,
-            userId,
-            createdAtMs,
+        const barrierValidAfterAfterAuthority =
+          typeof syncBarrierAfterRes.value?.validAfterMs === 'number'
+            ? syncBarrierAfterRes.value.validAfterMs
+            : null;
+        const barrierUnchanged =
+          epochAfterAuthority === epochBeforeAuthority &&
+          barrierValidAfterAfterAuthority === barrierValidAfterBeforeAuthority;
+
+        if (barrierUnchanged && !this.isLocalCacheUntrusted()) {
+          const ttlSeconds = this.computeActiveCacheTtlSeconds(
+            nowMs,
             expiresAtMs,
-            cachedAtMs: nowMs,
-          };
-          await this.writeCacheStrict(activeKey, entry, ttlSeconds);
+            tokenExp,
+          );
+          if (ttlSeconds >= 1) {
+            const entry: CachedActiveSession = {
+              accountId,
+              userId,
+              createdAtMs,
+              expiresAtMs,
+              cachedAtMs: authorityStartedAtMs,
+              cacheEpoch: epochAfterAuthority,
+            };
+            await this.writeCacheStrict(activeKey, entry, ttlSeconds);
+          }
         }
       }
     }
@@ -643,12 +710,6 @@ export class SessionRevocationService
     }
   }
 
-  private needsInvalidationSync(): boolean {
-    return (
-      this.hasPendingInvalidations() || this.localCacheUntrustedUntilMs > 0
-    );
-  }
-
   private isLocalCacheUntrusted(): boolean {
     return (
       this.hasPendingInvalidations() ||
@@ -662,6 +723,104 @@ export class SessionRevocationService
       nowMs + this.activeCacheTtlSeconds * 1000,
     );
     this.ensureRetryTimer();
+  }
+
+  /**
+   * Marks local active cache untrusted for the max active-cache TTL window without starting
+   * a writer retry timer (used by reader instances such as api-gateway after Redis read errors or reconnects).
+   */
+  private markLocalCacheUntrustedForReadError(nowMs = this.now()): void {
+    this.localCacheUntrustedUntilMs = Math.max(
+      this.localCacheUntrustedUntilMs,
+      nowMs + this.activeCacheTtlSeconds * 1000,
+    );
+  }
+
+  private resolveEffectiveEpoch(
+    epochKeyValue: number | null,
+    syncBarrier: CachedSyncBarrier | null,
+  ): number {
+    const keyEpoch =
+      typeof epochKeyValue === 'number' && Number.isFinite(epochKeyValue)
+        ? epochKeyValue
+        : 0;
+    const barrierEpoch =
+      typeof syncBarrier?.epoch === 'number' &&
+      Number.isFinite(syncBarrier.epoch)
+        ? syncBarrier.epoch
+        : 0;
+    return Math.max(keyEpoch, barrierEpoch);
+  }
+
+  private isCachedActiveInvalidatedByBarrier(
+    cachedActive: CachedActiveSession,
+    effectiveEpoch: number,
+    syncBarrier: CachedSyncBarrier | null,
+  ): boolean {
+    if (effectiveEpoch > 0) {
+      const cachedEpoch =
+        typeof cachedActive.cacheEpoch === 'number'
+          ? cachedActive.cacheEpoch
+          : 0;
+      return cachedEpoch !== effectiveEpoch;
+    }
+
+    if (
+      syncBarrier !== null &&
+      typeof syncBarrier.validAfterMs === 'number'
+    ) {
+      return (
+        typeof cachedActive.cachedAtMs !== 'number' ||
+        cachedActive.cachedAtMs <= syncBarrier.validAfterMs
+      );
+    }
+
+    return false;
+  }
+
+  private async publishSyncBarrierStrict(
+    validAfterMs = this.now(),
+  ): Promise<CacheWriteResult> {
+    if (!this.cache) {
+      return { ok: false, error: new Error('Session cache is not configured') };
+    }
+
+    let nextEpoch: number;
+    let effectiveValidAfterMs = validAfterMs;
+
+    if (this.cache.incrStrict) {
+      const incrRes = await this.incrCacheStrict(SESSION_CACHE_EPOCH_KEY);
+      if (!incrRes.ok) {
+        return incrRes;
+      }
+      nextEpoch = incrRes.value;
+    } else {
+      const currentRes = await this.readCacheStrict<CachedSyncBarrier>(
+        SESSION_CACHE_VALID_AFTER_KEY,
+      );
+      if (!currentRes.ok) {
+        return { ok: false, error: currentRes.error };
+      }
+      const prevEpoch =
+        typeof currentRes.value?.epoch === 'number'
+          ? currentRes.value.epoch
+          : 0;
+      const prevValidAfter =
+        typeof currentRes.value?.validAfterMs === 'number'
+          ? currentRes.value.validAfterMs
+          : 0;
+      nextEpoch = prevEpoch + 1;
+      effectiveValidAfterMs = Math.max(validAfterMs, prevValidAfter);
+    }
+
+    return this.writeCacheStrict(
+      SESSION_CACHE_VALID_AFTER_KEY,
+      {
+        validAfterMs: effectiveValidAfterMs,
+        epoch: nextEpoch,
+      } satisfies CachedSyncBarrier,
+      this.revokedTtlSeconds,
+    );
   }
 
   private ensureRetryTimer(): void {
@@ -803,6 +962,25 @@ export class SessionRevocationService
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));
       this.logger.warn(`Session cache strict del failed: ${err.message}`);
+      return { ok: false, error: err };
+    }
+  }
+
+  private async incrCacheStrict(key: string): Promise<CacheIncrResult> {
+    if (!this.cache?.incrStrict) {
+      return {
+        ok: false,
+        error: new Error('Session cache incrStrict is not configured'),
+      };
+    }
+    try {
+      const value = await this.cache.incrStrict(key);
+      return { ok: true, value };
+    } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
+      this.logger.warn(
+        `Session cache strict incr failed for key "${key}": ${err.message}`,
+      );
       return { ok: false, error: err };
     }
   }

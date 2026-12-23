@@ -7,6 +7,7 @@ export const SESSION_ACTIVE_KEY_PREFIX = 'auth:session:active:';
 export const SESSION_REVOKED_KEY_PREFIX = 'auth:session:revoked:';
 export const ACCOUNT_REVOKED_BEFORE_KEY_PREFIX = 'auth:account:revoked-before:';
 export const SESSION_CACHE_VALID_AFTER_KEY = 'auth:session:cache-valid-after';
+export const SESSION_CACHE_EPOCH_KEY = 'auth:session:cache-epoch';
 
 export const DEFAULT_SESSION_ACTIVE_CACHE_TTL_SECONDS = 300;
 export const DEFAULT_SESSION_REVOKED_TTL_SECONDS = 86_400;
@@ -36,8 +37,11 @@ export interface SessionCacheStore {
   getStrict?<T>(key: string): Promise<T | null>;
   setStrict?(key: string, value: unknown, ttlSeconds?: number): Promise<void>;
   delStrict?(key: string | string[]): Promise<void>;
-  /** Optional hook invoked when Redis reconnects and becomes ready to accept commands. */
-  onReconnect?(listener: () => void): () => void;
+  incrStrict?(key: string): Promise<number>;
+  /** Optional hook invoked when Redis connects/reconnects and becomes ready to accept commands. */
+  onReconnect?(
+    listener: (info?: { isInitialConnect?: boolean }) => void,
+  ): () => void;
 }
 
 export interface CachedActiveSession {
@@ -47,6 +51,8 @@ export interface CachedActiveSession {
   expiresAtMs: number;
   /** Timestamp (ms) when this active session entry was cached in Redis. */
   cachedAtMs?: number;
+  /** Monotonic Redis cache epoch observed when this active session was verified. */
+  cacheEpoch?: number;
 }
 
 export interface CachedRevokedSession {
@@ -59,6 +65,8 @@ export interface CachedAccountRevocation {
 
 export interface CachedSyncBarrier {
   validAfterMs: number;
+  /** Monotonic epoch bumped atomically on every sync barrier (immune to cross-host clock skew). */
+  epoch?: number;
 }
 
 export interface SessionStatusInput {
