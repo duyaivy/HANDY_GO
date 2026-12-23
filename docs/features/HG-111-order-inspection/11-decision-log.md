@@ -1,0 +1,11 @@
+# HG-111 — Decision log
+
+| ID | Ngày | Bối cảnh và vấn đề | Phương án xem xét | Phương án đề xuất và lý do | Đánh đổi | Trạng thái | Phạm vi |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| DL-01 | 2026-12-23 | Kiểm tra cần quyền vào cửa trước bắt đầu | Thêm OrderStatus, phụ trạng thái trong confirmed | Giữ confirmed, suy điều kiện từ biên bản và quyết định để giữ projection hiện hành | Tập trung guard trong Order để tránh lệch giữa API | PROPOSED | Order, Tracking, Mobile |
+| DL-02 | 2026-12-23 | Giá thay đổi khi thương lượng | Chốt ở publish, accept, checkout | Chốt tại lần tạo Order khi thợ accept, đối chiếu checkout với snapshot | Có thể phải thương lượng lại nếu bid cũ thấp hơn phí mới, mốc read cần duyệt BD-09 | PROPOSED | Catalog, Bidding, Order, Payment |
+| DL-03 | 2026-12-23 | Hủy kiểm tra có hai bước dịch chuyển tiền | Dùng completion thường, giao dịch bù riêng, refund trước settlement kiểm tra | Dùng hủy có disposition và claim theo mục đích, hoàn trước rồi giải ngân để khớp escrow | Cần lưu kết quả trung gian và hỗ trợ phục hồi | PROPOSED | Order, Payment, Wallet |
+| DL-04 | 2026-12-23 | Tái sử dụng ảnh và phụ phí trước sửa | Mở toàn bộ API in_progress cho confirmed, hoặc mở hẹp theo report | Gắn ảnh và extra cost vào báo cáo, giữ đường sửa thường | Có thêm trường liên kết và guard tại checkout/consumer | PROPOSED | Order, Gateway, Mobile |
+| DL-05 | 2026-12-23 | Tiếp tục giữa các phiên | Tài liệu rời theo cuộc chat, hoặc hồ sơ canonical trong nhóm feature | Dùng đường dẫn HG-111 user yêu cầu cho spec, plan và prompt, dùng liên kết tương đối | Các tài liệu trạng thái cần cập nhật sau mỗi mốc | DOCUMENTATION | Hồ sơ HG-111 |
+
+Khi có quyết định mới, thêm một dòng với ID mới, ngày, bối cảnh, vấn đề, các phương án, phương án chọn, lý do, đánh đổi, trạng thái và tệp/service. Tham chiếu BD tương ứng cho chính sách nghiệp vụ. Ghi bằng chứng khi đổi trạng thái phê duyệt và giữ nguyên lịch sử.

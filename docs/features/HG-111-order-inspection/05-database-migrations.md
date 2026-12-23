@@ -1,0 +1,28 @@
+# HG-111 — Migration đề xuất
+
+| Database owner | Thay đổi tối thiểu | Invariant |
+| --- | --- | --- |
+| Catalog | `catalog_service.services.inspection_fee DECIMAL(12,2) NULL` | VND nguyên 0..9999999999. Null chưa cấu hình. Giữ create/update của client cũ. |
+| Order | Marker `inspection_policy_version` nullable trên service_requests. Snapshot, acknowledgement version/by/at trên orders. Một bảng `order_inspections` với orderId unique, clientReportId, condition, recommendation, submittedAt, extraCostId unique nếu có, quyết định và audit, disposition/tài chính projection. Dùng OrderEvidence đã có, loại inspection và FK liên kết báo cáo nếu cần ràng buộc. | Snapshot chỉ được ghi lúc tạo và cố định sau đó bằng write path và test. Kiểm tra DB write-once nếu dùng trigger thì thêm test và inventory ngay trong T03. Một báo cáo quyết định có thẩm quyền trên mỗi đơn, khóa Order cho thao tác liên quan. Không thay OrderStatus enum. |
+| Payment | Nullable `inspection_fee_snapshot BIGINT` trên payments. Bảng `payment_inspection_resolutions` cho ý định, bước điều phối, allocation, liên kết Refund/Settlement và transfer, retry/needs_review. | Một intent trên paymentId và khóa ngữ nghĩa decisionId, amount nonnegative, tổng bảo toàn, trạng thái đã xác minh không lùi. Không thêm global funding. |
+| Bidding, Wallet, Notification, Tracking | Dự kiến dùng schema hiện có. | Nếu contract test chứng minh cần migration Wallet, cập nhật plan và runbook trước, xác minh admission của toàn bộ bút toán. |
+
+Thêm cột nullable, bảng mới, index và check phù hợp. Khoanh vùng lock và tránh scan bảng lớn cho cột additive. Không backfill phí lịch sử. Đơn cũ snapshot null và request đã publish marker null giữ nhánh cũ theo BD-07. Pin migration name theo timestamp hợp lệ ở lúc tạo, cập nhật deployment inventory/compatibility khi yêu cầu.
+
+## Chạy và kiểm tra trên môi trường cô lập
+
+Từ `backend/`, sử dụng PostgreSQL disposable và URL riêng theo đúng schema của Catalog, Payment và Order. Đọc template/runbook của repo. Dùng `DIRECT_URL_*` theo cấu hình Prisma khi cần. Không dùng URL production trong lệnh, log hoặc hồ sơ bàn giao.
+
+```sh
+pnpm run prisma:migrate:catalog
+pnpm run prisma:migrate:payment
+pnpm run prisma:migrate:order
+pnpm run prisma:status:catalog
+pnpm run prisma:status:payment
+pnpm run prisma:status:order
+pnpm run prisma:generate
+```
+
+- Chụp số hàng và mẫu trạng thái trước/sau, xác minh snapshot null của hàng cũ, tiền 0 hợp lệ, tiền âm/phần lẻ bị chặn, unique key có hiệu lực. Chạy migration lại và kiểm tra không còn pending.
+- Chạy migration test trong CI và smoke với producer/consumer cũ, sau đó mới bật tạo request mới. Sau activation kiểm tra snapshot ổn định khi đổi Catalog và payment/ledger của mẫu sandbox.
+- Rollback giữ cột/bảng và ledger. Tắt tiếp nhận đơn mới trước, vẫn phục vụ đơn đã bật và reconciliation. Chi tiết quyền rollback và migration hash ở [runbook release](08-deployment-rollback.md). [Package scripts](../../../backend/package.json#L38) · [Production runbook](../../../backend/deploy/production/README.md)

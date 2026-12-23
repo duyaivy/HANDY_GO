@@ -1,0 +1,61 @@
+# HG-111 — API và event contracts
+
+Các đường dẫn HTTP có prefix `/api/v1`. Giữ envelope `{statusCode,message,data}` cho thành công và AppException envelope theo từng service. ID là UUID, thời gian UTC ISO 8601, response tiền là chuỗi VND nguyên hoặc null theo contract. Các mã nghiệp vụ tên bên dưới là **đề xuất** trừ khi đánh dấu hiện có. Khi được duyệt, cập nhật cả file này, OpenAPI và contract test trong cùng task.
+
+## Contract hiện có
+
+| Method và route | Actor hay consumer | Hành vi cần giữ |
+| --- | --- | --- |
+| GET `/services`, `/services/:id` | Public | Xem dịch vụ, giá tham chiếu. |
+| POST `/services`, PATCH `/services/:id` | Admin với catalog:create hoặc catalog:update | Tạo hoặc chỉnh dịch vụ. |
+| GET `/internal/services/:id/pricing` | Order, internal secret | Giá gốc và trạng thái dịch vụ. |
+| POST `/requests/:id/bids`, POST `/bids/requests/:id`, PATCH `/bids/:id` | Worker hợp lệ | Gửi/sửa báo giá. |
+| GET `/internal/service-requests/:id/bidding-eligibility` | Bidding, internal secret | Có `minimumBidPriceSnapshot`, null thể hiện legacy của mức sàn hiện tại. |
+| POST `/booking-proposals`, POST `/booking-proposals/:id/accept` | Khách gửi đề xuất, thợ được chọn accept | Tạo Order dưới khóa. |
+| GET `/orders/:id`, POST `/orders/:id/confirm-readiness`, POST `/orders/:id/start`, POST `/orders/:id/cancel` | Người tham gia theo hành động, Admin khi được phép | Chi tiết, sẵn sàng, bắt đầu và hủy. |
+| POST/GET `/orders/:id/evidence`, DELETE `/orders/:id/evidence/:evidenceId` | Người có quyền theo hành động | Evidence thi công, giữ quyền và điều kiện hiện có. |
+| POST/GET `/orders/:id/extra-costs`, POST `/orders/:id/extra-costs/:extraCostId/{approve,reject,cancel}` | Thợ/khách theo quyền hiện có | Đề xuất, xem, duyệt, từ chối hoặc hủy phụ phí. |
+| POST `/orders/:id/dispute`, POST `/admin/orders/:id/resolve-dispute` | Người tham gia, Admin có quyền | Dispute theo trạng thái và action được phép. |
+| POST `/payments`, POST `/payments/:id/pay-with-points`, POST `/payments/:id/extra-costs/:extraCostId/pay-with-points` | Chủ đơn | Mở, trừ Point gốc và trừ Point phụ phí. `expectedAmount` hiện là đối chiếu. |
+| GET `/internal/orders/:orderId/payment-eligibility`, POST `/internal/orders/:orderId/settlement-claim`, POST `/internal/orders/:orderId/settlement-release` | Payment, internal secret | Xác định giá, quyền thanh toán và settlement claim. |
+| GET `/internal/orders/:orderId/extra-costs/:extraCostId`, POST cùng prefix với `/reserve-payment` hay `/release-payment` | Payment, internal secret | Đọc và quản lý reservation attempt. |
+| POST `/uploads/image` | Bearer có danh tính để nhận receipt | Upload ảnh và trả publicId, URL, receipt khi áp dụng. |
+| GET `/payments/order/:orderId`, GET `/payments/:id/refunds` | Chủ đơn hoặc quyền hiện có | Đọc giao dịch và refund. |
+
+[Order routes](../../../backend/apps/order-service/src/orders/orders.controller.ts) · [Internal Order](../../../backend/apps/order-service/src/internal/internal-order.controller.ts) · [Payment routes](../../../backend/apps/payment-service/src/payment-orders/payment-orders.controller.ts) · [Event patterns](../../../backend/libs/common/src/events/event-patterns.ts)
+
+## HTTP đề xuất
+
+API công khai hiện có giữ nguyên access. API mutation mới dùng bearer do Gateway xác minh, downstream kiểm internal secret và quyền role + ownership. Unauthorized trả 401/403 theo guard đang dùng, tài nguyên không tồn tại trả 404. Body sai trả 400. State, version hoặc terms stale trả 409. Upstream pricing không phản hồi/không đáng tin cậy trả 503 theo quy ước baseline.
+
+| Route | Request và response đề xuất | Validation và replay |
+| --- | --- | --- |
+| POST/PATCH `/services[/:id]`, GET `/services[/:id]`, GET `/internal/services/:id/pricing` | Write `inspectionFee?: number`. Read `inspectionFee: string \| null`. | Integer 0..9999999999, optional giữ client cũ, omit trên PATCH giữ giá. Chốt null/readiness theo BD-08. Concurrent write dùng kiểm tra giá cũ như Catalog. |
+| GET `/internal/service-requests/:id/bidding-eligibility` | Thêm `inspectionPolicyVersion: string \| null`, `inspectionFee: number \| null`, `minimumAllowedPrice: number \| null`. GET service request detail trả các trường tương ứng cho người có quyền, tiền dạng chuỗi. | Worker bid/proposal thấp hơn effective floor dùng `BID_PRICE_BELOW_MINIMUM` hoặc `PROPOSAL_PRICE_BELOW_MINIMUM` hiện có. Nếu enabled mà contract thiếu dữ liệu, fail closed trong Bidding và accept. |
+| POST `/orders/:id/inspection-acknowledgement` | Customer owner gửi `{inspectionFeeSnapshot:string,policyVersion:string}`. Trả `{acknowledgedAt,inspectionFeeSnapshot,policyVersion}`. | Chỉ order thuộc luồng mới và còn có thể checkout. Đồng nhất snapshot và version server. Terms stale: `INSPECTION_TERMS_CHANGED`. Cùng terms trả acknowledgement đã lưu. Payment eligibility có `inspectionAcknowledged` và snapshot. Thiếu xác nhận: `INSPECTION_ACK_REQUIRED`. |
+| POST `/orders/:id/inspection` | Assigned Worker gửi `{clientReportId,actualCondition,arrivalConfirmed,photos:[{publicId,uploadReceipt}],recommendation,extraCost?}`. Recommendation `retain_price\|additional_cost`, extraCost gồm `itemName,amount,reason`. Trả InspectionView. | confirmed, base paid, điều kiện BD-02. Đề xuất mô tả 1–2000 ký tự sau trim, 1–5 ảnh, amount dương nguyên theo DTO hiện tại, lý do khi tăng. Xác minh receipt và lấy URL từ nguồn kiểm chứng. Duplicate cùng ID/cùng nội dung trả báo cáo đã lưu. Report khác sau khi nộp: `INSPECTION_REPORT_CONFLICT`. |
+| POST `/orders/:id/inspection/decision` | Customer owner gửi `{reportId,requestId,decision,inspectionPerformed?}`, decision `accept_original\|accept_extra_cost\|reject_repair`. Trả InspectionView và trạng thái Order. | Kiểm report, quyền, BD-02/04/05, object Extra Cost liên kết. Cùng requestId/cùng nội dung replay, cùng lựa chọn đã ghi trả kết quả đã lưu, khác lựa chọn trả `INSPECTION_DECISION_CONFLICT` trừ chuyển được BD-05 cho phép. |
+| GET `/orders/:id`, GET `/admin/orders` và dispute detail hiện hành | Thêm `inspectionFeeSnapshot`, `inspectionPolicyVersion`, `inspectionAcknowledgedAt`, `inspection: InspectionView \| null`, `canStartRepair` tùy projection. | Additive. Snapshot null là legacy. Các field tài chính hiển thị actual khi xác minh xong. GET ở Admin giữ guard hiện tại. |
+| POST `/orders/:id/start`, extra-cost reserve/checkout | Giữ request hiện có. Expose `INSPECTION_APPROVAL_REQUIRED` hoặc `INSPECTION_EXTRA_PAYMENT_REQUIRED` cho start. | Chỉ reserve ở confirmed nếu khoản phụ phí gắn report được duyệt. Attempt cũ không thay paid. Giữ guard start cho đơn legacy. |
+| GET `/internal/orders/:orderId/inspection-resolution` | Payment đọc `{orderId,customerUserId,workerUserId,decisionId,disposition,inspectionFeeSnapshot}` để xác minh kết quả hủy. | ID và snapshot phải trùng dữ liệu đã commit. Giữ endpoint internal. Producer ghi selection một lần. |
+| POST `/internal/orders/:orderId/settlement-claim` | Mở rộng request cũ bằng `purpose?: 'inspection'` và `decisionId?: string`. Release dùng claim đã ghi. | Chỉ cấp claim kiểm tra cho cancelled với disposition phù hợp, sau điều kiện BD-01/06. Claim thông thường giữ hành vi hiện tại và vẫn cần completed. |
+
+`InspectionView` đề xuất gồm `reportId`, `submittedAt`, `actualCondition`, `photos[{id,mediaUrl}]`, `recommendation`, `extraCostId`, `decision`, `decidedAt`, `financialStatus` và `breakdown`. `breakdown` gồm `paidAmount,priorRefundAmount,refundAmount,inspectionGross,platformFee,workerEarning` dạng chuỗi hoặc null. `financialStatus`: `pending\|refunded\|settled\|completed\|needs_review` hoặc null. Trạng thái tổng completed phản ánh tất cả bước cần thiết được xác minh. Không đưa receipt hoặc định danh ledger nội bộ ra ứng dụng.
+
+## Event contracts
+
+Giữ envelope, event ID, eventVersion và retry theo infrastructure hiện có. Payload dưới đây liệt kê phần HG-111. Producer/consumer phải kiểm tra ID, phiên bản, đơn vị tiền và điều kiện theo trạng thái. Phiên bản cũ phải thuộc luồng tương thích hoặc vào đối soát khi thiếu tiền đề. Kiểm tra từng allowlist/subscription trước activation.
+
+| Event | Hiện có / đề xuất | Producer → Consumer | Payload và idempotency |
+| --- | --- | --- | --- |
+| `service_request.published`, `bid.submitted` | Hiện có | Order/Bidding → consumer hiện hữu | Giữ contract. Điều kiện phí kiểm tiếp qua Order eligibility. |
+| `order.created` | Mở rộng additive | Order → Payment, Tracking, Notification và consumer hiện hữu | Thêm snapshot và phiên bản hoặc null. Payment upsert theo orderId, từ chối replay mâu thuẫn. |
+| `order.inspection.reported` | Mới | Order → Notification | orderId, orderCode, customerUserId, workerUserId, reportId, recommendation, occurredAt. Dedup eventId và notification theo report/recipient. |
+| `order.inspection.decided` | Mới | Order → Notification | orderId, reportId, decisionId, actor/participant IDs, decision, occurredAt. Dedup theo decision và recipient. |
+| `order.extra_cost.created/approved/rejected/cancelled` | Hiện có, liên kết additive nếu cần | Order → Payment và Notification | Giữ tên từng event; thêm reportId tùy trường hợp. `approved` báo yêu cầu trả tiền. Dedupe theo extraCostId và trạng thái. |
+| `order.cancelled` | Mở rộng additive | Order → Payment, Tracking, Notification | Thêm `inspectionDisposition: 'valid_inspection_fee' \| 'no_inspection_fee'`, decisionId và snapshot cho đơn enabled. Payment xác minh với Order và ghi một intent, ngăn generic full-refund chạy song song. Legacy giữ payload hiện có. |
+| `payment.succeeded/failed`, `payment.extra_cost.succeeded/failed` | Hiện có | Payment → Order và consumer hiện hữu | Giữ event, đối chiếu orderId/paymentId/extraCostId/attemptId khi có. Failure cũ không hạ paid, success cũ không mở lại đơn đã hủy. |
+| `payment.refunded`, `payment.settled` | Hiện có | Payment → Order và consumer hiện hữu | Giữ ý nghĩa từng bước ledger, thêm purpose/decisionId khi cần để phân biệt projection và thông báo. Dedup theo refund/settlement operation. |
+| `payment.inspection.resolved` | Mới | Payment → Order, Notification | orderId, paymentId, decisionId, participant IDs, trạng thái cuối, breakdown, occurredAt. Phát sau chứng thực Wallet cho các bước cần thiết. Canonical outcome dedup theo paymentId + decisionId. |
+
+Event retry có thể tới ngoài thứ tự. Handler dùng snapshot/ID và khóa DB service sở hữu. Tách pending, cần đối soát và kết quả đã xác minh. Tránh gửi thông báo trùng ở cả event thường và event tổng hợp bằng policy theo purpose và recipient.
