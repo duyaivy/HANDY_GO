@@ -77,6 +77,17 @@ describe('ServiceRequestsService', () => {
   });
 
   describe('createDraft', () => {
+    it('returns a feasible reference estimate for a new draft when the Catalog fee exceeds the advisory range', async () => {
+      const config = { get: () => 'true' };
+      const enabled = new ServiceRequestsService(prismaMock, outboxRepoMock, pricingEstimatorMock, catalogPricingMock, config as never);
+      catalogPricingMock.getServicePricing.mockResolvedValue({
+        id: 'service-1', isActive: true, basePriceMin: 150000, basePriceMax: 350000, inspectionFee: 400000,
+      });
+      prismaMock.serviceRequest.create.mockImplementation(async ({ data }) => ({ id: mockRequestId, ...data }));
+      await expect(enabled.createDraft(mockUserId, { serviceId: 'service-1', description: 'Repair' }))
+        .resolves.toMatchObject({ aiRefPriceMin: 400000, aiRefPriceMax: 400000, status: RequestStatus.draft });
+    });
+
     it('should create a draft service request without media', async () => {
       const dto = {
         description: 'Sửa bồn rửa',
@@ -720,6 +731,60 @@ describe('ServiceRequestsService', () => {
   });
 
   describe('publish', () => {
+    const oldDraft = {
+      id: mockRequestId,
+      customerUserId: mockUserId,
+      serviceId: 'service-1',
+      status: RequestStatus.draft,
+      addressText: '123 Main Street',
+      latitude: 10,
+      longitude: 106,
+      description: 'Repair',
+      scheduledAt: new Date(Date.now() + 3600_000),
+      aiRefPriceMin: 150000,
+      aiRefPriceMax: 350000,
+    };
+
+    function enableInspection() {
+      const config = { get: (key: string) => key === 'ORDER_INSPECTION_ENABLED' ? 'true' : undefined };
+      return new ServiceRequestsService(prismaMock, outboxRepoMock, pricingEstimatorMock, catalogPricingMock, config as never);
+    }
+
+    it.each([[0, 'inspection-v1'], [250000, 'inspection-v1'], [null, null]])(
+      'marks a draft according to authoritative fee %s when published after activation',
+      async (inspectionFee, inspectionPolicyVersion) => {
+        prismaMock.serviceRequest.findUnique.mockResolvedValue(oldDraft);
+        catalogPricingMock.getServicePricing.mockResolvedValue({
+          id: oldDraft.serviceId, isActive: true, basePriceMin: 150000, basePriceMax: 350000, inspectionFee,
+        });
+        await expect(enableInspection().publish(mockRequestId, mockUserId)).resolves.toMatchObject({
+          inspectionPolicyVersion, minimumBidPriceSnapshot: 150000, aiRefPriceMin: 150000,
+        });
+        expect(catalogPricingMock.getServicePricing).toHaveBeenCalledWith(oldDraft.serviceId);
+      },
+    );
+
+    it('rejects an old draft whose price range cannot reach the new floor', async () => {
+      prismaMock.serviceRequest.findUnique.mockResolvedValue(oldDraft);
+      catalogPricingMock.getServicePricing.mockResolvedValue({
+        id: oldDraft.serviceId, isActive: true, basePriceMin: 150000, basePriceMax: 550000, inspectionFee: 400000,
+      });
+      await expect(enableInspection().publish(mockRequestId, mockUserId)).rejects.toMatchObject({
+        status: 409, response: { data: { minimumAllowedPrice: 400000 } },
+      });
+      expect(prismaMock.serviceRequest.updateMany).not.toHaveBeenCalled();
+      expect(outboxRepoMock.createEvent).not.toHaveBeenCalled();
+    });
+
+    it('fails closed when the Catalog response omits the fee during activation', async () => {
+      prismaMock.serviceRequest.findUnique.mockResolvedValue(oldDraft);
+      catalogPricingMock.getServicePricing.mockResolvedValue({
+        id: oldDraft.serviceId, isActive: true, basePriceMin: 150000, basePriceMax: 350000,
+      });
+      await expect(enableInspection().publish(mockRequestId, mockUserId)).rejects.toMatchObject({ status: 503 });
+      expect(prismaMock.serviceRequest.updateMany).not.toHaveBeenCalled();
+    });
+
     const validScheduledAt = new Date(Date.now() + 2 * 24 * 3600 * 1000); // 2 days in future
     const validDraft = {
       id: mockRequestId,

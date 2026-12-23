@@ -33,6 +33,10 @@
 
 ## Phân loại
 
+BD-07 quy định publish là mốc áp dụng Inspection. Draft cũ publish sau kích hoạt phải dùng chính sách hiện hành của dịch vụ, kiểm lại giá và recommendation liên quan, và báo khách nếu dữ liệu giá không còn hợp lệ. Request đã publish trước kích hoạt và Order hiện có giữ workflow cũ.
+
+BD-09 quy định phí snapshot được lấy từ lần đọc Catalog phục vụ accept và lưu bất biến trong transaction tạo Order. Checkout hiển thị tổng giá, phần phí đã bao gồm, điều khoản hoàn tiền trước kiểm tra hợp lệ và khi từ chối sửa sau kiểm tra hợp lệ, xử lý lỗi thợ và Dispute, cùng phiên bản chính sách. Xác nhận lưu customer ID, thời điểm và phiên bản của chính Order.
+
 Yêu cầu trên do chủ feature cung cấp. Quy tắc thực thi còn mở, gồm commission, tính hợp lệ, hủy, quyết định sau tăng giá, tranh chấp và rollout, được theo dõi duy nhất tại [business decisions](03-business-decisions.md). Thiết kế và contract kỹ thuật đang được đề xuất tại [architecture](02-architecture-design.md) và [contracts](04-api-event-contracts.md).
 
 Ngoài phạm vi: tái thiết toàn bộ state machine, service Admin riêng, thu phí Cash mới, tự động thay đổi lịch sử, refactor không liên quan. Đợt chuẩn bị hồ sơ hiện tại chỉ sửa tài liệu HG-111.

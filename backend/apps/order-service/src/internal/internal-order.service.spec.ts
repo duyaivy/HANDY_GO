@@ -77,6 +77,19 @@ describe('InternalOrderService (BE-03)', () => {
   });
 
   describe('getBiddingEligibility (BE-03)', () => {
+    it.each([0, 250000])('returns the current inspection fee %s and effective floor', async (inspectionFee) => {
+      const minimumAllowedPrice = Math.max(150000, inspectionFee);
+      prismaMock.serviceRequest.findUnique.mockResolvedValue({
+        id: 'req-1', serviceId: 'service-1', customerUserId: 'customer-1',
+        status: 'open_for_bidding', minimumBidPriceSnapshot: 150000, inspectionPolicyVersion: 'inspection-v1',
+      });
+      const catalog = { getInspectionPricing: vi.fn().mockResolvedValue({ inspectionFee, minimumAllowedPrice }) };
+      const withInspection = new InternalOrderService(prismaMock as never, catalog as never);
+      await expect(withInspection.getBiddingEligibility('req-1', 'worker-1')).resolves.toMatchObject({
+        eligible: true, inspectionFee, inspectionPolicyVersion: 'inspection-v1', minimumAllowedPrice,
+      });
+    });
+
     it('returns eligible=true and compatible contract when request is open for bidding', async () => {
       const futureDate = new Date(Date.now() + 24 * 3600 * 1000);
       prismaMock.serviceRequest.findUnique.mockResolvedValue({

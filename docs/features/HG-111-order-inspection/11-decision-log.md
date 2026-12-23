@@ -9,4 +9,7 @@
 | DL-05 | 2026-12-23 | Tiếp tục giữa các phiên | Tài liệu rời theo cuộc chat, hoặc hồ sơ canonical trong nhóm feature | Dùng đường dẫn HG-111 user yêu cầu cho spec, plan và prompt, dùng liên kết tương đối | Các tài liệu trạng thái cần cập nhật sau mỗi mốc | DOCUMENTATION | Hồ sơ HG-111 |
 | DL-06 | 2026-12-23 | Phê duyệt triển khai và kích hoạt | Cấu hình hiện tại hoặc thêm hệ thống feature flag | Dùng cấu hình và RBAC hiện tại, triển khai theo dependency, giữ activation production sau gate release | Giữ chính sách legacy và phân biệt phí null, 0, dương | APPROVED | [BD-08 và bằng chứng phê duyệt](03-business-decisions.md) |
 
+| DL-07 | 2026-12-23 | Chọn chính sách cho draft tại thời điểm publish | Dùng mốc tạo draft hoặc publish | Publish chốt marker và revalidate giá, recommendation | Draft cũ có thể phải được xem lại trước publish | APPROVED | BD-07 |
+| DL-08 | 2026-12-23 | Chốt phí và xác nhận checkout | Dùng giá hiện hành lúc checkout hoặc snapshot lúc accept | Đọc Catalog tại accept, ghi snapshot/phiên bản trong transaction Order, đối chiếu xác nhận của chủ đơn | Nếu không đủ giá hoặc pricing sai thì cần thương lượng lại hoặc retry | APPROVED | BD-09 |
+
 Khi có quyết định mới, thêm một dòng với ID mới, ngày, bối cảnh, vấn đề, các phương án, phương án chọn, lý do, đánh đổi, trạng thái và tệp/service. Tham chiếu BD tương ứng cho chính sách nghiệp vụ. Ghi bằng chứng khi đổi trạng thái phê duyệt và giữ nguyên lịch sử.
