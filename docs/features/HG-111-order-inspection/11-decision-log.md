@@ -12,4 +12,6 @@
 | DL-07 | 2026-12-23 | Chọn chính sách cho draft tại thời điểm publish | Dùng mốc tạo draft hoặc publish | Publish chốt marker và revalidate giá, recommendation | Draft cũ có thể phải được xem lại trước publish | APPROVED | BD-07 |
 | DL-08 | 2026-12-23 | Chốt phí và xác nhận checkout | Dùng giá hiện hành lúc checkout hoặc snapshot lúc accept | Đọc Catalog tại accept, ghi snapshot/phiên bản trong transaction Order, đối chiếu xác nhận của chủ đơn | Nếu không đủ giá hoặc pricing sai thì cần thương lượng lại hoặc retry | APPROVED | BD-09 |
 
+| DL-09 | 2026-12-24 | Sàn phí tăng sau khi có báo giá nguồn | Kiểm lại giá nguồn theo sàn mới hoặc chỉ dùng sàn mới cho giá đề xuất | Dùng sàn gốc đã chốt để xác thực báo giá nguồn. Giá đề xuất và giá accept phải qua sàn mới | Hai bên có thể thương lượng giá mới khi vòng báo giá đã đóng mà vẫn giữ nguồn hợp lệ | IMPLEMENTED | T02–T03, BD-09 |
+
 Khi có quyết định mới, thêm một dòng với ID mới, ngày, bối cảnh, vấn đề, các phương án, phương án chọn, lý do, đánh đổi, trạng thái và tệp/service. Tham chiếu BD tương ứng cho chính sách nghiệp vụ. Ghi bằng chứng khi đổi trạng thái phê duyệt và giữ nguyên lịch sử.
