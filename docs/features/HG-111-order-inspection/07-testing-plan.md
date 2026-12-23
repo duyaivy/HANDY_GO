@@ -1,6 +1,6 @@
 # HG-111 — Kế hoạch kiểm thử
 
-Trạng thái hiện tại: kế hoạch, chưa chạy test sản phẩm. Dùng Vitest backend và Web, Jest Mobile. Ưu tiên test bên cạnh source và suite PostgreSQL/Compose có sẵn. Chạy TDD với test fail đúng lý do rồi pass. Kiểm thử outage/ledger cần service thật hoặc harness tích hợp chạy đúng handler và database riêng. Mock-only không đủ cho nghiệm thu tiền.
+Kết quả đã chạy nằm ở [tracker](09-progress-tracker.md). Dùng Vitest backend và Web, Jest Mobile. Ưu tiên test bên cạnh source và suite PostgreSQL/Compose có sẵn. Chạy TDD với test fail đúng lý do rồi pass. Kiểm thử outage/ledger cần service thật hoặc harness tích hợp chạy đúng handler và database riêng. Mock-only không đủ cho nghiệm thu tiền.
 
 | TC | Dữ liệu/thao tác | Bằng chứng cần thấy | Task |
 | --- | --- | --- | --- |

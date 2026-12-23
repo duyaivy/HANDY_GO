@@ -4,21 +4,21 @@
 
 | Trường | Trạng thái |
 | --- | --- |
-| Current branch | `feature/HG-111_order_inspection` tại lúc chuẩn bị hồ sơ. Xác minh lại ở phiên mới. |
+| Current branch | `feature/HG-111_order_inspection`, theo dõi `origin/feature/HG-111_order_inspection`. |
 | Base commit | `ed394804b2053ccdcafcdaf179fd5dfd9046d51e` |
-| Latest relevant commit | Commit bàn giao tài liệu là commit chứa phiên bản này. Lấy SHA bằng `git log -1 --format=%H -- docs/features/HG-111-order-inspection`. Chưa có commit triển khai. |
-| Current phase | Đã lưu Phase 1, chờ duyệt kế hoạch và quyết định. |
-| Completed | Phân tích nguồn Phase 1 và chuẩn bị workflow. Không có task code verified. |
-| In progress | Không có task code được giao. T01 bị chặn bởi phê duyệt. |
-| Uncommitted changes | Mốc bàn giao chỉ gồm tài liệu HG-111. Dùng `git status --short --branch` để xác minh thay đổi chưa commit khi tiếp tục. |
-| Pending migrations | Chưa viết migration. Các migration dự kiến ở [05](05-database-migrations.md). Không có migration đã chạy. |
-| API/event contracts | Baseline và contract đề xuất ở [04](04-api-event-contracts.md). Chưa có contract mới trên runtime. |
-| Approved business decisions | Yêu cầu đầu vào ở [00](00-business-requirements.md). Chưa có BD-01–09 được duyệt chi tiết. |
+| Latest relevant commit | `6addb42db05fe4c2e15080a064a6d8b9a71fe9cd` chứa hồ sơ bàn giao. Diff từ baseline chỉ có tài liệu HG-111. |
+| Current phase | Phase 2. Catalog đạt nghiệm thu, Bidding chờ nghiệp vụ. |
+| Completed | Phase 1. T01 VERIFIED trên working tree với unit/HTTP Catalog và migration DB test. Xem [bằng chứng](09-progress-tracker.md#bằng-chứng-t01). |
+| In progress | Không có task đang triển khai. T02 BLOCKED. |
+| Uncommitted changes | Working tree trên `6addb42d` chứa code, test và migration Catalog T01, registry `backend/AGENTS.md` và tài liệu HG-111. Migration là tệp mới chưa tracked, index chưa stage. |
+| Pending migrations | `20261223160400_add_service_inspection_fee` đã apply và kiểm status trên PostgreSQL PGlite cô lập. Chưa apply lên môi trường phát hành. Xem [05](05-database-migrations.md). |
+| API/event contracts | T01 thêm `inspectionFee?: number` trên create/update và `inspectionFee: string \| null` ở read Service và pricing nội bộ. Order chưa consume trường mới, event payload giữ như baseline. Xem [04](04-api-event-contracts.md). |
+| Approved business decisions | Chủ feature đã duyệt triển khai và BD-08. Xem [bằng chứng](03-business-decisions.md). |
 | Unresolved decisions | Xem [03](03-business-decisions.md). Commission/release, valid inspection, cancel/fault/dispute, quyết định giá và phụ phí, legacy/rollout, pricing linearization. |
 | Known bugs và conflicts | Chưa có bug HG-111 được xác nhận bằng test. Baseline không hỗ trợ evidence/Extra Cost/dispute ở confirmed, hủy hiện có refund toàn phần theo điều kiện, settlement yêu cầu completed và tính commission. Xem [01](01-source-code-analysis.md). |
-| Failed tests | Chưa chạy suite sản phẩm. Không có kết quả fail/pass để kế thừa. |
-| Blocking issues | Duyệt triển khai, BD-08 cho T01, các BD liên quan trước task phụ thuộc. |
-| Exact next action | Kiểm Git và docs. Nếu quyền và BD-08 đã có bằng chứng, đánh dấu T01 IN_PROGRESS, đọc task T01 trong 06, viết test fee validation Catalog, chạy RED `cd backend && pnpm test apps/catalog-service`. Nếu chưa, giữ BLOCKED và đưa các quyết định cần phê duyệt. |
+| Failed tests | RED Catalog 17 fail đúng lý do thiếu tính năng. GREEN cuối Catalog 105 pass, 0 fail. Full backend 2.864 pass, 184 skip, 0 fail. Lệnh, môi trường và lint tại [tracker](09-progress-tracker.md#bằng-chứng-t01). |
+| Blocking issues | T02 chờ BD-07 và BD-09. T03 trở đi còn dependency theo plan. |
+| Exact next action | Xác nhận BD-07 cho draft tạo trước kích hoạt nhưng publish sau và BD-09 về mốc đọc Catalog khi accept cùng phiên bản/nội dung chính sách checkout. Ghi duyệt vào 03. Sau đó đánh dấu T02 IN_PROGRESS, đọc T02 và prompt Phase 2, viết test TC08/09/19 và chạy RED từ `backend/`: `pnpm test apps/bidding-service apps/order-service/src/booking-proposals apps/order-service/src/service-requests apps/order-service/src/internal`. |
 
 ## Lệnh kiểm trạng thái
 

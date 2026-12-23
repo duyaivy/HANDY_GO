@@ -4,7 +4,7 @@
 
 HANDY_GO bổ sung bước kiểm tra trước khi sửa để xác nhận tình trạng thực tế, giảm tranh chấp và trả công cho thợ khi khách dừng sửa sau một lần kiểm tra hợp lệ. Phí kiểm tra nằm trong giá đã thỏa thuận.
 
-**Hiện trạng.** Phân tích Phase 1 đã được lưu theo mã nguồn tại `ed394804`. Kế hoạch và contract là đề xuất triển khai. Chờ duyệt kế hoạch và các quyết định nghiệp vụ trong hồ sơ trước khi sửa code. Trạng thái sống nằm ở [tracker](09-progress-tracker.md) và [handoff](10-handoff-context.md).
+**Hiện trạng.** Phân tích Phase 1 đã được lưu theo mã nguồn tại `ed394804`. Chủ feature đã duyệt triển khai và BD-08. Từng task áp dụng các quyết định đã duyệt trong phạm vi của mình. Xem [tracker](09-progress-tracker.md) và [handoff](10-handoff-context.md).
 
 | Tài liệu | Nội dung |
 | --- | --- |

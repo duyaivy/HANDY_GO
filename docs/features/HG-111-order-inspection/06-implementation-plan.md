@@ -36,10 +36,10 @@
 
 **Interfaces:** DTO write `inspectionFee?: number`, pricing/public read `inspectionFee: string | null`, Catalog owner only.
 
-- [ ] Thêm test create/update `accepts_zero_whole_vnd_fee`, `rejects_negative_fractional_and_out_of_range_fee`, `keeps_fee_on_unrelated_patch` và quyền Admin.
-- [ ] Từ backend chạy `pnpm test apps/catalog-service`. RED phải thể hiện phí chưa được xử lý.
-- [ ] Thêm trường, SQL check, write validation, consistent read, cache invalidation và giá internal đọc trực tiếp. Giữ permission cũ.
-- [ ] Chạy lại `pnpm test apps/catalog-service` và migration/status Catalog tại DB test theo 05. GREEN gồm cả 0 và hàng legacy null. Ghi tracker/handoff.
+- [x] Thêm test create/update cho phí 0, phí sai, PATCH không gửi phí, xung đột cập nhật và quyền Admin.
+- [x] Chạy RED suite Catalog. Xem [tracker](09-progress-tracker.md) để biết lệnh Vitest tương đương và kết quả.
+- [x] Thêm trường, SQL check, write validation, consistent read, cache invalidation và giá internal đọc trực tiếp. Giữ permission cũ.
+- [x] Chạy GREEN Catalog và migration/status Catalog tại DB test. Xác minh phí 0 và hàng legacy null, ghi tracker/handoff.
 
 **Acceptance:** Admin cấu hình và đọc lại được phí, client cũ giữ hành vi. **Commit:** `feat(catalog): configure service inspection fees`.
 
