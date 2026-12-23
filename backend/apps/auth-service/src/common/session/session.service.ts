@@ -459,6 +459,15 @@ export class SessionService {
 
   /**
    * Revokes a session given a refresh token and immediately invalidates its cache entry.
+   *
+   * Consistency policy (HG-100):
+   * - PostgreSQL `refreshSession` is the single source of truth for session state.
+   * - A cryptographically verified refresh JWT (including one recently rotated due to
+   *   concurrent refresh/logout) revokes its `(id: sid, accountId: sub)` session in PostgreSQL
+   *   BEFORE any Redis revocation tombstone is written.
+   * - Redis invalidation is ONLY performed when PostgreSQL confirms the session is revoked
+   *   (either newly revoked by this call or already having `revokedAt !== null`), preventing
+   *   split-brain states between Redis tombstones, DB refresh rotation, and `chat-session`.
    */
   async revokeSession(refreshToken?: string): Promise<void> {
     if (!refreshToken) {
@@ -466,32 +475,136 @@ export class SessionService {
     }
     const hashed = this.tokenSigner.hashToken(refreshToken);
     const now = new Date();
+    const hasFindFirst = typeof this.db.refreshSession.findFirst === 'function';
 
-    const existingSession =
-      typeof this.db.refreshSession.findFirst === 'function'
-        ? await this.db.refreshSession.findFirst({
-            where: { refreshTokenHash: hashed },
-            select: { id: true, accountId: true },
-          })
-        : null;
+    const existingByHash = hasFindFirst
+      ? await this.db.refreshSession.findFirst({
+          where: { refreshTokenHash: hashed },
+          select: { id: true, accountId: true, revokedAt: true },
+        })
+      : null;
 
-    await this.db.refreshSession.updateMany({
+    const byHashResult = await this.db.refreshSession.updateMany({
       where: { refreshTokenHash: hashed, revokedAt: null },
       data: { revokedAt: now },
     });
 
-    let sessionId = existingSession?.id;
-    if (!sessionId && this.tokenVerifier && refreshToken.split('.').length === 3) {
-      try {
-        const verified = await this.tokenVerifier.verifyRefreshToken(refreshToken);
-        sessionId = verified.sid;
-      } catch {
-        // Keep logout idempotent when token is malformed, expired, or forged
+    // 1. Fast path: matched by current refreshTokenHash
+    if (existingByHash) {
+      if (byHashResult.count > 0 || existingByHash.revokedAt != null) {
+        await this.sessionRevocation?.invalidateSession(
+          existingByHash.id,
+          now.getTime(),
+        );
+        return;
       }
+
+      // Concurrent rotation or revocation occurred between findFirst and updateMany.
+      // Revoke the session by (id, accountId) in DB before touching Redis.
+      const byIdResult = await this.db.refreshSession.updateMany({
+        where: {
+          id: existingByHash.id,
+          accountId: existingByHash.accountId,
+          revokedAt: null,
+        },
+        data: { revokedAt: now },
+      });
+
+      if (byIdResult.count > 0) {
+        await this.sessionRevocation?.invalidateSession(
+          existingByHash.id,
+          now.getTime(),
+        );
+        return;
+      }
+
+      const alreadyRevoked = await this.db.refreshSession.findFirst({
+        where: {
+          id: existingByHash.id,
+          accountId: existingByHash.accountId,
+          revokedAt: { not: null },
+        },
+        select: { id: true },
+      });
+      if (alreadyRevoked) {
+        await this.sessionRevocation?.invalidateSession(
+          existingByHash.id,
+          now.getTime(),
+        );
+      }
+      return;
     }
 
-    if (sessionId) {
-      await this.sessionRevocation?.invalidateSession(sessionId, now.getTime());
+    // 2. Hash matched and was revoked in DB, even though findFirst was not available/stubbed
+    if (byHashResult.count > 0) {
+      if (this.tokenVerifier && refreshToken.split('.').length === 3) {
+        try {
+          const verified =
+            await this.tokenVerifier.verifyRefreshToken(refreshToken);
+          await this.sessionRevocation?.invalidateSession(
+            verified.sid,
+            now.getTime(),
+          );
+        } catch {
+          // Non-JWT legacy token already revoked in DB
+        }
+      }
+      return;
+    }
+
+    // 3. Hash not found (e.g., refresh token was already rotated or concurrent refresh won).
+    //    Verify refresh JWT cryptographically and revoke (id: sid, accountId: sub) in DB FIRST.
+    if (!this.tokenVerifier || refreshToken.split('.').length !== 3) {
+      return;
+    }
+
+    let verifiedSid: string;
+    let verifiedAccountId: string;
+    try {
+      const verified =
+        await this.tokenVerifier.verifyRefreshToken(refreshToken);
+      verifiedSid = verified.sid;
+      verifiedAccountId = verified.sub;
+    } catch {
+      // Keep logout idempotent when token is malformed, expired, or forged
+      return;
+    }
+
+    const bySidResult = await this.db.refreshSession.updateMany({
+      where: {
+        id: verifiedSid,
+        accountId: verifiedAccountId,
+        revokedAt: null,
+      },
+      data: { revokedAt: now },
+    });
+
+    if (bySidResult.count > 0) {
+      await this.sessionRevocation?.invalidateSession(
+        verifiedSid,
+        now.getTime(),
+      );
+      return;
+    }
+
+    // 4. Idempotent logout: only invalidate Redis if DB confirms the session exists and is
+    //    already revoked. Never write a Redis tombstone when DB has no revoked record.
+    if (hasFindFirst) {
+      const alreadyRevoked = await this.db.refreshSession.findFirst({
+        where: {
+          id: verifiedSid,
+          accountId: verifiedAccountId,
+          revokedAt: { not: null },
+        },
+        select: { id: true },
+      });
+
+      if (alreadyRevoked) {
+        await this.sessionRevocation?.invalidateSession(
+          verifiedSid,
+          now.getTime(),
+        );
+      }
     }
   }
 

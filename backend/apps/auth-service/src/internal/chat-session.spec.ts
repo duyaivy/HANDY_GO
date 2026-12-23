@@ -107,6 +107,7 @@ describe('chat session introspection & Message Service compatibility (HG-100 Tas
             if (where.id && row.id !== where.id) continue;
             if (where.accountId && row.accountId !== where.accountId) continue;
             if (where.revokedAt === null && row.revokedAt !== null) continue;
+            if (where.revokedAt?.not === null && row.revokedAt === null) continue;
             if (where.expiresAt?.gt && !(row.expiresAt > where.expiresAt.gt)) continue;
             if (where.createdAt?.gt && !(row.createdAt > where.createdAt.gt)) continue;
             if (where.account?.userId && row.account.userId !== where.account.userId) continue;
@@ -123,6 +124,7 @@ describe('chat session introspection & Message Service compatibility (HG-100 Tas
         updateMany: vi.fn(async ({ where, data }: any) => {
           let count = 0;
           for (const row of rows.values()) {
+            if (where.id && row.id !== where.id) continue;
             if (where.refreshTokenHash && row.refreshTokenHash !== where.refreshTokenHash) continue;
             if (where.accountId && row.accountId !== where.accountId) continue;
             if (where.revokedAt === null && row.revokedAt !== null) continue;
@@ -145,8 +147,9 @@ describe('chat session introspection & Message Service compatibility (HG-100 Tas
       true,
     );
 
-    // 2. Logout session A -> inspectChatSession returns { active: false } for A, { active: true } for B
+    // 2. Logout session A using a rotated refresh token -> DB revokes SID A, inspectChatSession returns { active: false } for A, { active: true } for B
     trust.confirmUserStatus.mockClear();
+    rows.get(ids.sid)!.refreshTokenHash = signer.hashToken('rotated-refresh-token-v2');
     await service.revokeSession(refreshA);
     expect(await service.inspectChatSession(ids)).toEqual({ active: false });
     expect(trust.confirmUserStatus).not.toHaveBeenCalled();

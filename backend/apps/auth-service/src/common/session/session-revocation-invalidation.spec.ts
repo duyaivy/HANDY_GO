@@ -79,6 +79,7 @@ describe('SessionService + SessionRevocationService Redis invalidation (HG-100 T
             if (where.id && row.id !== where.id) continue;
             if (where.accountId && row.accountId !== where.accountId) continue;
             if (where.revokedAt === null && row.revokedAt !== null) continue;
+            if (where.revokedAt?.not === null && row.revokedAt === null) continue;
             if (where.expiresAt?.gt && !(row.expiresAt > where.expiresAt.gt)) continue;
             if (where.createdAt?.gt && !(row.createdAt > where.createdAt.gt)) continue;
             if (where.account?.userId && row.account.userId !== where.account.userId) continue;
@@ -104,12 +105,15 @@ describe('SessionService + SessionRevocationService Redis invalidation (HG-100 T
         updateMany: vi.fn(async ({ where, data }: any) => {
           let count = 0;
           for (const row of dbSessions.values()) {
+            if (where.id && row.id !== where.id) continue;
             if (where.refreshTokenHash && row.refreshTokenHash !== where.refreshTokenHash) {
               continue;
             }
             if (where.accountId && row.accountId !== where.accountId) continue;
             if (where.revokedAt === null && row.revokedAt !== null) continue;
             if (data.revokedAt) row.revokedAt = data.revokedAt;
+            if (data.refreshTokenHash) row.refreshTokenHash = data.refreshTokenHash;
+            if (data.expiresAt) row.expiresAt = data.expiresAt;
             count++;
           }
           return { count };
@@ -428,26 +432,258 @@ describe('SessionService + SessionRevocationService Redis invalidation (HG-100 T
     ).toEqual({ active: false });
   });
 
-  it('revokeSession falls back to cryptographically verified refresh JWT sid when DB hash is absent, and ignores forged JWTs', async () => {
-    const validRefreshJwt = await tokenSigner.signRefreshToken({
-      accountId: ACCOUNT_ID,
+  it('revokeSession with a rotated refresh token revokes (sid, accountId) in DB before invalidating Redis, keeping all flows consistent', async () => {
+    const refreshV1 = await seedActiveSession(SID_A);
+    await seedActiveSession(SID_B);
+
+    // Prepare account mock for rotateSession and inspectChatSession
+    const accountRecord = {
+      id: ACCOUNT_ID,
       userId: USER_ID,
-      sessionId: SID_A,
-    });
-    // DB has no matching hash row (e.g. already rotated)
-    await sessionService.revokeSession(validRefreshJwt);
+      phone: '+84912345678',
+      email: 'user@example.com',
+      status: 'active',
+      emailVerifiedAt: new Date(),
+      roles: [
+        {
+          role: {
+            code: 'CUSTOMER',
+            name: 'Customer',
+            permissionRoles: [{ permission: { code: 'auth:me' } }],
+          },
+        },
+      ],
+    };
+    dbMock.account.findUnique.mockResolvedValue(accountRecord);
+    (dbSessions.get(SID_A)!.account as any).roles = accountRecord.roles;
+    (dbSessions.get(SID_B)!.account as any).roles = accountRecord.roles;
+
+    // 1. Rotate session A: DB now holds hash(v2), no longer hash(v1)
+    const rotated = await sessionService.rotateSession(refreshV1);
+    expect(rotated.refreshToken).not.toBe(refreshV1);
+    expect(dbSessions.get(SID_A)!.refreshTokenHash).toBe(
+      tokenSigner.hashToken(rotated.refreshToken),
+    );
+
+    // Warm Redis active cache for both SID_A and SID_B
+    expect(
+      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
+    ).toEqual({ active: true, source: 'authority' });
+    expect(
+      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
+    ).toEqual({ active: true, source: 'authority' });
+
+    // 2. Logout using the OLD rotated refresh token v1 -> MUST revoke SID_A in PostgreSQL FIRST, then Redis
+    await sessionService.revokeSession(refreshV1);
+
+    // PostgreSQL row is revoked
+    expect(dbSessions.get(SID_A)!.revokedAt).not.toBeNull();
+    // inspectAccessSession (authority) says inactive
+    expect(
+      await sessionService.inspectAccessSession({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
+    ).toEqual({ active: false });
+    // inspectChatSession (message-service DB path) says inactive
+    expect(
+      await sessionService.inspectChatSession({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
+    ).toEqual({ active: false });
+    // SessionRevocationService (Redis online) says revoked
     expect(
       await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
     ).toEqual({ active: false, reason: 'SESSION_REVOKED', source: 'redis_revoked' });
+    // Rotating the newer v2 token MUST fail with 401
+    await expect(sessionService.rotateSession(rotated.refreshToken)).rejects.toThrow(
+      'Refresh token không hợp lệ hoặc đã hết hạn',
+    );
+    // Redis unavailable fallback ALSO agrees SID_A is inactive
+    const origGet = redis.get.getMockImplementation()!;
+    redis.get.mockImplementation(async () => {
+      throw new Error('ECONNREFUSED');
+    });
+    expect(
+      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
+    ).toEqual({ active: false, reason: 'SESSION_INACTIVE', source: 'authority' });
+    redis.get.mockImplementation(origGet);
+
+    // Device B (SID_B) remains completely unaffected in DB & Redis
+    expect(dbSessions.get(SID_B)!.revokedAt).toBeNull();
+    expect(
+      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
+    ).toEqual({ active: true, source: 'redis_cache' });
+
+    // 3. Idempotent repeat logout with v1 after Redis cache flush re-populates tombstone because DB confirms revokedAt != null
+    redis.map.clear();
+    await sessionService.revokeSession(refreshV1);
+    expect(redis.map.has(`auth:session:revoked:${SID_A}`)).toBe(true);
+  });
+
+  it('revokeSession does NOT write a Redis tombstone when DB has no revoked record for a signed JWT (orphan or wrong accountId), and ignores forged JWTs', async () => {
+    const orphanSid = '77777777-7777-4777-8777-777777777777';
+    const orphanRefreshJwt = await tokenSigner.signRefreshToken({
+      accountId: ACCOUNT_ID,
+      userId: USER_ID,
+      sessionId: orphanSid,
+    });
+
+    // DB has no row for orphanSid -> MUST NOT write tombstone in Redis
+    await sessionService.revokeSession(orphanRefreshJwt);
+    expect(redis.map.has(`auth:session:revoked:${orphanSid}`)).toBe(false);
+
+    // Signed refresh JWT with mismatched accountId cannot revoke SID_B in DB or Redis
+    await seedActiveSession(SID_B);
+    const wrongAccountJwt = await tokenSigner.signRefreshToken({
+      accountId: '88888888-8888-4888-8888-888888888888',
+      userId: USER_ID,
+      sessionId: SID_B,
+    });
+    await sessionService.revokeSession(wrongAccountJwt);
+    expect(dbSessions.get(SID_B)!.revokedAt).toBeNull();
+    expect(redis.map.has(`auth:session:revoked:${SID_B}`)).toBe(false);
+    expect(
+      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
+    ).toEqual({ active: true, source: 'authority' });
 
     // Forged / malformed JWT does not throw and does not taint SID_B
-    await seedActiveSession(SID_B);
     await expect(
       sessionService.revokeSession('eyJhbGciOiJSUzI1NiJ9.eyJzaWQiOiI0NDQ0NDQ0NC00NDQ0LTQ0NDQtODQ0NC00NDQ0NDQ0NDQ0NDQifQ.forged'),
     ).resolves.toBeUndefined();
     expect(
       await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
+    ).toEqual({ active: true, source: 'redis_cache' });
+  });
+
+  it('handles concurrent rotateSession + revokeSession races (both interleavings) and Redis unavailability consistently', async () => {
+    const accountRecord = {
+      id: ACCOUNT_ID,
+      userId: USER_ID,
+      phone: '+84912345678',
+      email: 'user@example.com',
+      status: 'active',
+      emailVerifiedAt: new Date(),
+      roles: [
+        {
+          role: {
+            code: 'CUSTOMER',
+            name: 'Customer',
+            permissionRoles: [{ permission: { code: 'auth:me' } }],
+          },
+        },
+      ],
+    };
+    dbMock.account.findUnique.mockResolvedValue(accountRecord);
+
+    // Interleaving A: revokeSession finds active hash(v1), THEN concurrent rotateSession commits hash(v2)
+    // right before revokeSession's first updateMany -> revokeSession must still revoke (sid, accountId) in DB!
+    const refreshA1 = await seedActiveSession(SID_A);
+    (dbSessions.get(SID_A)!.account as any).roles = accountRecord.roles;
+    await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A });
+
+    const origFindFirst = dbMock.refreshSession.findFirst.getMockImplementation()!;
+    let injectedMidRace = false;
+    dbMock.refreshSession.findFirst.mockImplementation(async (args: any) => {
+      const res = await origFindFirst(args);
+      if (!injectedMidRace && args.where?.refreshTokenHash === tokenSigner.hashToken(refreshA1) && res) {
+        injectedMidRace = true;
+        // Simulate concurrent rotateSession swapping hash(v1) -> hash(v2) before revokeSession's updateMany
+        const row = dbSessions.get(SID_A)!;
+        row.refreshTokenHash = tokenSigner.hashToken('rotated-v2-concurrent');
+      }
+      return res;
+    });
+
+    await sessionService.revokeSession(refreshA1);
+    dbMock.refreshSession.findFirst.mockImplementation(origFindFirst);
+
+    expect(dbSessions.get(SID_A)!.revokedAt).not.toBeNull();
+    expect(
+      await sessionService.inspectAccessSession({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
+    ).toEqual({ active: false });
+    expect(
+      await sessionService.inspectChatSession({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
+    ).toEqual({ active: false });
+    expect(
+      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
+    ).toEqual({ active: false, reason: 'SESSION_REVOKED', source: 'redis_revoked' });
+
+    // Interleaving B: rotateSession reads active session, THEN revokeSession commits revocation
+    // before rotateSession executes its CAS updateMany -> rotateSession rejects with 401!
+    const refreshB1 = await seedActiveSession(SID_B);
+    (dbSessions.get(SID_B)!.account as any).roles = accountRecord.roles;
+    const origAccountFind = dbMock.account.findUnique.getMockImplementation()!;
+    let triggeredLogoutDuringRotate = false;
+    dbMock.account.findUnique.mockImplementation(async (args: any) => {
+      const acc = await origAccountFind(args);
+      if (!triggeredLogoutDuringRotate) {
+        triggeredLogoutDuringRotate = true;
+        await sessionService.revokeSession(refreshB1);
+      }
+      return acc;
+    });
+
+    await expect(sessionService.rotateSession(refreshB1)).rejects.toThrow(
+      'Refresh token đã được sử dụng hoặc bị thu hồi',
+    );
+    dbMock.account.findUnique.mockImplementation(origAccountFind);
+
+    expect(dbSessions.get(SID_B)!.revokedAt).not.toBeNull();
+    expect(
+      await sessionService.inspectAccessSession({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
+    ).toEqual({ active: false });
+    expect(
+      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
+    ).toEqual({ active: false, reason: 'SESSION_REVOKED', source: 'redis_revoked' });
+
+    // Interleaving C: logout with rotated token while Redis is unavailable, then Redis recovers
+    const sidC = '99999999-9999-4999-8999-999999999999';
+    const refreshC1 = await seedActiveSession(sidC);
+    (dbSessions.get(sidC)!.account as any).roles = accountRecord.roles;
+    const rotatedC = await sessionService.rotateSession(refreshC1);
+
+    // Warm Redis active cache for sidC
+    expect(
+      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: sidC }),
     ).toEqual({ active: true, source: 'authority' });
+    expect(
+      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: sidC }),
+    ).toEqual({ active: true, source: 'redis_cache' });
+
+    // Redis goes down during logout with rotated refreshC1
+    const origGet = redis.get.getMockImplementation()!;
+    const origSet = redis.set.getMockImplementation()!;
+    const origDel = redis.del.getMockImplementation()!;
+    redis.get.mockImplementation(async () => {
+      throw new Error('Redis is not connected');
+    });
+    redis.set.mockImplementation(async () => {
+      throw new Error('Redis is not connected');
+    });
+    redis.del.mockImplementation(async () => {
+      throw new Error('Redis is not connected');
+    });
+
+    await sessionService.revokeSession(refreshC1);
+
+    // While Redis is down: DB, chat-session, rotateSession(v2), and isSessionActive all agree: REVOKED
+    expect(dbSessions.get(sidC)!.revokedAt).not.toBeNull();
+    expect(
+      await sessionService.inspectChatSession({ accountId: ACCOUNT_ID, userId: USER_ID, sid: sidC }),
+    ).toEqual({ active: false });
+    await expect(sessionService.rotateSession(rotatedC.refreshToken)).rejects.toThrow(
+      'Refresh token không hợp lệ hoặc đã hết hạn',
+    );
+    expect(
+      (await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: sidC })).active,
+    ).toBe(false);
+
+    // Redis recovers (stale active:{sidC} still in memory!) -> STILL rejected, never stale cache hit
+    redis.get.mockImplementation(origGet);
+    redis.set.mockImplementation(origSet);
+    redis.del.mockImplementation(origDel);
+
+    expect(
+      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: sidC }),
+    ).toEqual({ active: false, reason: 'SESSION_REVOKED', source: 'redis_revoked' });
+    expect(redis.map.has(`auth:session:active:${sidC}`)).toBe(false);
+    revocationService.onModuleDestroy();
   });
 
   it('logout and changePassword do not lose revocation state when Redis write/del fails and Redis later recovers with warm cache', async () => {

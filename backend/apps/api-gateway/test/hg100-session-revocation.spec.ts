@@ -274,6 +274,7 @@ describe('HG-100 Acceptance Suite (Real HTTP Auth -> Gateway & JwtAuthGuard + Sh
             if (where.id && row.id !== where.id) continue;
             if (where.accountId && row.accountId !== where.accountId) continue;
             if (where.revokedAt === null && row.revokedAt !== null) continue;
+            if (where.revokedAt?.not === null && row.revokedAt === null) continue;
             if (where.expiresAt?.gt && !(row.expiresAt > where.expiresAt.gt)) continue;
             if (where.createdAt?.gt && !(row.createdAt > where.createdAt.gt)) continue;
             if (where.account?.userId && row.account.userId !== where.account.userId) continue;
@@ -294,10 +295,13 @@ describe('HG-100 Acceptance Suite (Real HTTP Auth -> Gateway & JwtAuthGuard + Sh
         updateMany: vi.fn(async ({ where, data }: any) => {
           let count = 0;
           for (const row of dbSessions.values()) {
+            if (where.id && row.id !== where.id) continue;
             if (where.refreshTokenHash && row.refreshTokenHash !== where.refreshTokenHash) continue;
             if (where.accountId && row.accountId !== where.accountId) continue;
             if (where.revokedAt === null && row.revokedAt !== null) continue;
             if (data.revokedAt) row.revokedAt = data.revokedAt;
+            if (data.refreshTokenHash) row.refreshTokenHash = data.refreshTokenHash;
+            if (data.expiresAt) row.expiresAt = data.expiresAt;
             count++;
           }
           return { count };
@@ -674,6 +678,71 @@ describe('HG-100 Acceptance Suite (Real HTTP Auth -> Gateway & JwtAuthGuard + Sh
       .get('/api/v1/direct/payments/me')
       .set('Authorization', `Bearer ${session.accessToken}`);
     expect(directAfterRecovery.status).toBe(401);
+  });
+
+  it('Logout with a rotated refresh token revokes DB and Redis consistently across Gateway, JwtAuthGuard, chat-session, and Redis-down fallback', async () => {
+    const initial = await sessionService.createSession(mockAccount, '127.0.0.1');
+    const rotated = await sessionService.rotateSession(initial.refreshToken, '127.0.0.1');
+    const payload = JSON.parse(
+      Buffer.from(rotated.accessToken.split('.')[1], 'base64url').toString(),
+    );
+
+    // Warm Redis cache with rotated session's access token
+    expect(
+      (
+        await request(gatewayApp.getHttpServer())
+          .get('/api/v1/wallets/me')
+          .set('Authorization', `Bearer ${rotated.accessToken}`)
+      ).status,
+    ).toBe(200);
+
+    // Logout using the previously rotated refresh token (initial.refreshToken)
+    await loginFlow.logout({ refreshToken: initial.refreshToken });
+
+    // 1. Gateway (Redis online) rejects rotated access token
+    expect(
+      (
+        await request(gatewayApp.getHttpServer())
+          .get('/api/v1/wallets/me')
+          .set('Authorization', `Bearer ${rotated.accessToken}`)
+      ).status,
+    ).toBe(401);
+
+    // 2. Direct downstream JwtAuthGuard rejects rotated access token
+    expect(
+      (
+        await request(downstreamApp.getHttpServer())
+          .get('/api/v1/direct/payments/me')
+          .set('Authorization', `Bearer ${rotated.accessToken}`)
+      ).status,
+    ).toBe(401);
+
+    // 3. Message Service chat-session (PostgreSQL source of truth) agrees session is inactive
+    const chatRes = await request(authApp.getHttpServer())
+      .post('/api/v1/internal/auth/chat-session')
+      .set('x-internal-secret', INTERNAL_SECRET)
+      .send({
+        accountId: payload.sub,
+        userId: payload.userId,
+        sid: payload.sid,
+      });
+    expect(chatRes.status).toBe(200);
+    expect(chatRes.body.data).toEqual({ active: false });
+
+    // 4. Gateway with Redis unavailable (HTTP fallback to PostgreSQL) ALSO rejects with 401
+    sharedRedis.setFailAll(true);
+    expect(
+      (
+        await request(gatewayApp.getHttpServer())
+          .get('/api/v1/wallets/me')
+          .set('Authorization', `Bearer ${rotated.accessToken}`)
+      ).status,
+    ).toBe(401);
+
+    // 5. Refreshing with rotated.refreshToken is rejected
+    await expect(
+      sessionService.rotateSession(rotated.refreshToken, '127.0.0.1'),
+    ).rejects.toThrow('Refresh token không hợp lệ hoặc đã hết hạn');
   });
 
   it('TC-07 (Message Service HTTP contract): POST /api/v1/internal/auth/chat-session stays active before logout and returns active:false after logout', async () => {
