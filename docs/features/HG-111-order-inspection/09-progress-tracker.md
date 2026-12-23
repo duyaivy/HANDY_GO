@@ -15,7 +15,7 @@
 | Phase | Status | Tasks | Việc tiếp theo |
 | --- | --- | --- | --- |
 | 1 · Analysis and Design | COMPLETED | Phân tích tĩnh và hồ sơ | Chủ feature duyệt plan và BD còn mở. Không có test sản phẩm cho scope hồ sơ. |
-| 2 · Catalog và Bidding | BLOCKED | T01–T02 | T01 đã xác minh. T02 chờ BD-07 và BD-09. |
+| 2 · Catalog và Bidding | VERIFIED | T01–T02 | Hai task đã qua nghiệm thu phạm vi phase. |
 | 3 · Order Inspection | NOT_STARTED | T03–T06 | Sau Catalog/Bidding và BD liên quan. |
 | 4 · Payment và Wallet | NOT_STARTED | T07–T08 | Sau disposition contract và duyệt tài chính. |
 | 5 · Mobile, Admin, Notification | NOT_STARTED | T09–T10 | Sau contract tương ứng. |
@@ -30,8 +30,8 @@ Ký hiệu `—` là chưa có dữ liệu. Nhánh `HG-111 local` dưới đây 
 
 | Task | Status | Dependency | Assignee | Branch | Commit | PR | Test command | Result | Còn lại | Next action | Last updated |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| T01 | VERIFIED | Duyệt triển khai và BD-08 đã APPROVED | Codex | HG-111 local | Working tree trên `6addb42d` | — | `./node_modules/.bin/vitest run apps/catalog-service`, Prisma migrate deploy/status | 105 pass, 0 fail, 0 skip. Migration DB test đạt. | Commit local chưa tạo | Chờ BD-07 và BD-09 cho T02 | 2026-12-23 |
-| T02 | BLOCKED | BD-07, BD-09 | — | HG-111 local | — | — | — | Chưa chạy | Chủ feature duyệt hai BD | Khi đủ điều kiện, mở T02 và chạy RED Bidding/Order | 2026-12-23 |
+| T01 | VERIFIED | Duyệt triển khai và BD-08 đã APPROVED | Codex | HG-111 local | `87223e35` | — | `./node_modules/.bin/vitest run apps/catalog-service`, Prisma migrate deploy/status | 105 pass, 0 fail, 0 skip. Migration DB test đạt. | — | Chuyển sang T02 | 2026-12-23 |
+| T02 | VERIFIED | T01 VERIFIED, BD-07–09 APPROVED | Codex | HG-111 local | Commit checkpoint T02 | — | Suite Bidding và Order liên quan, Prisma deploy/status Order | 464 pass, 12 skip, 0 fail. Migration trên PGlite đạt. | Phần accept TC08/09/19 thuộc T03 | Mở T03 cho snapshot và kiểm tra khi accept | 2026-12-23 |
 | T03 | NOT_STARTED | T02, BD-07–09 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Mở task snapshot/ack | 2026-12-23 |
 | T04 | NOT_STARTED | T03, BD-02 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Mở task report/evidence | 2026-12-23 |
 | T05 | NOT_STARTED | T04, BD-02/04/05 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Mở task decision/extra | 2026-12-23 |
@@ -63,3 +63,13 @@ Codex xác minh ngày 2026-12-23 trên working tree của nhánh `feature/HG-111
 - Migration: `./node_modules/.bin/prisma generate --schema=apps/catalog-service/prisma/schema.prisma` thành công. Chạy `./node_modules/.bin/prisma migrate deploy` và `migrate status` với `--schema=apps/catalog-service/prisma/schema.prisma --config=apps/catalog-service/prisma.config.ts` trên PostgreSQL PGlite 0.4.3 cô lập trong bộ nhớ. Nạp bốn migration cũ và một hàng legacy trước khi apply migration T01. Hàng cũ giữ null. Ghi 0, 50000, 9999999999 thành công. Ghi số âm, phần lẻ dưới một xu, vượt trần, NaN và Infinity bị CHECK từ chối với SQLSTATE 23514. Deploy lại không còn pending và status báo schema up to date.
 - `./node_modules/.bin/tsc --noEmit -p tsconfig.build.json`, `./node_modules/.bin/tsc --noEmit -p tsconfig.prisma.json` và `./node_modules/.bin/oxlint apps/catalog-service/` đều exit 0. Lint backend đầy đủ exit 0, có 10 cảnh báo ở Message và User Trust ngoài diff T01. `git diff --check` đạt.
 - Review độc lập theo Superpowers không ghi nhận lỗi chặn. Hai lưu ý khi rollout là CHECK xác thực khi ALTER có thể quét bảng và cache chi tiết danh mục cũ có thể thiếu trường trong service lồng nhau đến khi hết TTL hoặc bị invalidation. Pricing internal và API Service thuộc contract T01 dùng đường đọc mới.
+
+## Bằng chứng T02
+
+Codex xác minh ngày 2026-12-23 trên nhánh `feature/HG-111_order_inspection`, từ base `87223e356c8909d50d420efff0ed1fc0fc334baa`. Chủ feature đã xác nhận T01 và duyệt BD-07/09. Các lệnh chạy từ `backend/`.
+
+- RED `./node_modules/.bin/vitest run apps/bidding-service apps/order-service/src/booking-proposals apps/order-service/src/service-requests apps/order-service/src/internal`: 13 fail, 445 pass, 12 skip. Lỗi xác nhận thiếu marker publish, fee parser và sàn mới. GREEN cuối bằng cùng lệnh: 36 suite, 464 pass, 12 skip, 0 fail. Test chặn dưới sàn, chấp nhận giá bằng sàn trên proposal, phân biệt phí 0/null, kiểm contract thiếu hoặc lệch, giữ lịch sử giá và vẫn cho thương lượng lại hợp lệ.
+- `./node_modules/.bin/prisma generate --schema=apps/order-service/prisma/schema.prisma` đạt. Chạy `./node_modules/.bin/prisma migrate deploy` và `migrate status` với `--schema=apps/order-service/prisma/schema.prisma --config=apps/order-service/prisma/prisma.config.ts` trên PostgreSQL PGlite 0.4.3 cô lập. Đã nạp 13 migration cũ và thêm fixture request đã publish, apply `20261223161600_add_request_inspection_policy`, kiểm fixture giữ marker null và cột nhận `inspection-v1`, migrate lại không pending và status up to date. Đây là bằng chứng PGlite, chưa chạy trên PostgreSQL production.
+- `./node_modules/.bin/tsc --noEmit -p tsconfig.build.json`, `./node_modules/.bin/tsc --noEmit -p tsconfig.prisma.json`, `./node_modules/.bin/oxlint apps/order-service/ apps/bidding-service/` và `git diff --check` đạt. Lần này chạy test tập trung theo yêu cầu.
+- Review độc lập phát hiện hai điểm, đều đã có RED riêng rồi GREEN. Giữ sàn gốc cho việc xác thực báo giá nguồn, dùng phí mới cho giá đề xuất đã thương lượng. Draft cũ có giá tham khảo tối đa dưới sàn nhận 409 để xem lại. Luồng tạo draft hoặc lưu lại service/description cập nhật giá tham khảo và trả lại dải mới, kể cả khi phí cao hơn toàn bộ dải cũ.
+- Marker phiên bản `inspection-v1` chỉ ghi lúc publish khi `ORDER_INSPECTION_ENABLED=true` và phí khác null. Chưa kích hoạt production. Recommendation được tạo từ request đã publish ở Matching và không mang giá. Order kiểm lại nguồn recommendation và sàn của agreedPrice khi tạo proposal.

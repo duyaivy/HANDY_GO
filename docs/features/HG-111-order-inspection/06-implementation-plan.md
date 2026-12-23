@@ -48,12 +48,12 @@
 
 **Files:** Sửa `backend/apps/order-service/prisma/schema.prisma`, `backend/apps/order-service/src/service-requests/services/catalog-pricing.client.ts`, `backend/apps/order-service/src/service-requests/service-requests.service.ts`, `backend/apps/order-service/src/service-requests/dto/service-request-response.dto.ts`, `backend/apps/order-service/src/internal/internal-order.service.ts`, `backend/apps/order-service/src/internal/dto/bidding-eligibility-response.dto.ts`, `backend/apps/order-service/src/booking-proposals/booking-proposals.service.ts`, `backend/apps/bidding-service/src/bids/services/request-eligibility-verifier.service.ts`, `backend/apps/bidding-service/src/bids/bids.service.ts`, và `backend/apps/bidding-service/src/bids/bids.service.spec.ts`. Tạo `backend/apps/order-service/prisma/migrations/<timestamp>_add_request_inspection_policy/migration.sql`.
 
-**Interfaces:** Tiêu thụ pricing T01. Eligibility trả marker và effective minimum theo 04. CatalogPricingClient đọc `getServicePricing(serviceId)` và chuyển phí từ chuỗi Catalog sang số VND đã xác thực cho eligibility. Activation production off theo BD-08 cho đến khi có quyền phát hành. Các test bật policy trong môi trường cô lập.
+**Interfaces:** Tiêu thụ pricing T01. Eligibility trả marker và effective minimum theo 04. CatalogPricingClient đọc `getServicePricing(serviceId)` và chuyển phí từ chuỗi Catalog sang số VND đã xác thực cho eligibility. Dùng `ORDER_INSPECTION_ENABLED=true` để bật publish trên stack test. Giữ cấu hình production tắt theo BD-08 cho đến khi được phép phát hành. Các test bật policy trong môi trường cô lập.
 
-- [ ] Thêm test TC08–09, TC19 ở bid submit/revise và proposal, gồm recommendation, fee 0, legacy, missing field khi enabled và lại phát hành draft.
-- [ ] Từ backend chạy `pnpm test apps/bidding-service apps/order-service/src/booking-proposals apps/order-service/src/service-requests apps/order-service/src/internal`. RED tại sàn mới.
-- [ ] Ghi marker lúc publish, lấy floor bằng `max` ở read phục vụ bid/proposal, phân biệt null/0 và fail closed khi pricing lỗi. Giữ sàn snapshot gốc và check deadline hiện hành.
-- [ ] Chạy lại command và migration/status Order trên DB test. GREEN: dưới sàn bị chặn, bằng sàn được phép nếu các guard khác đạt. Ghi tracker/handoff.
+- [x] Kiểm TC08–09, TC19 tại phạm vi bid/revise và proposal, gồm recommendation, fee 0, legacy, pricing thiếu và publish draft cũ. Phần accept Order thuộc T03.
+- [x] Chạy RED Bidding và Order theo phạm vi trên bằng Vitest đã cài. Xem tracker.
+- [x] Ghi marker lúc publish, lấy floor bằng `max` ở read phục vụ bid/proposal, phân biệt null/0 và fail closed khi pricing lỗi. Giữ sàn snapshot gốc và check deadline hiện hành.
+- [x] Chạy lại command và migration/status Order trên DB test. GREEN: dưới sàn bị chặn, bằng sàn được phép nếu các guard khác đạt. Ghi tracker/handoff.
 
 **Acceptance:** Hai hướng báo giá, revision và cả proposal dùng cùng quy tắc backend. **Commit:** `feat(bidding): enforce inspection fee floors`.
 

@@ -1,5 +1,6 @@
 import { HttpStatus, Injectable, Logger, Optional } from '@nestjs/common';
-import { AppException } from '@app/common';
+import { AppException, isWholeVndAmount } from '@app/common';
+import { ConfigService } from '@app/config';
 import {
   BookingProposalStatus,
   RequestStatus,
@@ -20,7 +21,7 @@ import {
 import { UpdateServiceRequestDto } from './dto/update-service-request.dto.js';
 import { QueryServiceRequestDto } from './dto/query-service-request.dto.js';
 import { PricingEstimatorService } from './services/pricing-estimator.service.js';
-import { CatalogPricingClient } from './services/catalog-pricing.client.js';
+import { CatalogPricingClient, INSPECTION_POLICY_VERSION, type CatalogServicePricing } from './services/catalog-pricing.client.js';
 
 @Injectable()
 export class ServiceRequestsService {
@@ -32,7 +33,12 @@ export class ServiceRequestsService {
     @Optional()
     private readonly pricingEstimator?: PricingEstimatorService,
     private readonly catalogPricing?: CatalogPricingClient,
+    private readonly config?: ConfigService,
   ) { }
+
+  private get isInspectionEnabled(): boolean {
+    return this.config?.get('ORDER_INSPECTION_ENABLED') === 'true';
+  }
 
   /**
    * Authoritative server-side reference price resolution (HG96-REM-01, HG96-REM-04).
@@ -47,6 +53,7 @@ export class ServiceRequestsService {
   ): Promise<{ min: number; max: number }> {
     let resolvedMin: number | undefined;
     let resolvedMax: number | undefined;
+    let catalogPrices: CatalogServicePricing | null = null;
 
     // 1. Authoritative server-side resolution via PricingEstimatorService (HG96-REM-01)
     if (serviceId) {
@@ -75,21 +82,16 @@ export class ServiceRequestsService {
       }
 
       // 2. Catalog internal API fallback when PricingEstimatorService is unavailable
-      if (
-        (resolvedMin === undefined ||
-          resolvedMax === undefined ||
-          !Number.isFinite(resolvedMin) ||
-          !Number.isFinite(resolvedMax) ||
-          resolvedMin <= 0 ||
-          resolvedMin >= resolvedMax) &&
-        this.catalogPricing
-      ) {
+      const hasValidEstimate = resolvedMin !== undefined && resolvedMax !== undefined &&
+        Number.isFinite(resolvedMin) && Number.isFinite(resolvedMax) &&
+        resolvedMin > 0 && resolvedMin < resolvedMax;
+      if ((this.isInspectionEnabled || !hasValidEstimate) && this.catalogPricing) {
         try {
-          const pricing = await this.catalogPricing.getServicePricing(serviceId);
-          if (pricing) {
-            const bMin = pricing.basePriceMin != null ? Number(pricing.basePriceMin) : undefined;
-            const bMax = pricing.basePriceMax != null ? Number(pricing.basePriceMax) : undefined;
-            if (bMin !== undefined && bMax !== undefined && bMin > 0 && bMin < bMax) {
+          catalogPrices = await this.catalogPricing.getServicePricing(serviceId);
+          if (catalogPrices && !hasValidEstimate) {
+            const bMin = Number(catalogPrices.basePriceMin);
+            const bMax = Number(catalogPrices.basePriceMax);
+            if (bMin > 0 && bMin < bMax) {
               resolvedMin = Math.round(bMin);
               resolvedMax = Math.round(bMax);
             }
@@ -115,6 +117,11 @@ export class ServiceRequestsService {
       resolvedMax = 350000;
     }
 
+    if (this.isInspectionEnabled && catalogPrices?.isActive && catalogPrices.id === serviceId &&
+      catalogPrices.inspectionFee != null && isWholeVndAmount(catalogPrices.basePriceMin)) {
+      const floor = Math.max(catalogPrices.basePriceMin, catalogPrices.inspectionFee);
+      return { min: Math.max(resolvedMin, floor), max: Math.max(resolvedMax, floor) };
+    }
     return { min: resolvedMin, max: resolvedMax };
   }
 
@@ -325,17 +332,24 @@ export class ServiceRequestsService {
           'You are not authorized to view this service request',
         );
       }
-
-      // BE-12: Filter nested booking proposals so workers only see their own proposals
-      return {
-        ...request,
-        bookingProposals: request.bookingProposals.filter(
-          (p) => p.workerUserId === userId,
-        ),
-      };
     }
 
-    return request;
+    const inspectionPricing = request.inspectionPolicyVersion != null &&
+      (request.status === RequestStatus.open_for_bidding || request.status === RequestStatus.bidding_closed)
+      ? await this.catalogPricing!.getInspectionPricing(request)
+      : null;
+
+    // BE-12: Workers see only their own proposals.
+    return {
+      ...request,
+      bookingProposals: isOwner || isAdmin
+        ? request.bookingProposals
+        : request.bookingProposals.filter((proposal) => proposal.workerUserId === userId),
+      ...(inspectionPricing && {
+        inspectionFee: inspectionPricing.inspectionFee.toString(),
+        minimumAllowedPrice: inspectionPricing.minimumAllowedPrice.toString(),
+      }),
+    };
   }
 
   /**
@@ -381,7 +395,9 @@ export class ServiceRequestsService {
     let resolvedMin: number | undefined;
     let resolvedMax: number | undefined;
 
-    if (isServiceChanged || isDescriptionChanged) {
+    const reviewPricing = this.isInspectionEnabled &&
+      (dto.serviceId !== undefined || dto.description !== undefined);
+    if (isServiceChanged || isDescriptionChanged || reviewPricing) {
       const targetServiceId =
         dto.serviceId !== undefined ? dto.serviceId : request.serviceId;
       const targetDescription =
@@ -759,7 +775,29 @@ export class ServiceRequestsService {
       throw new AppException(HttpStatus.SERVICE_UNAVAILABLE, ORDER_ERROR_CODES.SERVICE_UNAVAILABLE,
         'Catalog pricing could not be verified. Please retry publication.');
     }
-    const minimumBidPriceSnapshot = await this.catalogPricing.getMinimumPrice(initialRequest.serviceId!);
+    const serviceId = initialRequest.serviceId!;
+    let inspectionPolicyVersion: string | null = null;
+    let minimumBidPriceSnapshot: number;
+    let inspectionFee = 0;
+    if (this.isInspectionEnabled) {
+      const pricing = await this.catalogPricing.getServicePricing(serviceId);
+      if (!pricing || pricing.id !== serviceId || pricing.inspectionFee === undefined) {
+        throw new AppException(HttpStatus.SERVICE_UNAVAILABLE, ORDER_ERROR_CODES.SERVICE_UNAVAILABLE,
+          'Inspection pricing could not be verified. Please retry publication.');
+      }
+      if (!pricing.isActive || !isWholeVndAmount(pricing.basePriceMin) ||
+        !isWholeVndAmount(pricing.basePriceMax) || pricing.basePriceMin >= pricing.basePriceMax) {
+        throw new AppException(HttpStatus.BAD_REQUEST, ORDER_ERROR_CODES.CATALOG_PRICE_UNAVAILABLE,
+          ORDER_ERROR_MESSAGES.CATALOG_PRICE_UNAVAILABLE);
+      }
+      minimumBidPriceSnapshot = pricing.basePriceMin;
+      if (pricing.inspectionFee !== null) {
+        inspectionPolicyVersion = INSPECTION_POLICY_VERSION;
+        inspectionFee = pricing.inspectionFee;
+      }
+    } else {
+      minimumBidPriceSnapshot = await this.catalogPricing.getMinimumPrice(serviceId);
+    }
 
     const now = new Date();
     const biddingClosesAt = new Date(
@@ -819,6 +857,17 @@ export class ServiceRequestsService {
           'Catalog service changed while publishing. Reload the draft and retry.');
       }
 
+      if (inspectionPolicyVersion !== null) {
+        const minimumAllowedPrice = Math.max(minimumBidPriceSnapshot, inspectionFee);
+        const min = Number(lockedRequest.aiRefPriceMin);
+        const max = Number(lockedRequest.aiRefPriceMax);
+        if (!isWholeVndAmount(min) || !isWholeVndAmount(max) || min > max || max < minimumAllowedPrice) {
+          throw new AppException(HttpStatus.CONFLICT, 'DRAFT_PRICING_STALE',
+            'The draft reference prices are no longer valid. Review pricing and resave the draft before publishing.',
+            { data: { minimumAllowedPrice } });
+        }
+      }
+
       // 4. Update status with version CAS guard
       const updateResult = await tx.serviceRequest.updateMany({
         where: {
@@ -830,6 +879,7 @@ export class ServiceRequestsService {
           status: RequestStatus.open_for_bidding,
           publishedAt: now,
           minimumBidPriceSnapshot,
+          inspectionPolicyVersion,
           biddingClosesAt,
           selectionExpiresAt,
           version: { increment: 1 },

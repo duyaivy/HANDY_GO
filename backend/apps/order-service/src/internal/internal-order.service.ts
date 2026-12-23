@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/order-client';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { CatalogPricingClient } from '../service-requests/services/catalog-pricing.client.js';
 import { resolveSettlementHoldMs } from '../common/constants/order.constants.js';
 import {
   ORDER_ERROR_CODES,
@@ -68,7 +69,10 @@ function parseSettlementClaimGeneration(claimId: string): number | null {
 
 @Injectable()
 export class InternalOrderService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly catalogPricing?: CatalogPricingClient,
+  ) {}
 
   private async lockOrderRow(
     tx: Prisma.TransactionClient,
@@ -154,6 +158,14 @@ export class InternalOrderService {
         'Khách hàng không thể tự gửi báo giá cho yêu cầu dịch vụ của chính mình';
     }
 
+    const snapshot = request.minimumBidPriceSnapshot == null ? null : Number(request.minimumBidPriceSnapshot);
+    // Revisions can still be eligible via Bidding's local deadline.
+    const mayRevise = (isStatusOpen || request.status === 'bidding_closed') &&
+      hasValidServiceId && workerId !== request.customerUserId;
+    const inspectionPricing = request.inspectionPolicyVersion != null && (isEligible || mayRevise)
+      ? await this.catalogPricing!.getInspectionPricing(request)
+      : null;
+
     return {
       serviceRequestId: request.id,
       eligible: isEligible,
@@ -162,10 +174,10 @@ export class InternalOrderService {
       requestStatus: request.status,
       biddingClosesAt: request.biddingClosesAt,
       serviceId: request.serviceId ?? undefined,
-      minimumBidPriceSnapshot:
-        request.minimumBidPriceSnapshot == null
-          ? null
-          : Number(request.minimumBidPriceSnapshot),
+      minimumBidPriceSnapshot: snapshot,
+      inspectionPolicyVersion: request.inspectionPolicyVersion ?? null,
+      inspectionFee: inspectionPricing?.inspectionFee ?? null,
+      minimumAllowedPrice: inspectionPricing?.minimumAllowedPrice ?? snapshot,
       customerUserId: request.customerUserId,
       reason,
     };

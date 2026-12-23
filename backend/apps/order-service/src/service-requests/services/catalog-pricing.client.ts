@@ -11,12 +11,22 @@ function finitePrice(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
+export const INSPECTION_POLICY_VERSION = 'inspection-v1';
+
+function parseInspectionFee(value: unknown): number | null | undefined {
+  if (value === null) return null;
+  if (typeof value !== 'string' || !/^(0|[1-9][0-9]{0,9})$/.test(value)) return undefined;
+  const amount = Number(value);
+  return amount === 0 || isWholeVndAmount(amount) ? amount : undefined;
+}
+
 export interface CatalogServicePricing {
   id?: string;
   name?: string;
   isActive: boolean;
   basePriceMin: number | null;
   basePriceMax: number | null;
+  inspectionFee?: number | null;
 }
 
 @Injectable()
@@ -49,7 +59,7 @@ export class CatalogPricingClient {
       throw new AppException(
         HttpStatus.SERVICE_UNAVAILABLE,
         ORDER_ERROR_CODES.SERVICE_UNAVAILABLE,
-        'Catalog pricing could not be verified. Please retry publication.',
+        'Catalog pricing could not be verified. Please retry.',
       );
     }
   }
@@ -59,12 +69,34 @@ export class CatalogPricingClient {
   ): Promise<CatalogServicePricing | null> {
     const pricing = await this.fetchPricing(serviceId);
     if (!pricing) return null;
+    const inspectionFee = parseInspectionFee(pricing.inspectionFee);
     return {
       id: typeof pricing.id === 'string' ? pricing.id : undefined,
       name: typeof pricing.name === 'string' ? pricing.name : undefined,
       isActive: pricing.isActive === true,
       basePriceMin: finitePrice(pricing.basePriceMin),
       basePriceMax: finitePrice(pricing.basePriceMax),
+      ...(inspectionFee !== undefined && { inspectionFee }),
+    };
+  }
+
+  async getInspectionPricing(request: {
+    serviceId: string | null;
+    minimumBidPriceSnapshot?: { toString(): string } | number | null;
+  }): Promise<{ inspectionFee: number; minimumAllowedPrice: number }> {
+    const baseMinimum = request.minimumBidPriceSnapshot == null ? null : Number(request.minimumBidPriceSnapshot);
+    const pricing = request.serviceId ? await this.getServicePricing(request.serviceId) : null;
+    if (!isWholeVndAmount(baseMinimum) || !pricing?.isActive || pricing.id !== request.serviceId ||
+      pricing.inspectionFee == null) {
+      throw new AppException(
+        HttpStatus.SERVICE_UNAVAILABLE,
+        ORDER_ERROR_CODES.SERVICE_UNAVAILABLE,
+        'Inspection pricing could not be verified. Please retry.',
+      );
+    }
+    return {
+      inspectionFee: pricing.inspectionFee,
+      minimumAllowedPrice: Math.max(baseMinimum, pricing.inspectionFee),
     };
   }
 

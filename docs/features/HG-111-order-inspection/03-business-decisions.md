@@ -10,9 +10,9 @@
 | BD-04 | PENDING | A áp dụng khi đề xuất giữ giá, hoặc khi thợ đồng ý giữ giá sau khi đã đề xuất tăng. Chốt có cho thợ xác nhận giữ lại giá ở MVP hay chỉ cho khách chọn B/C khi có đề xuất tăng. | T05, T09 |
 | BD-05 | PENDING | Thanh toán phụ phí thất bại cho retry cùng Extra Cost. Chốt B có thể đổi sang C sau một thất bại đã xác minh hay chỉ qua hủy/dispute. Khóa việc đổi khi debit còn bất định. | T05–T07 |
 | BD-06 | PENDING | Khách mở dispute trước sửa. Admin có thể cho tiếp tục bước kiểm tra hoặc kết luận hủy/hoàn khi lỗi thợ, chặn complete trực tiếp. Chốt quyền, kết quả khi báo cáo hợp lệ và thời hạn khiếu nại. | T06–T08 |
-| BD-07 | PENDING | BD-08 đã xác nhận giữ luồng cũ cho Order hiện có và request đã publish trước kích hoạt. Cần chốt draft tạo trước kích hoạt nhưng publish sau, gồm draft đã có dữ liệu giá hoặc recommendation. | T02–T03, T12 |
+| BD-07 | APPROVED | Mốc áp dụng là publish. Kiểm tra lại draft, giá và recommendation theo chính sách tại publish. | T02–T03, T12 |
 | BD-08 | APPROVED | RBAC Admin hiện tại, phí null giữ luồng cũ, phí 0 hoặc dương yêu cầu kiểm tra theo rollout. Xem nội dung duyệt bên dưới. | T01–T03, T14 |
-| BD-09 | PENDING | Catalog read phục vụ accept là mốc phí. Cập nhật sau lần đọc áp dụng lần chốt kế tiếp. Chốt nội dung chính sách được version hóa dùng ở checkout. | T02–T03, T09 |
+| BD-09 | APPROVED | Chốt phí ở lần đọc Catalog phục vụ acceptProposal và lưu cùng Order. Checkout xác nhận terms đúng của Order. | T02–T03, T09 |
 
 Khi duyệt, ghi bản ghi dạng `BD-xx | APPROVED | ngày | người duyệt | nguồn | nội dung chính xác` ở mục dưới. Khi thay đổi bản đã duyệt, giữ bản ghi cũ, thêm đề xuất mới vào [decision log](11-decision-log.md) và lấy xác nhận trước khi áp dụng.
 
@@ -25,3 +25,6 @@ Khi duyệt, ghi bản ghi dạng `BD-xx | APPROVED | ngày | người duyệt |
 | BD-08, tiếp | APPROVED | 2026-12-23 | Chủ feature HG-111 | Cùng nguồn | `inspectionFee = null` giữ workflow cũ. `0` bắt buộc kiểm tra, miễn phí. Số dương bắt buộc kiểm tra và áp dụng phí. Không tự gán phí mặc định. |
 | BD-08, tiếp | APPROVED | 2026-12-23 | Chủ feature HG-111 | Cùng nguồn | Không áp dụng hồi tố lên Order hiện có. Request đã publish trước kích hoạt giữ workflow cũ. Chốt snapshot khi tạo Order và giữ nguyên khi Admin đổi phí. |
 | BD-08, tiếp | APPROVED | 2026-12-23 | Chủ feature HG-111 | Cùng nguồn | Chỉ bật production khi các service liên quan, Web Admin và Mobile sẵn sàng, integration và regression đạt, và chủ feature duyệt release. |
+| BD-07 | APPROVED | 2026-12-23 | Chủ feature HG-111 | Xác nhận checkpoint T01, mục 1 | Tại publish lưu marker chính sách. Draft cũ publish sau kích hoạt và dịch vụ có phí khác null áp dụng Inspection, kể cả phí 0. Kiểm lại dữ liệu giá và recommendation liên quan, chặn dữ liệu cũ vượt guard, báo khách khi giá không hợp lệ. Request đã publish và Order có trước kích hoạt giữ workflow cũ. |
+| BD-09 | APPROVED | 2026-12-23 | Chủ feature HG-111 | Xác nhận checkpoint T01, mục 2 | Đọc Catalog trực tiếp khi acceptProposal. Áp dụng cập nhật đã commit trước lần đọc. Cập nhật sau lần đọc áp dụng lần chốt kế tiếp. Không dùng distributed transaction. Ghi snapshot bất biến trong transaction tạo Order. Từ chối khi giá dưới phí, pricing thiếu hoặc sai đối với request đã bật. Giữ agreedPrice để hai bên thương lượng lại. |
+| BD-09, tiếp | APPROVED | 2026-12-23 | Chủ feature HG-111 | Cùng nguồn | Checkout hiển thị tổng giá, phí snapshot đã bao gồm trong tổng, hoàn tiền khi hủy trước kiểm tra hợp lệ, hoàn tiền khi từ chối sau kiểm tra hợp lệ, xử lý lỗi thợ/Dispute và phiên bản. Lưu version, thời điểm xác nhận và customer ID. Chặn thanh toán khi xác nhận thiếu hoặc lệch snapshot/version của chính Order. Nội dung phụ thuộc nghiệp vụ hủy, hợp lệ và Dispute giữ theo BD liên quan. |
