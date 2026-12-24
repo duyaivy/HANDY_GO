@@ -6,19 +6,19 @@
 | --- | --- |
 | Current branch | `feature/HG-111_order_inspection`, theo dõi `origin/feature/HG-111_order_inspection`. |
 | Base commit | `ed394804b2053ccdcafcdaf179fd5dfd9046d51e` |
-| Latest relevant commit | `cc05b08cd1ac6d4e1357311856133c3db215f745` (T07 local), T06 `3044d803`, T05 `3d2de18f`, sau T04 `a8c84da7`, T03 `81a660b5`, T02 `e985f7c6`, T01 `87223e35`. |
-| Current phase | Phase 4; T07 VERIFIED, T08 NOT_STARTED. |
+| Latest relevant commit | `cc05b08cd1ac6d4e1357311856133c3db215f745` (T07 local), T08 `bed7cd60`, T06 `3044d803`, T05 `3d2de18f`, sau T04 `a8c84da7`, T03 `81a660b5`, T02 `e985f7c6`, T01 `87223e35`. |
+| Current phase | Phase 4 BLOCKED; T07 VERIFIED, T08 code committed, integration not verified. |
 | Completed | Phase 1; T01–T07 VERIFIED. Xem [tracker](09-progress-tracker.md). |
-| In progress | Không có task đang chạy. |
-| Uncommitted changes | Không có sau commit checkpoint T07. Local branch ahead origin, chưa push. |
-| Pending migrations | T01–T07 verified PGlite; T07 migration Payment `20261224100000_add_inspection_financial_resolutions` deploy/status và legacy fixture đạt. Chưa apply staging/production. |
-| API/event contracts | [04](04-api-event-contracts.md): T04 report/ảnh/deadline/outbox; T05 POST inspection/decision A/B, decision audit, Extra Cost eligibility có inspectionDecisionId và success event có attemptId; canStartRepair lấy từ quyết định đã xác minh + payment. T06 C/timeout/hủy/appeal, internal resolution, order.cancelled additive và resolution_updated. T07 durable refund intent, Order verify+reserve, appeal adjustment, RefundsService reuse; T08 settlement/financial projection, T10 reminder. |
+| In progress | T08 BLOCKED: real isolated integration and ledger recovery proof pending. |
+| Uncommitted changes | Không có sau commit checkpoint T08. Local branch ahead origin, chưa push. |
+| Pending migrations | T01–T07 verified PGlite; T07 migration Payment `20261224100000_add_inspection_financial_resolutions` deploy/status và legacy fixture đạt. T08 Order/Payment migrations `20261224103000_inspection_financial_projection` / `20261224103000_inspection_settlement_ready` deploy/status PGlite đạt. Chưa apply staging/production. |
+| API/event contracts | [04](04-api-event-contracts.md): T04 report/ảnh/deadline/outbox; T05 POST inspection/decision A/B, decision audit, Extra Cost eligibility có inspectionDecisionId và success event có attemptId; canStartRepair lấy từ quyết định đã xác minh + payment. T06 C/timeout/hủy/appeal, internal resolution, order.cancelled additive và resolution_updated. T07 durable refund intent, Order verify+reserve, appeal adjustment, RefundsService reuse; T08 inspection-purpose claim, fee-only allocation, final financial projection; T10 reminder. |
 | Approved business decisions | BD-01–09; quyền triển khai APPROVED. Xem [03](03-business-decisions.md). |
 | Unresolved decisions | Không còn BD PENDING; release vẫn cần quyền staging/production. |
-| Known bugs và conflicts | Feature giữ off. C/timeout ghi disposition; T07 có intent/refund reserve, giữ settlement frozen tới T08. Chưa thử Cloudinary thật, concurrency PostgreSQL thực tại T11. |
+| Known bugs và conflicts | Feature giữ off. C/timeout ghi disposition; T07 intent/refund reserve; T08 schedules fee only after hold, no dispute and refund confirmed. Real stack unverified. Chưa thử Cloudinary thật, concurrency PostgreSQL thực tại T11. |
 | Failed tests | T07 GREEN 1017 pass, 4 skip, 0 fail ở Order/Payment và 49/49 focused; migration deploy/status PGlite đạt; typecheck/lint exit 0, lint warning baseline. Chi tiết tại [tracker](09-progress-tracker.md). |
-| Blocking issues | T08/T11 cần kiểm ledger/recovery thực; không bật feature khi thiếu. |
-| Exact next action | Đọc 03, 04, 06, 07 và prompt Phase 4. T08 claim/settlement khi qua 24h không dispute hoặc Admin xử lý. Sau backend triển khai Mobile, Web Admin/FE cuối cùng theo chủ feature. Giữ production off. |
+| Blocking issues | T08 BLOCKED: `pnpm run test:integration:payment` fails setup (`PAYMENT_TEST_DATABASE_URL` absent; no Docker/PostgreSQL/RabbitMQ in sandbox). Unit 1021 pass, 4 skip; focused 46/46. T11 real concurrency and recovery still needed; feature off. |
+| Exact next action | Đọc 03, 04, 06, 07 và prompt Phase 4. Dựng isolated stack bằng `backend/docker-compose.payment-test.yml` theo `.github/workflows/pr-ci.yml`. Chạy payment integration (bao gồm HG111 test mới trong HG99 harness), hoàn tất ledger/recovery TC22–24,27–32, sửa lỗi rồi mới VERIFIED T08. T09 Mobile trước; Web Admin/FE cuối cùng. Giữ production off; chưa được phép push/merge/deploy. |
 
 ## Lệnh kiểm trạng thái
 

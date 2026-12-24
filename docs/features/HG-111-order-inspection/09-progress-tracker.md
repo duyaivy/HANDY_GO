@@ -17,7 +17,7 @@
 | 1 · Analysis and Design | COMPLETED | Phân tích tĩnh và hồ sơ | Chủ feature duyệt plan và BD còn mở. Không có test sản phẩm cho scope hồ sơ. |
 | 2 · Catalog và Bidding | VERIFIED | T01–T02 | Hai task đã qua nghiệm thu phạm vi phase. |
 | 3 · Order Inspection | VERIFIED | T03–T06 | T03–T06 VERIFIED trong phạm vi local; concurrency PostgreSQL thực ở T11. |
-| 4 · Payment và Wallet | IN_PROGRESS | T07–T08 | T07 VERIFIED local; T08 tiếp theo. |
+| 4 · Payment và Wallet | BLOCKED | T07–T08 | T07 VERIFIED local; T08 code committed, integration stack unavailable. |
 | 5 · Mobile, Admin, Notification | NOT_STARTED | T09–T10 | Sau contract tương ứng. |
 | 6 · Integration Testing | NOT_STARTED | T11 | Chuẩn bị stack cô lập và evidence. |
 | 7 · Regression Testing | NOT_STARTED | T12 | Sau T11. |
@@ -37,7 +37,7 @@ Ký hiệu `—` là chưa có dữ liệu. Nhánh `HG-111 local` dưới đây 
 | T05 | VERIFIED | T04 VERIFIED; BD-02/04/05 APPROVED | Codex | HG-111 local | `3d2de18f` | — | `corepack pnpm test apps/order-service apps/payment-service`, Prisma deploy/status (PGlite), typecheck, scoped lint | 998 pass, 4 skip, 0 fail; backend 2941 pass, 184 skip, 0 fail; migration đạt. | T06 C/disposition/timeout; T11 concurrency PostgreSQL thực | Chờ BD-03/06 | 2026-12-24 |
 | T06 | VERIFIED | T05 VERIFIED; BD-02–06 APPROVED | Codex | HG-111 local | `3044d803` | — | `corepack pnpm test apps/order-service apps/payment-service`, typecheck, lint, Prisma deploy/status | 1009 pass, 4 skip, 0 fail; migration đạt. | T07–T08 money; T11 PostgreSQL race | Mở T07 (BD-01 APPROVED) | 2026-12-24 |
 | T07 | VERIFIED | T03, T06, BD-01/03/05/06 APPROVED | Codex | HG-111 local | `cc05b08c` | — | `corepack pnpm test apps/order-service apps/payment-service`, focused refunds/order-events, typecheck/lint, Prisma deploy/status | 1017 pass, 4 skip, 0 fail; focused 49/49; migration đạt. | Wallet integration T08/T11 | T08 | 2026-12-24 |
-| T08 | NOT_STARTED | T07, BD-01/06 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Mở task settlement/recovery | 2026-12-23 |
+| T08 | BLOCKED | T07, BD-01/06 APPROVED | Codex | HG-111 local | `bed7cd60` | — | Order/Payment unit, focused, Prisma deploy/status, payment integration | 1021 pass, 4 skip, 0 fail; focused 46/46; migration PGlite đạt. Integration không chạy được do thiếu stack/URL. | PostgreSQL/RabbitMQ isolated; audit ledger, recovery, race thực chưa xác minh | Chạy integration trên stack thật; không mở T09–T10 trước gate | 2026-12-24 |
 | T09 | NOT_STARTED | T01–T06, T08, BD-02/04/05/08/09 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Mở task Mobile/Admin | 2026-12-23 |
 | T10 | NOT_STARTED | T04–T08 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Mở task Notification | 2026-12-23 |
 | T11 | NOT_STARTED | T01–T10 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Chạy matrix tích hợp | 2026-12-23 |
@@ -124,3 +124,10 @@ Codex xác minh 2026-12-24, branch `feature/HG-111_order_inspection`, base `7b7f
 - Test allocation fee 0/refund 0, prior refund verified/unverified, extra paid tính một lần, pending attempt và snapshot sai không reserve, one intent, replay, appeal fee refund sau initial refund, unpaid cancel không tạo credit. RefundsService hiện hữu tiếp tục recovery Wallet; integration ledger thực thuộc T08/T11.
 - Migration Payment `20261224100000_add_inspection_financial_resolutions`: PGlite 0.6.4, nạp 10 migration cũ, seed legacy và enabled Payment, Prisma deploy; legacy null, allocation vượt paid bị CHECK, duplicate paymentId bị unique, deploy lại no pending, status up to date.
 - Payment verify Order ngoài transaction, chỉ reserve dưới Payment lock. RefundsService đã chặn generic refund mới khi intent tồn tại; giữ settlement frozen, không giải ngân T07. Chưa bật feature.
+
+### T08 — local checkpoint (BLOCKED), 2026-12-24
+
+- `bed7cd60` — dedicated inspection claim (resolution ID + 24h/admin outcome), existing settlement lease/fence/operation ID, zero commission on snapshot only after verified refund, Payment outbox final event, Order projection with conservation/replay checks; repaired-order settlement still uses standard commission.
+- Tests: `corepack pnpm test apps/order-service apps/payment-service` 1021 passed, 4 skipped, 0 failed (80 files passed, 3 skipped); focused 46/46. Prisma migrate deploy twice/status on PGlite 0.6.4: Order financial projection and Payment state update both applied, legacy unchanged, invalid projection check rejected, settlement_ready accepted.
+- Added real DB/Wallet escrow test in existing HG99 integration harness (`hg99-upfront-escrow-e2e.int-spec.ts`) to reuse fixture, not a second isolated stack. Test remains unexecuted. `corepack pnpm run test:integration:payment` fails at setup (`PAYMENT_TEST_DATABASE_URL` missing; Docker/PostgreSQL/RabbitMQ unavailable in workspace), so no proof of production-like ledger, concurrency, or ACK-loss matrix. Do not mark VERIFIED.
+- Required next: run isolated stack using repo CI / `backend/docker-compose.payment-test.yml`; finish TC22–24,27–32 integration and fix failures, then mark VERIFIED. No production access, push, merge, or deploy. T09 Mobile first, T10 notifications, Admin/FE last per owner.

@@ -134,7 +134,7 @@ pnpm run lint
 
 | File Path | Function / Class | Purpose & Usage Contract |
 | :--- | :--- | :--- |
-| `apps/payment-service/src/order-events/inspection-resolution.service.ts` | `InspectionResolutionService.record/processDue/reserveVerified`, `allocateInspectionRefund` | Durable inspection cancellation intent, Order verification outside lock, reserve exact funded refund, appeal adjustment with same ID; reuse RefundsService reconciler; never generic settlement before T08. |
+| `apps/payment-service/src/order-events/inspection-resolution.service.ts` | `InspectionResolutionService.record/processDue/reserveVerified`, `allocateInspectionRefund` | Durable inspection cancellation intent, Order verification outside lock, reserve exact funded refund, appeal adjustment with same ID; reuse RefundsService reconciler; T08 schedules fee-only settlement after verified refund/appeal gate. |
 | `apps/payment-service/src/common/clients/order-eligibility.client.ts` | `getInspectionResolution(orderId)` | Validate Order resolution UUIDs, fee, appeal timestamps, authoritative status before financial mutation. |
 | `apps/order-service/src/internal/internal-order.service.ts` | `getInspectionResolution(orderId)` | Internal Order outcome GET with committed resolution ID, disposition, immutable fee, appeal deadline/open state and resolution time; Payment must verify before reserving/refunding/settling. |
 | `apps/order-service/src/orders/workers/inspection-deadline-scheduler.service.ts` | `InspectionDeadlineSchedulerService.scan(now)` | Polls durable report deadlines every 15s; calls OrdersService.expireInspection under Order lock; no debit/credit. |

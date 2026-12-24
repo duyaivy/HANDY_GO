@@ -26,3 +26,5 @@ pnpm run prisma:generate
 - Chụp số hàng và mẫu trạng thái trước/sau, xác minh snapshot null của hàng cũ, tiền 0 hợp lệ, tiền âm/phần lẻ bị chặn, unique key có hiệu lực. Chạy migration lại và kiểm tra không còn pending.
 - Chạy migration test trong CI và smoke với producer/consumer cũ, sau đó mới bật tạo request mới. Sau activation kiểm tra snapshot ổn định khi đổi Catalog và payment/ledger của mẫu sandbox.
 - Rollback giữ cột/bảng và ledger. Tắt tiếp nhận đơn mới trước, vẫn phục vụ đơn đã bật và reconciliation. Chi tiết quyền rollback và migration hash ở [runbook release](08-deployment-rollback.md). [Package scripts](../../../backend/package.json#L38) · [Production runbook](../../../backend/deploy/production/README.md)
+
+T08 adds Order `20261224103000_inspection_financial_projection` (nullable status, JSONB breakdown; CHECK requires resolution ID and object for completed projection), and Payment `20261224103000_inspection_settlement_ready` (extends intent state CHECK). Both deploy/status and rerun verified with PGlite 0.6.4 only, not production. Real integration stack still required.
