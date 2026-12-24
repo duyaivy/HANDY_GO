@@ -111,7 +111,12 @@ export function CustomerGuestOverview({ publicOnly = false }: { publicOnly?: boo
           </Pressable>
         </View>
 
-        {offlineCustomerId && <ContinueBooking />}
+        {offlineCustomerId && (
+          <>
+            <ContinueBooking />
+            <Button label="Xem đơn đã lưu" onPress={() => router.push(RouteNames.CUSTOMER_ORDERS as any)} />
+          </>
+        )}
         {!publicOnly && !offlineCustomerId && (
           <View className="mt-4 flex-row items-center justify-between rounded-3xl border border-neutral-200 bg-white p-4.5 shadow-xs dark:border-neutral-800 dark:bg-neutral-900">
             <View className="flex-1 pr-3">

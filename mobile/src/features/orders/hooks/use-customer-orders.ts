@@ -2,46 +2,12 @@ import type { OpenDisputePayload, Order, ServiceRequest } from '../types/order.t
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as React from 'react';
 import { OrdersApi } from '../api/orders.api';
+import { extractItems, getNextPageFromResponse } from './order-pages';
 import { invalidateOrderRelatedQueries, ordersQueryKeys } from './orders-query-keys';
-
-function extractItems<T>(data: unknown): T[] {
-  if (Array.isArray(data)) {
-    return data;
-  }
-  if (data && typeof data === 'object') {
-    if ('items' in data && Array.isArray((data as { items: unknown }).items)) {
-      return (data as { items: T[] }).items;
-    }
-    if ('data' in data && (data as { data: unknown }).data) {
-      const nested = (data as { data: unknown }).data;
-      if (Array.isArray(nested)) {
-        return nested;
-      }
-      if (nested && typeof nested === 'object' && 'items' in nested && Array.isArray((nested as { items: unknown }).items)) {
-        return (nested as { items: T[] }).items;
-      }
-    }
-  }
-  return [];
-}
-
-function getNextPageFromResponse(lastPage: unknown): number | undefined {
-  if (!lastPage || typeof lastPage !== 'object') {
-    return undefined;
-  }
-  const meta: any = 'items' in lastPage
-    ? lastPage
-    : 'data' in lastPage && lastPage.data && typeof lastPage.data === 'object' && 'items' in (lastPage.data as any)
-      ? (lastPage as any).data
-      : null;
-
-  if (!meta || typeof meta.page !== 'number' || typeof meta.totalPages !== 'number') {
-    return undefined;
-  }
-  return meta.page < meta.totalPages ? meta.page + 1 : undefined;
-}
+import { orderListFallback, useOrderReadAccess } from './use-order-read-access';
 
 export function useCustomerOrders(activeTab = 'Searching') {
+  const access = useOrderReadAccess('customer');
   const isSearchingTab = activeTab === 'Searching';
   const isCancelledTab = activeTab === 'Cancelled';
   const isFinishedTab = activeTab === 'Finished';
@@ -70,41 +36,36 @@ export function useCustomerOrders(activeTab = 'Searching') {
 
   // Lấy danh sách Service Requests (phân trang + server filter + infinite query)
   const requestsQuery = useInfiniteQuery({
-    queryKey: ordersQueryKeys.customerRequests({ tab: activeTab, status: requestsStatusFilter }),
-    queryFn: async ({ pageParam = 1 }) => {
-      const res = await OrdersApi.getMyRequests({
-        page: pageParam,
-        limit: 10,
-        status: requestsStatusFilter || undefined,
-      });
-      return res.data;
-    },
+    queryKey: access.key(ordersQueryKeys.customerRequests({ tab: activeTab, status: requestsStatusFilter })),
+    queryFn: ({ pageParam, signal }) => access.readPage(signal, () => OrdersApi.getMyRequests({
+      page: pageParam,
+      limit: 10,
+      status: requestsStatusFilter || undefined,
+    }), { kind: 'request', filter: requestsStatusFilter, page: pageParam }),
     initialPageParam: 1,
     getNextPageParam: getNextPageFromResponse,
-    enabled: shouldFetchRequests,
+    enabled: access.online && access.focused && shouldFetchRequests,
     staleTime: 0,
     refetchOnMount: 'always',
-    refetchInterval: 5000,
+    refetchInterval: access.online && access.focused ? 5000 : false,
     refetchIntervalInBackground: false,
   });
 
   // Lấy danh sách Orders (phân trang + server filter + infinite query)
   const ordersQuery = useInfiniteQuery({
-    queryKey: ordersQueryKeys.customerOrders({ tab: activeTab, status: ordersStatusFilter }),
-    queryFn: async ({ pageParam = 1 }) => {
-      const res = await OrdersApi.getMyOrders({
-        page: pageParam,
-        limit: 10,
-        status: ordersStatusFilter || undefined,
-      });
-      return res.data;
-    },
+    queryKey: access.key(ordersQueryKeys.customerOrders({ tab: activeTab, status: ordersStatusFilter })),
+    queryFn: ({ pageParam, signal }) => access.readPage(signal, () => OrdersApi.getMyOrders({
+      page: pageParam,
+      limit: 10,
+      status: ordersStatusFilter || undefined,
+      role: 'customer',
+    }), { kind: 'order', filter: ordersStatusFilter, page: pageParam }),
     initialPageParam: 1,
     getNextPageParam: getNextPageFromResponse,
-    enabled: shouldFetchOrders,
+    enabled: access.online && access.focused && shouldFetchOrders,
     staleTime: 0,
     refetchOnMount: 'always',
-    refetchInterval: 5000,
+    refetchInterval: access.online && access.focused ? 5000 : false,
     refetchIntervalInBackground: false,
   });
 
@@ -166,6 +127,13 @@ export function useCustomerOrders(activeTab = 'Searching') {
   };
 
   return {
+    savedList: orderListFallback(access, [
+      ...(shouldFetchRequests ? [requestsQuery] : []),
+      ...(shouldFetchOrders ? [ordersQuery] : []),
+    ], [
+      ...(shouldFetchRequests ? [`request:${requestsStatusFilter}:1`] : []),
+      ...(shouldFetchOrders ? [`order:${ordersStatusFilter}:1`] : []),
+    ]),
     activeTab,
     isSearchingTab,
     isCancelledTab,

@@ -14,11 +14,13 @@ export default function CustomerLayout() {
   const path = usePathname();
   const allowGuest = path === RouteNames.CUSTOMER_HOME || path === RouteNames.CUSTOMER_CATEGORY;
   const allowOfflineBooking = allowGuest || offlineBookingRoutes.includes(path);
+  const canReadOrders = path === RouteNames.CUSTOMER_ORDERS || path === RouteNames.CUSTOMER_HISTORY
   return (
     <RoleGuard
       allowedRoles={['Customer']}
       allowGuest={allowGuest}
       allowOfflineBooking={allowOfflineBooking}
+      offlineOrderRole={canReadOrders ? 'Customer' : undefined}
       requireCustomerMode={path === RouteNames.CUSTOMER_BOOKING || path.startsWith(`${RouteNames.CUSTOMER_BOOKING}/`)}
     >
       <Stack>

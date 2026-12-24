@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderHook, waitFor } from '@testing-library/react-native';
 import * as React from 'react';
+import { resetOrderTestSession, setOrderTestSession } from '@/features/orders/__tests__/order-test-session';
 import { OrdersApi } from '../api/orders.api';
 import { useCustomerOrderDetail, useCustomerOrders } from '../hooks/use-customer-orders';
 import { useWorkerJobs } from '../hooks/use-worker-jobs';
@@ -31,6 +32,7 @@ describe('Realtime Sync Configuration Tests', () => {
   let wrapper: React.FC<{ children: React.ReactNode }>;
 
   beforeEach(() => {
+    setOrderTestSession();
     jest.clearAllMocks();
     queryClient = createTestQueryClient();
     wrapper = ({ children }: { children: React.ReactNode }) => (
@@ -57,10 +59,12 @@ describe('Realtime Sync Configuration Tests', () => {
   });
 
   afterEach(() => {
+    void resetOrderTestSession();
     queryClient.clear();
   });
 
   it('useWorkerJobs sets refetchInterval and refetchIntervalInBackground on proposals & orders queries', async () => {
+    setOrderTestSession('Worker');
     renderHook(() => useWorkerJobs(), { wrapper });
 
     await waitFor(() => {
@@ -104,6 +108,7 @@ describe('Realtime Sync Configuration Tests', () => {
       data: {
         id: 'ord-123',
         orderCode: 'ORD-123',
+        customerUserId: 'cust-1',
         status: 'created',
       },
     } as any);

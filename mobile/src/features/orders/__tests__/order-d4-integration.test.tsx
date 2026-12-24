@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderHook } from '@testing-library/react-native';
 import * as React from 'react';
 import CustomerBookingSelectAddressScreen from '@/app/customer/booking/select-address';
+import { resetOrderTestSession, setOrderTestSession } from '@/features/orders/__tests__/order-test-session';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@/lib/test-utils';
 import { DeviceLocationService } from '@/services/location/device-location';
 import { OrdersApi } from '../api/orders.api';
@@ -26,7 +27,12 @@ jest.mock('expo-router', () => ({
 // Mock Alert
 jest.spyOn(require('react-native').Alert, 'alert').mockImplementation(() => {});
 
+beforeEach(() => {
+  setOrderTestSession();
+});
+
 afterEach(() => {
+  void resetOrderTestSession();
   cleanup();
   jest.clearAllMocks();
   useBookingDraftStore.getState().resetDraft();
@@ -339,6 +345,7 @@ describe('d4 — Mobile P2 và Nghiệm thu toàn luồng (MOB-01 & MOB-02)', ()
     });
 
     it('supports worker jobs infinite query for proposals and active orders', async () => {
+      setOrderTestSession('Worker');
       const page1Props = Array.from({ length: 10 }, (_, i) => createMockProposal(`prop-${i + 1}`));
       const page2Props = Array.from({ length: 2 }, (_, i) => createMockProposal(`prop-p2-${i + 1}`));
 
