@@ -77,6 +77,7 @@ export interface OrderExtraCostDetails {
   status: string;
   paymentState: string;
   activePaymentAttemptId?: string | null;
+  inspectionDecisionId?: string;
   approvedAt: Date | null;
 }
 
@@ -279,6 +280,7 @@ export class OrderEligibilityClient {
       typeof fields.paymentState !== 'string' ||
       fields.paymentState.length === 0 ||
       typeof fields.amount !== 'string' ||
+      (fields.inspectionDecisionId !== undefined && (typeof fields.inspectionDecisionId !== 'string' || !isUUID(fields.inspectionDecisionId))) ||
       !parsedApprovedAt.valid
     ) {
       return null;
@@ -304,6 +306,7 @@ export class OrderEligibilityClient {
       ...(typeof fields.activePaymentAttemptId === 'string' || fields.activePaymentAttemptId === null
         ? { activePaymentAttemptId: fields.activePaymentAttemptId as string | null }
         : {}),
+      ...(typeof fields.inspectionDecisionId === 'string' ? { inspectionDecisionId: fields.inspectionDecisionId } : {}),
       approvedAt: parsedApprovedAt.date,
     };
   }

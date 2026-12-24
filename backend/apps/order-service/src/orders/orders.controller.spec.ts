@@ -73,6 +73,31 @@ it('requires trusted gateway for inspection report submission and detail; reject
   } finally { await app.close(); }
 });
 
+it('requires gateway trust and validates inspection decision body', async () => {
+  const decideInspection = vi.fn().mockResolvedValue({decision:'accept_original'});
+  const module = await Test.createTestingModule({
+    controllers: [OrdersController],
+    providers: [
+      { provide: OrdersService, useValue: { decideInspection } },
+      { provide: ConfigService, useValue: { internalServiceSecret: 'test-internal-secret' } },
+    ],
+  }).compile();
+  const app=module.createNestApplication();
+  app.useGlobalPipes(new ValidationPipe({transform:true,whitelist:true}));
+  await app.init();
+  const orderId=randomUUID(), userId=randomUUID(), reportId=randomUUID();
+  const body={reportId,requestId:'req-1',decision:'accept_original'};
+  const post=()=>request(app.getHttpServer()).post(`/orders/${orderId}/inspection/decision`).set('x-user-id',userId);
+  try {
+    await post().send(body).expect(403);
+    await post().set('x-internal-secret','test-internal-secret').send({...body,requestId:''}).expect(400);
+    await post().set('x-internal-secret','test-internal-secret').send({...body,decision:'custom'}).expect(400);
+    expect(decideInspection).not.toHaveBeenCalled();
+    await post().set('x-internal-secret','test-internal-secret').send(body).expect(200);
+    expect(decideInspection).toHaveBeenCalledWith(orderId,userId,body);
+  } finally { await app.close(); }
+});
+
 describe('OrdersController', () => {
   let controller: OrdersController;
   let serviceMock: {

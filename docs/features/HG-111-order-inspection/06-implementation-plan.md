@@ -90,7 +90,7 @@
 
 **Files:** Sửa `backend/apps/order-service/src/orders/orders.service.ts`, `backend/apps/order-service/src/orders/orders.controller.ts`, `backend/apps/order-service/src/internal/internal-order.service.ts`, `backend/apps/order-service/src/consumers/payment-events.consumer.ts`, `backend/apps/order-service/src/orders/orders.service.spec.ts`, `backend/apps/order-service/test/order-concurrency.spec.ts`, `backend/apps/payment-service/src/payment-orders/payment-orders.service.ts`. Tạo `backend/apps/order-service/src/orders/dto/decide-inspection.dto.ts`.
 
-**Interfaces:** `decideInspection(orderId, customerUserId, dto)` theo 04. T06 xử lý C, T05 phải từ chối C cho đến khi disposition được triển khai và feature vẫn tắt.
+**Interfaces:** `decideInspection(orderId, customerUserId, dto)` theo 04. T06 xử lý C, T05 phải từ chối C cho đến khi disposition được triển khai và feature vẫn tắt. BD-04/05 đã duyệt: A chỉ giữ giá, B chỉ tăng giá; retry cùng Extra Cost, không đổi khi debit bất định. Migration additive lưu quyết định A/B.
 
 - [ ] Thêm TC01–03, 12, 15–17 và TC26 cho callback cũ. Assert cùng quyết định một event, xung đột chỉ một lần thắng, wrong attempt không mở start, lách qua extra-cost approve/reject/cancel thường bị chặn.
 - [ ] Từ backend chạy `pnpm test apps/order-service/src/orders apps/order-service/src/internal apps/order-service/src/consumers apps/order-service/test/order-concurrency.spec.ts apps/payment-service/src/payment-orders`. RED tại decision và prestart extra.

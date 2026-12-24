@@ -314,6 +314,11 @@ model OrderInspection {
   extraCostId        String?  @unique @map("extra_cost_id") @db.Uuid
   submittedAt        DateTime @map("submitted_at") @db.Timestamptz(6)
   decisionDeadlineAt DateTime @map("decision_deadline_at") @db.Timestamptz(6)
+  decisionId         String?  @unique @map("decision_id") @db.Uuid
+  decisionRequestId  String?  @map("decision_request_id") @db.VarChar(100)
+  decision           String?  @db.VarChar(30)
+  decidedByUserId    String?  @map("decided_by_user_id") @db.Uuid
+  decidedAt          DateTime? @map("decided_at") @db.Timestamptz(6)
 
   order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
   extraCost OrderExtraCost? @relation(fields: [extraCostId], references: [id], onDelete: Restrict)

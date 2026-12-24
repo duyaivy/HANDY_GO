@@ -285,6 +285,21 @@ export class PaymentEventsConsumer {
           };
         }
 
+        // Legacy events remain additive; inspection charges require the exact active reservation.
+        const order = await tx.order.findUnique({ where: { id: orderId } });
+        const report = order?.inspectionPolicyVersion != null
+          ? await tx.orderInspection.findUnique({ where: { orderId } }) : null;
+        if (report && report.extraCostId === extraCostId && (
+          report.decision !== 'accept_extra_cost' || !report.decisionId ||
+          report.decidedByUserId !== order?.customerUserId ||
+          extraCost.paymentState !== 'pending' || !extraCost.activePaymentAttemptId ||
+          body.attemptId !== extraCost.activePaymentAttemptId ||
+          body.extraAmount !== extraCost.amount.toString() ||
+          body.customerUserId !== order?.customerUserId || body.workerUserId !== order?.workerUserId
+        )) {
+          return { duplicate: false as const, ignoredStatus: 'inspection_attempt_mismatch' };
+        }
+
         await tx.orderExtraCost.update({
           where: { id: extraCost.id },
           data: {
@@ -392,6 +407,16 @@ export class PaymentEventsConsumer {
         const activeAttemptId =
           (extraCost as { activePaymentAttemptId?: string | null })
             .activePaymentAttemptId ?? null;
+        const order = await tx.order.findUnique({ where: { id: orderId } });
+        const report = order?.inspectionPolicyVersion != null
+          ? await tx.orderInspection.findUnique({ where: { orderId } }) : null;
+        if (report && report.extraCostId === extraCostId && (
+          report.decision !== 'accept_extra_cost' || !report.decisionId ||
+          report.decidedByUserId !== order?.customerUserId ||
+          extraCost.paymentState !== 'pending' || !activeAttemptId || attemptId !== activeAttemptId ||
+          body.extraAmount !== extraCost.amount.toString() ||
+          body.customerUserId !== order?.customerUserId || body.workerUserId !== order?.workerUserId
+        )) return { duplicate: false as const, skipped: true as const };
         if (attemptId && activeAttemptId && activeAttemptId !== attemptId) {
           return { duplicate: false as const, skipped: true as const };
         }

@@ -16,4 +16,6 @@
 
 | DL-10 | 2026-12-24 | Khách không phản hồi báo cáo khảo sát | Chờ vô hạn/dispute thủ công hoặc deadline | 30 phút từ lưu report hợp lệ, reminder 5 phút trước, tự hủy giữ phí snapshot; cho phép hậu khiếu nại | Phải khóa race với quyết định/dispute; chưa thực thi hủy/tiền ở T04 | APPROVED | BD-02, T04–T10 |
 
+| DL-11 | 2026-12-24 | Quyết định giá khi khảo sát tăng phụ phí và debit thất bại | Thương lượng lần hai hoặc A/B/C cố định; retry hoặc đổi C sau thất bại | BD-04 chỉ A khi retain_price, B/C khi additional_cost. BD-05 retry cùng khoản hoặc C khi chưa thu/failed xác minh; pending khóa, paid hủy riêng. T05 chỉ A/B; T06 xử lý C | Giữ reservation theo ID và tránh thêm vòng thương lượng, settlement theo BD còn mở | APPROVED | BD-04/05, T05–T09 |
+
 Khi có quyết định mới, thêm một dòng với ID mới, ngày, bối cảnh, vấn đề, các phương án, phương án chọn, lý do, đánh đổi, trạng thái và tệp/service. Tham chiếu BD tương ứng cho chính sách nghiệp vụ. Ghi bằng chứng khi đổi trạng thái phê duyệt và giữ nguyên lịch sử.

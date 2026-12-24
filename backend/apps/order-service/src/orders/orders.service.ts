@@ -8,7 +8,7 @@ import {
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { CloudinaryService } from '@app/cloudinary';
 import { Prisma, type OrderStatus } from '@prisma/order-client';
 import {
@@ -19,6 +19,7 @@ import {
   type OrderStatusChangedPayload,
 } from '@app/common';
 import { assertProposalAmount, assertProposalMinimum } from '../common/utils/assert-proposal-minimum.js';
+import { inspectionCanStart } from '../common/utils/inspection-decision.js';
 import { hasInspectionAcknowledgement } from '../common/utils/inspection-acknowledgement.js';
 import { ProposalSourceVerifierService } from '../booking-proposals/services/proposal-source-verifier.service.js';
 import { CatalogPricingClient } from '../service-requests/services/catalog-pricing.client.js';
@@ -31,6 +32,7 @@ import {
   ORDER_ERROR_MESSAGES,
 } from '../common/constants/order-errors.js';
 import type { QueryOrderDto } from './dto/query-order.dto.js';
+import type { DecideInspectionDto } from './dto/decide-inspection.dto.js';
 import type { SubmitInspectionDto } from './dto/submit-inspection.dto.js';
 import type { InspectionViewDto } from './dto/inspection-view.dto.js';
 import type { AcknowledgeInspectionDto } from './dto/acknowledge-inspection.dto.js';
@@ -586,12 +588,15 @@ export class OrdersService {
         });
       }
 
-      // T04 fail-closed: T05 will replace this with the approved decision/payment guard.
       if (order.inspectionPolicyVersion != null) {
-        throw new ConflictException({
-          code: 'INSPECTION_APPROVAL_REQUIRED',
-          message: 'Inspection and customer approval are required before repair.',
-        });
+        const report = await tx.orderInspection.findUnique({ where: { orderId }, include: { extraCost: true } });
+        if (!inspectionCanStart(order, report)) {
+          throw new ConflictException({
+            code: report?.decision === 'accept_extra_cost'
+              ? 'INSPECTION_EXTRA_PAYMENT_REQUIRED' : 'INSPECTION_APPROVAL_REQUIRED',
+            message: 'Inspection approval and payment of the linked extra cost are required before repair.',
+          });
+        }
       }
 
       // Lean Dispatch Rule 3: Single in_progress order per worker
@@ -1123,14 +1128,14 @@ export class OrdersService {
 
   private formatInspection(report: {
     id: string; submittedAt: Date; decisionDeadlineAt: Date; actualCondition: string;
-    recommendation: string; extraCostId: string | null; photos: { id: string; mediaUrl: string }[];
+    recommendation: string; extraCostId: string | null; decision?: string | null; decisionId?: string | null; decidedAt?: Date | null; photos: { id: string; mediaUrl: string }[];
   }): InspectionViewDto {
     return {
       reportId: report.id, submittedAt: report.submittedAt,
       decisionDeadlineAt: report.decisionDeadlineAt, actualCondition: report.actualCondition,
       recommendation: report.recommendation, extraCostId: report.extraCostId,
       photos: [...report.photos].sort((a, b) => a.id.localeCompare(b.id)).map(({ id, mediaUrl }) => ({ id, mediaUrl })),
-      decision: null, decidedAt: null, financialStatus: null, breakdown: null,
+      decision: report.decision ?? null, decisionId: report.decisionId ?? null, decidedAt: report.decidedAt ?? null, financialStatus: null, breakdown: null,
     };
   }
 
@@ -1220,6 +1225,79 @@ export class OrdersService {
         },
       }, tx);
       return this.formatInspection({ ...report, photos });
+    });
+  }
+
+  /** T05: A/B only. C and timeout resolution remain fail-closed until T06. */
+  async decideInspection(orderId: string, customerUserId: string, dto: DecideInspectionDto): Promise<InspectionViewDto & { orderStatus: string }> {
+    if (!dto || typeof dto.requestId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(dto.requestId) ||
+        !['accept_original', 'accept_extra_cost', 'reject_repair'].includes(dto.decision) ||
+        (dto.inspectionPerformed !== undefined && dto.inspectionPerformed !== true)) {
+      throw new BadRequestException({ code: 'INSPECTION_DECISION_INVALID', message: 'Invalid inspection decision.' });
+    }
+    return this.prisma.$transaction(async tx => {
+      const order = await this.lockAndGetOrderOrThrow(orderId, tx);
+      if (order.customerUserId !== customerUserId) {
+        throw new ForbiddenException({ code: ORDER_ERROR_CODES.NOT_ORDER_OWNER, message: 'Only the customer can decide inspection.' });
+      }
+      const report = await tx.orderInspection.findUnique({ where: { orderId }, include: { photos: true } });
+      if (!report || report.id !== dto.reportId || !order.inspectionPolicyVersion) {
+        throw new ConflictException({ code: 'INSPECTION_REPORT_CONFLICT', message: 'Inspection report does not match the order.' });
+      }
+      if (dto.decision === 'reject_repair') {
+        throw new ConflictException({ code: 'INSPECTION_RESOLUTION_REQUIRED', message: 'Rejection requires the dedicated cancellation resolution flow.' });
+      }
+      if (report.decisionId) {
+        if (report.decision === dto.decision && report.decidedByUserId === customerUserId) {
+          return { ...this.formatInspection(report), orderStatus: order.status };
+        }
+        throw new ConflictException({ code: 'INSPECTION_DECISION_CONFLICT', message: 'A different decision has already been recorded.' });
+      }
+      const now = new Date();
+      if (order.status !== 'confirmed' || order.paymentState !== 'paid' || now >= report.decisionDeadlineAt) {
+        throw new ConflictException({ code: 'INSPECTION_DECISION_UNAVAILABLE', message: 'Inspection decision is no longer available.' });
+      }
+      const isExtra = dto.decision === 'accept_extra_cost';
+      if (isExtra ? report.recommendation !== 'additional_cost' || !report.extraCostId
+        : report.recommendation !== 'retain_price' || report.extraCostId !== null) {
+        throw new ConflictException({ code: 'INSPECTION_DECISION_CONFLICT', message: 'Decision does not match the worker recommendation.' });
+      }
+      const decisionId = randomUUID();
+      if (isExtra) {
+        const extra = await tx.orderExtraCost.findFirst({ where: { id: report.extraCostId!, orderId } });
+        if (!extra || extra.status !== 'pending_approval' || extra.paymentState !== 'unpaid' || extra.activePaymentAttemptId) {
+          throw new ConflictException({ code: 'INSPECTION_EXTRA_COST_CONFLICT', message: 'Linked extra cost cannot be approved.' });
+        }
+        const approved = await tx.orderExtraCost.update({
+          where: { id: extra.id },
+          data: { status: 'approved', approvedAt: now, version: { increment: 1 } },
+        });
+        await this.outboxRepo.createEvent({
+          aggregateType: ORDER_CONSTANTS.AGGREGATE_ORDER, aggregateId: orderId,
+          eventType: ORDER_CONSTANTS.EVENT_ORDER_EXTRA_COST_APPROVED, eventVersion: 1,
+          payload: {
+            orderId, orderCode: order.orderCode, customerUserId, customerId: customerUserId,
+            workerUserId: order.workerUserId, workerId: order.workerUserId, extraCostId: approved.id,
+            itemName: approved.itemName, amount: approved.amount.toString(), currency: 'VND',
+            reason: approved.reason, extraCostVersion: approved.version, approvedAt: now.toISOString(),
+            reportId: report.id, decisionId,
+          },
+        }, tx);
+      }
+      const updated = await tx.orderInspection.update({
+        where: { id: report.id },
+        data: { decisionId, decisionRequestId: dto.requestId, decision: dto.decision, decidedByUserId: customerUserId, decidedAt: now },
+        include: { photos: true },
+      });
+      await this.outboxRepo.createEvent({
+        aggregateType: ORDER_CONSTANTS.AGGREGATE_ORDER, aggregateId: orderId,
+        eventType: EVENT_PATTERNS.ORDER_INSPECTION_DECIDED, eventVersion: 1,
+        payload: {
+          orderId, reportId: report.id, decisionId, customerUserId, workerUserId: order.workerUserId,
+          decision: dto.decision, occurredAt: now.toISOString(),
+        },
+      }, tx);
+      return { ...this.formatInspection(updated), orderStatus: order.status };
     });
   }
 
@@ -1573,6 +1651,13 @@ export class OrdersService {
         });
       }
 
+      if (order.inspectionPolicyVersion != null) {
+        const inspection = await tx.orderInspection.findUnique({ where: { orderId } });
+        if (inspection?.extraCostId === extraCostId) {
+          throw new ConflictException({ code: 'INSPECTION_DECISION_REQUIRED', message: 'Use the inspection decision flow for this extra cost.' });
+        }
+      }
+
       if (extraCost.status !== 'pending_approval') {
         throw new ConflictException({
           code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
@@ -1666,6 +1751,13 @@ export class OrdersService {
           code: ORDER_ERROR_CODES.EXTRA_COST_NOT_FOUND,
           message: ORDER_ERROR_MESSAGES.EXTRA_COST_NOT_FOUND,
         });
+      }
+
+      if (order.inspectionPolicyVersion != null) {
+        const inspection = await tx.orderInspection.findUnique({ where: { orderId } });
+        if (inspection?.extraCostId === extraCostId) {
+          throw new ConflictException({ code: 'INSPECTION_DECISION_REQUIRED', message: 'Use the inspection decision flow for this extra cost.' });
+        }
       }
 
       if (extraCost.status !== 'pending_approval') {
@@ -2683,7 +2775,7 @@ export class OrdersService {
         statusHistory: {
           orderBy: { createdAt: 'asc' },
         },
-        inspection: { include: { photos: { orderBy: { createdAt: 'asc' } } } },
+        inspection: { include: { photos: { orderBy: { createdAt: 'asc' } }, extraCost: true } },
         evidences: {
           where: { evidenceType: { not: 'inspection' } },
           orderBy: { createdAt: 'desc' },
@@ -2940,7 +3032,7 @@ export class OrdersService {
         skip,
         take: limit,
         include: {
-          inspection: { include: { photos: true } },
+          inspection: { include: { photos: true, extraCost: true } },
           statusHistory: {
             orderBy: { createdAt: 'desc' },
             take: 1,
@@ -3259,7 +3351,7 @@ export class OrdersService {
       inspectionPolicyVersion: order.inspectionPolicyVersion ?? null,
       inspectionAcknowledgedAt: order.inspectionAcknowledgedAt ?? null,
       ...(order.inspection !== undefined && { inspection: order.inspection ? this.formatInspection(order.inspection) : null }),
-      ...(order.inspectionPolicyVersion != null && { canStartRepair: false }),
+      ...(order.inspectionPolicyVersion != null && { canStartRepair: inspectionCanStart(order, order.inspection) }),
 
       extraCostsTotal,
       finalTotalAmount,
