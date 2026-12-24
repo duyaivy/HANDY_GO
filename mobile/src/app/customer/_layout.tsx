@@ -1,11 +1,13 @@
-import { Stack } from 'expo-router';
+import { Stack, usePathname } from 'expo-router';
 import * as React from 'react';
+import { RouteNames } from '@/constants/route-names';
 import { RoleGuard } from '@/lib/auth/role-guard';
 
 export default function CustomerLayout() {
+  const path = usePathname();
+  const allowGuest = path === RouteNames.CUSTOMER_HOME || path === RouteNames.CUSTOMER_CATEGORY;
   return (
-    <>
-      <RoleGuard allowedRoles={['Customer']} allowGuest />
+    <RoleGuard allowedRoles={['Customer']} allowGuest={allowGuest}>
       <Stack>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="profile/detail" options={{ headerShown: false }} />
@@ -201,6 +203,6 @@ export default function CustomerLayout() {
           }}
         />
       </Stack>
-    </>
+    </RoleGuard>
   );
 }

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Alert } from 'react-native';
+import { useCatalog } from '@/features/catalog/hooks/use-catalog';
 import { useBookingDraftStore } from '@/features/orders/stores/use-booking-draft-store';
 import { cleanup, fireEvent, render, screen, waitFor } from '@/lib/test-utils';
 import { useAuthStore } from '@/stores/use-auth-store';
@@ -39,6 +40,8 @@ jest.mock('expo-router', () => ({
   })),
   useLocalSearchParams: jest.fn(() => mockParams),
 }));
+
+jest.mock('@/features/catalog/hooks/use-catalog');
 
 jest.mock('@/features/orders/api/orders.api', () => ({
   OrdersApi: {
@@ -118,30 +121,53 @@ describe('customer Skeleton & Route Flow', () => {
   });
 
   describe('customerServiceDetailScreen (services/[id])', () => {
-    it('renders service detail placeholder frame with development notice and book now button', () => {
+    const catalog = { isLoading: false, isUnavailable: false, isRefreshing: false, isUsingSavedData: false, refresh: jest.fn() };
+
+    beforeEach(() => {
+      jest.mocked(useCatalog).mockReturnValue({ ...catalog, data: undefined });
+    });
+
+    it('opens the current catalog for an old service ID', () => {
       mockParams = { id: 'srv-01' };
       render(<CustomerServiceDetailScreen />);
 
       expect(screen.getByText('Chi tiết dịch vụ')).toBeOnTheScreen();
       expect(screen.getByText('Mã dịch vụ: #srv-01')).toBeOnTheScreen();
-      expect(screen.getByText('Chức năng đang được phát triển')).toBeOnTheScreen();
-      expect(screen.getByTestId('service-book-now-btn')).toBeOnTheScreen();
 
-      const backBtn = screen.getByTestId('app-bar-back-btn');
-      fireEvent.press(backBtn);
+      fireEvent.press(screen.getByTestId('service-book-now-btn'));
+      expect(mockPush).toHaveBeenCalledWith({
+        pathname: '/customer/category',
+        params: { q: 'Sửa ống nước' },
+      });
+
+      fireEvent.press(screen.getByTestId('app-bar-back-btn'));
       expect(mockBack).toHaveBeenCalled();
     });
 
-    it('navigates to booking flow when pressing Book now button', () => {
-      mockParams = { id: 'srv-01' };
+    it('starts booking with the active service and its suggestion groups', () => {
+      mockParams = { id: 'water-service' };
+      const category = { id: 'water', name: 'Điện nước', imageUrl: null };
+      const service = {
+        id: 'water-service',
+        name: 'Sửa ống nước',
+        categoryId: category.id,
+        category,
+        description: null,
+        iconUrl: null,
+        isActive: true as const,
+        createdAt: '',
+        updatedAt: '',
+        suggestionGroups: [{ key: 'issue', label: 'Tình trạng', options: ['Rò nước'] }],
+      };
+      jest.mocked(useCatalog).mockReturnValue({ ...catalog, data: { schemaVersion: 1, syncedAt: 1, categories: [], services: [service] } });
       render(<CustomerServiceDetailScreen />);
 
-      const bookNowBtn = screen.getByTestId('service-book-now-btn');
-      fireEvent.press(bookNowBtn);
+      fireEvent.press(screen.getByTestId('service-book-now-btn'));
       expect(mockPush).toHaveBeenCalledWith({
         pathname: '/customer/booking',
-        params: { serviceId: 'srv-01', serviceName: 'Sửa ống nước' },
+        params: { serviceId: service.id, serviceName: service.name, categoryId: category.id, categoryName: category.name },
       });
+      expect(useBookingDraftStore.getState().serviceSuggestionGroups).toEqual(service.suggestionGroups);
     });
   });
 

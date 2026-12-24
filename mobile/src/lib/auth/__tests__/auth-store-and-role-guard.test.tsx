@@ -387,6 +387,23 @@ describe('roleGuard', () => {
     expect(mockReplace).toHaveBeenCalledWith('/worker');
   });
 
+  it('routes an unverified session to public browsing before mounting a role screen', () => {
+    useAuthStore.setState({
+      isHydrated: true,
+      hydrationError: 'NETWORK_ERROR',
+      guestRole: 'Worker',
+    });
+
+    render(
+      <RoleGuard allowedRoles={['Worker']} allowGuest>
+        <Text>Private worker screen</Text>
+      </RoleGuard>,
+    );
+
+    expect(screen.queryByText('Private worker screen')).toBeNull();
+    expect(mockReplace).toHaveBeenCalledWith('/browse');
+  });
+
   it('supports setting guest role and switching roles seamlessly in auth store', () => {
     useAuthStore.setState({ isAuthenticated: false, user: null, guestRole: null });
 

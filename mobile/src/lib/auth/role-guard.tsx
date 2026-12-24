@@ -16,6 +16,7 @@ export function RoleGuard({ allowedRoles, children, allowGuest = false }: RoleGu
   const isAuthenticated = useAuthStore.use.isAuthenticated();
   const user = useAuthStore.use.user();
   const guestRole = useAuthStore.use.guestRole?.() ?? null;
+  const hydrationError = useAuthStore.use.hydrationError();
   const isHydrated = useAuthStore.use.isHydrated();
   const isMountedRef = React.useRef(true);
 
@@ -51,6 +52,10 @@ export function RoleGuard({ allowedRoles, children, allowGuest = false }: RoleGu
 
     // Nếu người dùng chưa đăng nhập
     if (!isAuthenticated || !user) {
+      if (hydrationError) {
+        safeReplace(RouteNames.PUBLIC_CATALOG_HOME);
+        return;
+      }
       if (allowGuest) {
         // Nếu cho phép khách nhưng khách chưa chọn vai trò -> chuyển đến trang Welcome
         if (!guestRole) {
@@ -107,6 +112,7 @@ export function RoleGuard({ allowedRoles, children, allowGuest = false }: RoleGu
     isAuthenticated,
     user,
     isHydrated,
+    hydrationError,
     allowedRoles,
     allowGuest,
     guestRole,
@@ -120,7 +126,7 @@ export function RoleGuard({ allowedRoles, children, allowGuest = false }: RoleGu
 
   // Trường hợp khách vãng lai
   if (!isAuthenticated || !user) {
-    if (allowGuest && guestRole && allowedRoles.includes(guestRole)) {
+    if (!hydrationError && allowGuest && guestRole && allowedRoles.includes(guestRole)) {
       return children ? <>{children}</> : null;
     }
     return null;

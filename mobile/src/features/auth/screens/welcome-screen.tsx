@@ -258,6 +258,12 @@ export function WelcomeScreen() {
             accessibilityLabel="Tiếp tục trải nghiệm"
           />
 
+          <Button
+            label="Xem danh mục dịch vụ"
+            variant="outline"
+            onPress={() => router.push(RouteNames.PUBLIC_CATALOG_HOME)}
+          />
+
           <Pressable
             testID="welcome-login-link"
             onPress={() => {
