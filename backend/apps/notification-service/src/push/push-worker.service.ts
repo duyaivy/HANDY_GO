@@ -160,12 +160,22 @@ export class PushWorkerService implements OnModuleInit, OnModuleDestroy {
         continue;
       }
 
-      validJobs.push(job);
       const customPayload =
         typeof job.notification.payload === 'object' && job.notification.payload !== null
           ? (job.notification.payload as Record<string, unknown>)
           : undefined;
 
+      if (job.notification.eventType === 'order.inspection.reminder') {
+        const deadline = typeof customPayload?.decisionDeadlineAt === 'string' ? Date.parse(customPayload.decisionDeadlineAt) : NaN;
+        if (!Number.isFinite(deadline) || deadline <= Date.now()) {
+          await this.pushJobs.markJobFailed(job.id, {
+            attemptNo: job.attemptNo, maxRetries: 1, isTransient: false,
+            errorMessage: 'Inspection reminder deadline expired or invalid',
+          }, job.attemptedAt);
+          continue;
+        }
+      }
+      validJobs.push(job);
       const built = PushPayloadBuilder.build({
         notificationId: job.notification.id,
         title: job.notification.title,

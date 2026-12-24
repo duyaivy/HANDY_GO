@@ -43,6 +43,23 @@ export class InspectionDeadlineSchedulerService implements OnModuleInit, OnModul
           this.logger.error(`Inspection deadline processing failed for order ${row.orderId}: ${safeOutboxError(err)}`);
         }
       }
+      const reminders = await this.prisma.orderInspection.findMany({
+        where: {
+          decisionId: null, decisionResumedAt: null, reminderEnqueuedAt: null,
+          decisionDeadlineAt: { gt: now, lte: new Date(now.getTime() + 300_000) },
+          order: { status: 'confirmed', paymentState: 'paid', inspectionPolicyVersion: { not: null }, inspectionResolutionId: null },
+        },
+        orderBy: [{ decisionDeadlineAt: 'asc' }, { id: 'asc' }],
+        select: { orderId: true },
+        take: 50,
+      });
+      for (const row of reminders) {
+        try {
+          await this.orders.remindInspection(row.orderId, now);
+        } catch (err) {
+          this.logger.error(`Inspection reminder processing failed for order ${row.orderId}: ${safeOutboxError(err)}`);
+        }
+      }
       this.backoff.reset();
     } catch (err) {
       this.backoff.fail();

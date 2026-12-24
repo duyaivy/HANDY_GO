@@ -551,7 +551,11 @@ export class RefundsService {
           }
         }
       }
-      await this.outbox.enqueue(tx, paymentRefundedEvent(updated, completed));
+      const inspectionIntent = locked.inspectionPolicyVersion
+        ? await tx.paymentInspectionResolution.findUnique({ where: { paymentId } }) : null;
+      const inspectionDecisionId = inspectionIntent && (inspectionIntent.refundId === id || inspectionIntent.appealRefundId === id)
+        ? inspectionIntent.decisionId : undefined;
+      await this.outbox.enqueue(tx, paymentRefundedEvent(updated, completed, inspectionDecisionId));
       if (current.disputeResolutionId) {
         await this.outbox.enqueue(tx, {
           aggregateType: 'refund',

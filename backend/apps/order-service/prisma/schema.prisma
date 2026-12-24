@@ -324,6 +324,7 @@ model OrderInspection {
   submittedAt        DateTime @map("submitted_at") @db.Timestamptz(6)
   decisionDeadlineAt DateTime @map("decision_deadline_at") @db.Timestamptz(6)
   decisionResumedAt DateTime? @map("decision_resumed_at") @db.Timestamptz(6)
+  reminderEnqueuedAt DateTime? @map("reminder_enqueued_at") @db.Timestamptz(6)
   decisionId         String?  @unique @map("decision_id") @db.Uuid
   decisionRequestId  String?  @map("decision_request_id") @db.VarChar(100)
   decision           String?  @db.VarChar(30)

@@ -334,6 +334,33 @@ describe('T05 decision and prestart payment', () => {
     expect(report.decision).toBe('accept_extra_cost'); // prior approval preserved
   });
 
+  it('persists one reminder in the outbox during the last 5 minutes only', async () => {
+    const now = new Date();
+    report.decisionDeadlineAt = new Date(now.getTime() + 300_001);
+    expect(await service.remindInspection(orderId, now)).toBe(false);
+    report.decisionDeadlineAt = new Date(now.getTime() + 300_000);
+    expect(await service.remindInspection(orderId, now)).toBe(true);
+    expect(await service.remindInspection(orderId, now)).toBe(false);
+    expect(outbox.createEvent.mock.calls.map(([e]: any[]) => e).filter((e: any) => e.eventType === 'order.inspection.reminder')).toEqual([
+      expect.objectContaining({ payload: expect.objectContaining({ orderId, reportId: report.id, customerUserId: customer, workerUserId: worker }) }),
+    ]);
+  });
+
+  it('never reminds an expired, decided, disputed or resumed inspection', async () => {
+    const now = new Date();
+    report.decisionDeadlineAt = now;
+    expect(await service.remindInspection(orderId, now)).toBe(false);
+    report.decisionDeadlineAt = new Date(now.getTime() + 1000);
+    report.decisionId = 'decided';
+    expect(await service.remindInspection(orderId, now)).toBe(false);
+    report.decisionId = null;
+    order.status = 'disputed';
+    expect(await service.remindInspection(orderId, now)).toBe(false);
+    order.status = 'confirmed';
+    report.decisionResumedAt = now;
+    expect(await service.remindInspection(orderId, now)).toBe(false);
+  });
+
   it('expires only a report with no response; repeated scans are no-ops', async () => {
     report.decisionDeadlineAt = new Date(Date.now() - 1);
     expect(await service.expireInspection(orderId)).toBe(true);

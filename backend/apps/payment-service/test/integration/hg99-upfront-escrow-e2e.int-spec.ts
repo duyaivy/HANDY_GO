@@ -350,6 +350,29 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
     }
   });
 
+  it('HG-111 persists exactly one reminder under concurrent real PostgreSQL transactions', async () => {
+    const customerUserId = randomUUID(), workerUserId = randomUUID(), serviceId = randomUUID();
+    const req = await orderDb.serviceRequest.create({ data: { requestCode: randomUUID().slice(0, 20), customerUserId, serviceId } });
+    const prop = await orderDb.bookingProposal.create({ data: { serviceRequestId: req.id, customerUserId, workerUserId,
+      selectionSource: 'bid', agreedPrice: '300000', agreedScope: 'Reminder', status: 'proposed', expiresAt: new Date(Date.now() + 60000) } });
+    const order = await orderDb.order.create({ data: { orderCode: randomUUID().slice(0, 20), serviceRequestId: req.id, bookingProposalId: prop.id,
+      customerUserId, workerUserId, serviceId, selectionSource: 'bid', agreedPrice: '300000', agreedScope: 'Reminder',
+      addressText: 'Test', latitude: 16, longitude: 108, status: 'confirmed', paymentState: 'paid',
+      inspectionFeeSnapshot: 50000, inspectionPolicyVersion: 'inspection-v1' } });
+    createdOrderIds.push(order.id);
+    const now = new Date(), deadline = new Date(now.getTime() + 300000);
+    const report = await orderDb.orderInspection.create({ data: { orderId: order.id, clientReportId: randomUUID(), reportFingerprint: 'a'.repeat(64),
+      submittedByUserId: workerUserId, actualCondition: 'Verified report fixture', arrivalConfirmed: true,
+      recommendation: 'retain_price', submittedAt: new Date(deadline.getTime() - 1800000), decisionDeadlineAt: deadline } });
+    const results = await Promise.all(Array.from({ length: 4 }, () => ordersService.remindInspection(order.id, now)));
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect((await orderDb.orderInspection.findUniqueOrThrow({ where: { id: report.id } })).reminderEnqueuedAt).toEqual(now);
+    const outbox = await orderDb.outboxEvent.findMany({ where: { aggregateId: order.id, eventType: 'order.inspection.reminder' } });
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0].payload).toMatchObject({ orderId: order.id, reportId: report.id, customerUserId, workerUserId, decisionDeadlineAt: deadline.toISOString() });
+    expect(await ordersService.remindInspection(order.id, deadline)).toBe(false);
+  });
+
   it('HG-111 refunds repair escrow, holds the fee until appeal expires, and credits exactly the snapshot once', async () => {
     const customerUserId=randomUUID(),workerUserId=randomUUID(),serviceId=randomUUID(),decisionId=randomUUID();
     await walletDb.wallet.createMany({data:[{userId:customerUserId,balance:300000n},{userId:workerUserId,balance:0n}]});
@@ -381,6 +404,8 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
     const intent=await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({where:{paymentId:payment.id}});
     expect(intent.refundId).not.toBeNull();
     await refundsService.execute(intent.refundId!);
+    const refundEvent = await paymentDb.client.outboxEvent.findFirstOrThrow({ where: { aggregateId: intent.refundId!, eventType: 'payment.refunded' } });
+    expect(refundEvent.payload).toMatchObject({ purpose: 'inspection', decisionId, refundId: intent.refundId });
     await syncPendingOutboxes([order.id]);
     await inspectionResolution.processDue(new Date(sweepAt.getTime()+31000));
     expect((await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({where:{paymentId:payment.id}})).state).toBe('refund_verified');
