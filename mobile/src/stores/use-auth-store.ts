@@ -400,12 +400,13 @@ const _useAuthStore = create<AuthState>((set, get) => ({
   logout: async () => {
     const attempt = ++authAttempt;
     const userId = get().user?.id ?? privateAccountId;
-    const tokens = getToken();
     const notifications = cleanupNotificationsBeforeLogout(userId ?? undefined).catch(() => {});
     set({ ...clearPrivateSession(), isLoading: true });
     await notifications;
+    const ownsSession = attempt === authAttempt;
+    const tokens = ownsSession ? getToken() : null;
     const revoke = tokens?.refresh ? AuthApi.logout(tokens.refresh).catch(() => {}) : undefined;
-    const tokenRemoval = attempt === authAttempt ? removeToken() : undefined;
+    const tokenRemoval = ownsSession ? removeToken() : undefined;
     await Promise.all([revoke, tokenRemoval, bookingRemoval, orderReadRemoval, chatReadRemoval]);
     if (attempt === authAttempt) {
       set({ isLoading: false });
