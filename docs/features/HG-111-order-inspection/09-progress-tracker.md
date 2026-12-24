@@ -17,7 +17,7 @@
 | 1 · Analysis and Design | COMPLETED | Phân tích tĩnh và hồ sơ | Chủ feature duyệt plan và BD còn mở. Không có test sản phẩm cho scope hồ sơ. |
 | 2 · Catalog và Bidding | VERIFIED | T01–T02 | Hai task đã qua nghiệm thu phạm vi phase. |
 | 3 · Order Inspection | VERIFIED | T03–T06 | T03–T06 VERIFIED trong phạm vi local; concurrency PostgreSQL thực ở T11. |
-| 4 · Payment và Wallet | NOT_STARTED | T07–T08 | Sau disposition contract và duyệt tài chính. |
+| 4 · Payment và Wallet | IN_PROGRESS | T07–T08 | T07 VERIFIED local; T08 tiếp theo. |
 | 5 · Mobile, Admin, Notification | NOT_STARTED | T09–T10 | Sau contract tương ứng. |
 | 6 · Integration Testing | NOT_STARTED | T11 | Chuẩn bị stack cô lập và evidence. |
 | 7 · Regression Testing | NOT_STARTED | T12 | Sau T11. |
@@ -36,7 +36,7 @@ Ký hiệu `—` là chưa có dữ liệu. Nhánh `HG-111 local` dưới đây 
 | T04 | VERIFIED | T03 VERIFIED, BD-02 APPROVED | Codex | HG-111 local | `a8c84da7` | — | `corepack pnpm test apps/order-service libs/cloudinary`, Prisma deploy/status (PGlite), typecheck, lint | 714 pass, 4 skip, 0 fail; migration đạt; lint scope sạch | Timeout execution, dispute, tiền, notification, kiểm concurrency PostgreSQL thực tại T11 | T05 sau BD-04/05 | 2026-12-24 |
 | T05 | VERIFIED | T04 VERIFIED; BD-02/04/05 APPROVED | Codex | HG-111 local | `3d2de18f` | — | `corepack pnpm test apps/order-service apps/payment-service`, Prisma deploy/status (PGlite), typecheck, scoped lint | 998 pass, 4 skip, 0 fail; backend 2941 pass, 184 skip, 0 fail; migration đạt. | T06 C/disposition/timeout; T11 concurrency PostgreSQL thực | Chờ BD-03/06 | 2026-12-24 |
 | T06 | VERIFIED | T05 VERIFIED; BD-02–06 APPROVED | Codex | HG-111 local | `3044d803` | — | `corepack pnpm test apps/order-service apps/payment-service`, typecheck, lint, Prisma deploy/status | 1009 pass, 4 skip, 0 fail; migration đạt. | T07–T08 money; T11 PostgreSQL race | Mở T07 (BD-01 APPROVED) | 2026-12-24 |
-| T07 | NOT_STARTED | T03, T06, BD-01/03/05/06 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Mở task refund intent | 2026-12-23 |
+| T07 | VERIFIED | T03, T06, BD-01/03/05/06 APPROVED | Codex | HG-111 local | `cc05b08c` | — | `corepack pnpm test apps/order-service apps/payment-service`, focused refunds/order-events, typecheck/lint, Prisma deploy/status | 1017 pass, 4 skip, 0 fail; focused 49/49; migration đạt. | Wallet integration T08/T11 | T08 | 2026-12-24 |
 | T08 | NOT_STARTED | T07, BD-01/06 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Mở task settlement/recovery | 2026-12-23 |
 | T09 | NOT_STARTED | T01–T06, T08, BD-02/04/05/08/09 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Mở task Mobile/Admin | 2026-12-23 |
 | T10 | NOT_STARTED | T04–T08 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Mở task Notification | 2026-12-23 |
@@ -115,3 +115,12 @@ Codex xác minh 2026-12-24, branch `feature/HG-111_order_inspection`, base `7b7f
 - `corepack pnpm run typecheck` và lint exit 0 trên implementation; toàn backend 10 cảnh báo baseline ngoài diff. Diff check đạt.
 - Migration `20261224093000_add_inspection_resolution`: apply 17 migration cũ rồi seed 2 đơn đại diện legacy và enabled trên DB test PGlite 0.6.4, Prisma migrate deploy/status qua local socket. Legacy null, sai trạng thái/check deadline 23h bị SQLSTATE 23514, timeout đúng 24h ghi được, dispute -> cancelled và giữ resolution ID. Deploy lại no pending, status up to date. PGlite 0.4.3 socket có lỗi schema engine ban đầu, SQL raw chạy đạt; thay phiên bản cô lập 0.6.4 rồi Prisma deploy đạt.
 - BD-01/03/06 được duyệt. T06 không thực thi bút toán: Payment tạm chặn generic refund trên inspection cancellation; T07 phải thay bằng dedicated intent. T08 phải giữ phí 24h, chặn giải ngân khi dispute, kiểm refund đã xác minh và claim dưới khóa Order. T11 concurrency thực chưa chạy. Feature off, chưa push/deploy.
+
+## Bằng chứng T07
+
+2026-12-24, Linux Node 24.24.0, corepack pnpm 10.17.1, base `a7131832`, code `cc05b08cd1ac6d4e1357311856133c3db215f745`. TDD/self-review; Superpowers thiếu.
+
+- RED tại service chưa tồn tại; GREEN focused order-events/refunds cuối 49/49. Order/Payment broad 80 suite pass, 3 skip; 1017 pass, 4 skip, 0 fail. Lần đầu fixture registry expected order được sửa đúng event additive. Typecheck/lint đạt, 10 lint warning baseline.
+- Test allocation fee 0/refund 0, prior refund verified/unverified, extra paid tính một lần, pending attempt và snapshot sai không reserve, one intent, replay, appeal fee refund sau initial refund, unpaid cancel không tạo credit. RefundsService hiện hữu tiếp tục recovery Wallet; integration ledger thực thuộc T08/T11.
+- Migration Payment `20261224100000_add_inspection_financial_resolutions`: PGlite 0.6.4, nạp 10 migration cũ, seed legacy và enabled Payment, Prisma deploy; legacy null, allocation vượt paid bị CHECK, duplicate paymentId bị unique, deploy lại no pending, status up to date.
+- Payment verify Order ngoài transaction, chỉ reserve dưới Payment lock. RefundsService đã chặn generic refund mới khi intent tồn tại; giữ settlement frozen, không giải ngân T07. Chưa bật feature.
