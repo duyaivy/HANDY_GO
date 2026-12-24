@@ -49,3 +49,7 @@
 ## Required next
 
 Await exact-head CI, specifically both new RabbitMQ restart tests (Payment and Notification) and required pricing job. No CI result for this checkpoint yet. Real device and Cloudinary require authorized sandbox/device credentials; do not use production. T11 is in progress pending this gate. Regression T12, independent review T13 and release preparation T14 remain separate.
+
+### CI #498 result and retry gate
+
+Exact head `27b8d43c47ee4fbdd6b1d25ea7a24741c75ce201`: [Backend CI](https://github.com/duyaivy/HANDY_GO/actions/runs/51597118216/job/159476604410) unit 3010 passed / 166 skipped, required pricing 2/2 + SQL 1/1. Payment/Wallet/Order 103/103 assertions passed including TC23, but Vitest reported an unhandled AMQP "Channel ended, no reply will be forthcoming" error. This is a **failed** required integration job, not a green gate. Notification restart and Backend build skipped. Frontend, Mobile and HG64 Tracking succeeded. The retry fixture waits for broker-confirmed consumer registration before close, asserts zero consumers during outage and backlog after publish, and checks a registered consumer after restart. No production logic changed, no error suppressed; exact new CI is required.

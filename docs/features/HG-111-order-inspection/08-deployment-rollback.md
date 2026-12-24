@@ -30,3 +30,9 @@ Report cuối ghi SHA/release, migration status, trạng thái activation, bằn
 ### T10 additive migration
 
 Order migration `20261224150000_inspection_reminder_outbox` adds nullable `reminder_enqueued_at` (no historical rewrite). Apply before running new scanner; do not remove the column in rollback of application binaries. Verified on disposable PostgreSQL 16: deploy twice, second no pending. Notification receives new event types after rollout; existing policies/transport remain compatible, feature stays OFF. No staging/production apply.
+
+### HG-111 activation and recovery switches
+
+- `ORDER_INSPECTION_ENABLED=false` (missing also false; only literal `true` creates new inspection-enabled requests). Dev Compose forwards it with false default. Production shared.env reaches the Order service through existing isolated env rendering. Change only after owner approval and staging compatibility gate. Disabling stops new publish markers only; already marked requests and immutable Order snapshots continue their original lifecycle.
+- `PAYMENT_INSPECTION_RESOLUTION_ENABLED` defaults enabled outside test; do not set false while inspection refunds/settlements need recovery. Do not disable the deadline scheduler, Payment inbox retry/reconciler or Notification consumers for rollback. Inspect pending intents, refund IDs, settlement claims and DLQ before any binary rollback.
+- All HG-111 migrations are additive in Catalog (1), Order (7) and Payment (3). Apply validated migration inventory before starting binaries. Retain old rows/nullable fields; no down migration, no production secret changes. Application rollback to code unaware of inspection snapshots is unsafe once requests are enabled. Keep compatible consumers until in-flight requests/orders and money recovery are drained and audited.

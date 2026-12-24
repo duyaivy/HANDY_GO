@@ -1,5 +1,6 @@
 import { isolatedPaymentTestDatabase } from './isolated-payment-test-database.js';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { connect } from 'amqplib';
 import {
   Body,
   Controller,
@@ -603,45 +604,58 @@ describe('Gateway + real HTTP + RabbitMQ + isolated service schemas', () => {
         { provide: OrderEventsService, useValue: service },
       ], queue);
     }
-    // Start once to declare and bind a durable queue; then close the actual consumer before Order commits.
-    const first = await startConsumer();
-    await first.close();
-    apps.splice(apps.indexOf(first), 1);
-    const result = await orderService.cancel(payment.orderId, customer, { reason: 'Cancel before valid inspection' });
-    expect(result).toMatchObject({ status: 'cancelled', inspectionDisposition: 'no_inspection_fee' });
-    const event = await orderDb.outboxEvent.findFirstOrThrow({ where: { aggregateId: payment.orderId, eventType: 'order.cancelled' } });
-    expect(event.status).toBe('pending');
-    expect(await paymentDb.client.paymentInspectionResolution.count({ where: { paymentId: payment.id } })).toBe(0);
-    for (let i = 0; i < 10; i++) {
-      await orderPublisher.publishPendingEvents();
-      if ((await orderDb.outboxEvent.findUniqueOrThrow({ where: { id: event.id } })).status === 'published') break;
-    }
-    expect((await orderDb.outboxEvent.findUniqueOrThrow({ where: { id: event.id } })).status).toBe('published');
-    expect(await paymentDb.client.paymentInspectionResolution.count({ where: { paymentId: payment.id } })).toBe(0);
-    const restarted = await startConsumer();
+    // Nest RMQ's listen callback can precede consume-ok. Wait for the broker
+    // to confirm a registered consumer before closing, otherwise the pending
+    // consume RPC rejects when its channel closes (unhandled rejection).
+    const broker = await connect(process.env.RABBITMQ_URL!);
+    const observer = await broker.createChannel();
     try {
-      await eventually(async () => (await paymentDb.client.paymentInspectionResolution.count({ where: { paymentId: payment.id } })) === 1);
-      await rabbit.emit(event.eventType, { eventId: event.id, eventType: event.eventType, eventVersion: event.eventVersion, data: event.payload, payload: event.payload });
-      const replayId = randomUUID();
-      await rabbit.emit(event.eventType, { eventId: replayId, eventType: event.eventType, eventVersion: event.eventVersion, data: event.payload, payload: event.payload });
-      await eventually(async () => (await paymentDb.client.consumedEvent.count({ where: { eventId: replayId } })) === 1);
-      const sweepAt = new Date(Date.now() + 1000);
-      await inspection.processDue(sweepAt);
-      const intent = await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({ where: { paymentId: payment.id } });
-      expect(intent.refundId).toBeTruthy();
-      await refunds.execute(intent.refundId!);
-      await inspection.processDue(new Date(sweepAt.getTime() + 31000));
-      for (let i = 0; i < 4; i++) await paymentPublisher.publishPendingEvents();
-      await eventually(async () => (await orderDb.order.findUniqueOrThrow({ where: { id: payment.orderId } })).inspectionFinancialStatus === 'completed');
-      expect(await paymentDb.client.paymentInspectionResolution.count({ where: { paymentId: payment.id } })).toBe(1);
-      expect(await paymentDb.client.refund.count({ where: { paymentId: payment.id } })).toBe(1);
-      expect(await walletDb.walletTransfer.count({ where: { operationId: `${payment.id}:refund:${intent.refundId}` } })).toBe(1);
-      expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: customer } })).balance).toBe(before);
+      const first = await startConsumer();
+      await eventually(async () => (await observer.checkQueue(queue)).consumerCount === 1);
+      await first.close();
+      apps.splice(apps.indexOf(first), 1);
+      await eventually(async () => (await observer.checkQueue(queue)).consumerCount === 0);
+      const result = await orderService.cancel(payment.orderId, customer, { reason: 'Cancel before valid inspection' });
+      expect(result).toMatchObject({ status: 'cancelled', inspectionDisposition: 'no_inspection_fee' });
+      const event = await orderDb.outboxEvent.findFirstOrThrow({ where: { aggregateId: payment.orderId, eventType: 'order.cancelled' } });
+      expect(event.status).toBe('pending');
+      expect(await paymentDb.client.paymentInspectionResolution.count({ where: { paymentId: payment.id } })).toBe(0);
+      for (let i = 0; i < 10; i++) {
+        await orderPublisher.publishPendingEvents();
+        if ((await orderDb.outboxEvent.findUniqueOrThrow({ where: { id: event.id } })).status === 'published') break;
+      }
+      expect((await orderDb.outboxEvent.findUniqueOrThrow({ where: { id: event.id } })).status).toBe('published');
+      expect(await paymentDb.client.paymentInspectionResolution.count({ where: { paymentId: payment.id } })).toBe(0);
+      expect((await observer.checkQueue(queue)).messageCount).toBeGreaterThan(0);
+      const restarted = await startConsumer();
+      try {
+        await eventually(async () => (await observer.checkQueue(queue)).consumerCount === 1);
+        await eventually(async () => (await paymentDb.client.paymentInspectionResolution.count({ where: { paymentId: payment.id } })) === 1);
+        await rabbit.emit(event.eventType, { eventId: event.id, eventType: event.eventType, eventVersion: event.eventVersion, data: event.payload, payload: event.payload });
+        const replayId = randomUUID();
+        await rabbit.emit(event.eventType, { eventId: replayId, eventType: event.eventType, eventVersion: event.eventVersion, data: event.payload, payload: event.payload });
+        await eventually(async () => (await paymentDb.client.consumedEvent.count({ where: { eventId: replayId } })) === 1);
+        const sweepAt = new Date(Date.now() + 1000);
+        await inspection.processDue(sweepAt);
+        const intent = await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({ where: { paymentId: payment.id } });
+        expect(intent.refundId).toBeTruthy();
+        await refunds.execute(intent.refundId!);
+        await inspection.processDue(new Date(sweepAt.getTime() + 31000));
+        for (let i = 0; i < 4; i++) await paymentPublisher.publishPendingEvents();
+        await eventually(async () => (await orderDb.order.findUniqueOrThrow({ where: { id: payment.orderId } })).inspectionFinancialStatus === 'completed');
+        expect(await paymentDb.client.paymentInspectionResolution.count({ where: { paymentId: payment.id } })).toBe(1);
+        expect(await paymentDb.client.refund.count({ where: { paymentId: payment.id } })).toBe(1);
+        expect(await walletDb.walletTransfer.count({ where: { operationId: `${payment.id}:refund:${intent.refundId}` } })).toBe(1);
+        expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: customer } })).balance).toBe(before);
+      } finally {
+        await restarted.close();
+        apps.splice(apps.indexOf(restarted), 1);
+        // Parent cleanup does not know about HG-111 intent and refund FK.
+        await paymentDb.client.paymentInspectionResolution.deleteMany({ where: { paymentId: payment.id } });
+      }
     } finally {
-      await restarted.close();
-      apps.splice(apps.indexOf(restarted), 1);
-      // Parent cleanup does not know about HG-111 intent and refund FK.
-      await paymentDb.client.paymentInspectionResolution.deleteMany({ where: { paymentId: payment.id } });
+      await observer.close();
+      await broker.close();
     }
   }, 30000);
 

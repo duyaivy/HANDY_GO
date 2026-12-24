@@ -58,3 +58,7 @@ Commit `eb68dece`; Mobile 41 suites 441/441, focused follow-up worker/panel 26/2
 
 - Starting head a4c948c, CI #497 green. T11 test commit be7453b; native PostgreSQL 16.14/6 databases, real HTTP + actual ledgers, 90/90 native Payment tests, 2/2 Catalog/Order pricing, 1/1 Bidding/Catalog/Order pricing SQL, typecheck/lint pass. Read [12-integration-evidence.md](12-integration-evidence.md) for evidence and remaining limitations.
 - New Payment/Notification real RabbitMQ service-stop/restart cases collected locally but not executed; CI expected to exercise them. Verify the new exact head before declaring T11 status; no release or phase advancement based on local mocks. Device/Cloudinary and specific remaining cases still open.
+
+### CI #498 retry checkpoint, 2026-12-24
+
+Latest exact head `27b8d43` had failed CI despite all 103 Payment integration assertions passing (unhandled AMQP consume/close rejection). Mobile, Web, Tracking and pricing passed. Repair fixture: confirm consumer registration and durable queued message during outage, then restart. T12 mixed-version unit 57/57, docs activation and recovery switches; T11 still IN_PROGRESS pending new exact CI including Notification TC25. T12 regression, T13 self-check and T14 release preparation continue; real device/Cloudinary/staging and independent reviewer remain separate gates. Feature OFF; no merge/deploy.
