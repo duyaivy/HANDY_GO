@@ -154,6 +154,11 @@ export function useWorkerJobDetail(jobId?: string) {
       return res.data;
     },
     enabled: !!jobId && jobId !== 'JOB-1020',
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      return data?.inspectionPolicyVersion && (data.status === 'confirmed' || data.status === 'disputed' || data.inspectionFinancialStatus === 'pending') ? 5000 : false;
+    },
+    refetchIntervalInBackground: false,
   });
 
   const historyQuery = useQuery({

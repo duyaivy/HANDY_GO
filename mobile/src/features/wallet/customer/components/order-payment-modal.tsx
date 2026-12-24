@@ -1,7 +1,9 @@
 import type { OrderPaymentRecord, PaymentMethod } from '../../types/payment.types';
+import type { InspectionTerms } from '@/features/orders/types/order.types';
 import { useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, View } from 'react-native';
 import { Text } from '@/components/ui/text';
+import { OrdersApi } from '@/features/orders/api/orders.api';
 import { InsufficientWalletBalanceError, useOrderPayment } from '../../hooks/use-order-payment';
 import { usePreferredPaymentMethod } from '../../hooks/use-preferred-payment-method';
 import { useWallet } from '../../hooks/use-wallet';
@@ -18,6 +20,8 @@ type Props = {
   title?: string;
   subtitle?: string;
   needsConfirmation: boolean;
+  inspectionTerms?: InspectionTerms;
+  onInspectionTermsChanged?: () => void;
   onConfirmCompletion: () => Promise<unknown>;
   onResult: (payment: OrderPaymentRecord) => void;
   onClose: () => void;
@@ -33,6 +37,8 @@ export function OrderPaymentModal({
   title,
   subtitle,
   needsConfirmation,
+  inspectionTerms,
+  onInspectionTermsChanged,
   onConfirmCompletion,
   onResult,
   onClose,
@@ -55,7 +61,11 @@ export function OrderPaymentModal({
   const available = BigInt(walletState.wallet?.availableBalance ?? '0');
   const shortfall = total != null && total > available ? total - available : 0n;
   const walletReady = Boolean(walletState.wallet) && !walletState.isError && !walletState.isWalletNotFound && walletState.wallet?.status === 'active';
-  const blocked = busy || isPaying || total == null || (method === 'point' && (!walletReady || shortfall > 0n));
+  const inspectionKey = inspectionTerms ? JSON.stringify([orderId, inspectionTerms.inspectionFeeSnapshot, inspectionTerms.policyVersion]) : null;
+  const [acceptedTerms, setAcceptedTerms] = useState<string | null>(null);
+  const [staleTerms, setStaleTerms] = useState<string | null>(null);
+  const inspectionBlocked = inspectionKey !== null && (acceptedTerms !== inspectionKey || staleTerms === inspectionKey);
+  const blocked = inspectionBlocked || busy || isPaying || total == null || (method === 'point' && (!walletReady || shortfall > 0n));
   const modalTitle = title ?? (needsConfirmation ? 'Nghiệm thu & thanh toán' : 'Thanh toán đơn hàng');
   const submit = async () => {
     if (blocked || submitLock.current || total == null)
@@ -64,6 +74,20 @@ export function OrderPaymentModal({
     setBusy(true);
     setError(null);
     try {
+      if (inspectionTerms) {
+        try {
+          await OrdersApi.acknowledgeInspection(orderId, inspectionTerms);
+        }
+        catch (cause) {
+          if ((cause as { statusCode?: number })?.statusCode === 409) {
+            setAcceptedTerms(null);
+            setStaleTerms(inspectionKey);
+            onInspectionTermsChanged?.();
+            throw new Error('Điều khoản khảo sát đã thay đổi. Vui lòng đóng và tải lại đơn hàng.');
+          }
+          throw cause;
+        }
+      }
       if (!confirmed.current && needsConfirmation) {
         await onConfirmCompletion();
         confirmed.current = true;
@@ -111,6 +135,21 @@ export function OrderPaymentModal({
                   <Text className="mt-3 text-neutral-800 dark:text-neutral-200">{serviceName}</Text>
                   <Text className="mt-2 text-neutral-600 dark:text-neutral-400">{`Thợ thực hiện: ${workerName}`}</Text>
                   <Text className="mt-3 font-bold text-neutral-900 dark:text-white">{total == null ? 'Chi phí không hợp lệ. Vui lòng tải lại đơn hàng.' : `Tổng chi phí: ${formatPointsToVND(total.toString())}`}</Text>
+                  {inspectionTerms
+                    ? (
+                        <View className="mt-4 rounded-xl border border-amber-400 p-3">
+                          <Text className="font-semibold">{`Phí khảo sát (đã gồm trong tổng): ${formatPointsToVND(inspectionTerms.inspectionFeeSnapshot)}`}</Text>
+                          <Text className="mt-2 text-sm">Hủy trước báo cáo hợp lệ: hoàn lại tiền đã thanh toán. Sau báo cáo hợp lệ, nếu từ chối sửa hoặc không phản hồi trong 30 phút, đơn có thể bị hủy và giữ phí khảo sát. Có thể mở tranh chấp trong 24 giờ sau khi hủy có giữ phí.</Text>
+                          <Pressable testID="inspection-acknowledgement" accessibilityRole="checkbox" accessibilityState={{ checked: acceptedTerms === inspectionKey, disabled: busy || staleTerms === inspectionKey }} disabled={busy || staleTerms === inspectionKey} onPress={() => setAcceptedTerms(acceptedTerms === inspectionKey ? null : inspectionKey)} className="mt-3 p-2">
+                            <Text>
+                              {acceptedTerms === inspectionKey ? '☑' : '☐'}
+                              {' '}
+                              Tôi đã đọc và đồng ý với chính sách khảo sát.
+                            </Text>
+                          </Pressable>
+                        </View>
+                      )
+                    : null}
                   <Pressable testID="order-payment-point" accessibilityRole="radio" accessibilityState={{ checked: method === 'point', disabled: busy }} disabled={busy} onPress={() => setMethod('point')} className="mt-5 rounded-xl border border-emerald-600 p-4">
                     <Text className="font-semibold text-neutral-900 dark:text-white">{`${method === 'point' ? '◉' : '○'} Ví HandyGo`}</Text>
                     {walletState.isLoading ? <ActivityIndicator accessibilityLabel="Đang tải ví" /> : walletReady ? <Text className="mt-2 text-emerald-700 dark:text-emerald-300">{`Số dư ví: ${formatPointsToVND(available.toString())}`}</Text> : <Text className="mt-2 text-amber-700 dark:text-amber-300">Ví chưa sẵn sàng để thanh toán.</Text>}
