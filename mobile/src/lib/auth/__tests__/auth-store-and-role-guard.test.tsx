@@ -5,7 +5,7 @@ import { queryClient } from '@/lib/api/query-client';
 import { cleanup, render, screen } from '@/lib/test-utils';
 import { ApiError } from '@/services/api/api-error';
 import { AuthApi } from '@/services/auth/auth-api';
-import { expireOfflineBookingAccess, useAuthStore } from '@/stores/use-auth-store';
+import { expireOfflineReadAccess, useAuthStore } from '@/stores/use-auth-store';
 import { RoleGuard } from '../role-guard';
 import { getToken, removeToken, setToken } from '../utils';
 
@@ -34,6 +34,7 @@ afterEach(async () => {
     isHydrated: false,
     hydrationError: null,
     offlineCustomerId: null,
+    offlineWorkerId: null,
   });
 });
 
@@ -96,12 +97,19 @@ describe('secure Token Storage & Auth Store', () => {
       expect(useAuthStore.getState().offlineCustomerId).toBe('booking-customer');
       expect(useAuthStore.getState().isAuthenticated).toBe(false);
       now.mockReturnValue(1_800_000_000_000 + 24 * 60 * 60 * 1000);
-      expireOfflineBookingAccess();
+      expireOfflineReadAccess();
       expect(useAuthStore.getState().offlineCustomerId).toBeNull();
       await useAuthStore.getState().hydrate();
       useAuthStore.getState().setActiveMode('Worker');
       await useAuthStore.getState().hydrate(true);
       expect(useAuthStore.getState().offlineCustomerId).toBeNull();
+      expect(useAuthStore.getState().offlineWorkerId).toBe('booking-customer');
+      render(
+        <RoleGuard allowedRoles={['Worker']} offlineOrderRole="Worker">
+          <Text>Đơn đã lưu của thợ</Text>
+        </RoleGuard>,
+      );
+      expect(screen.getByText('Đơn đã lưu của thợ')).toBeOnTheScreen();
     }
     finally {
       now.mockRestore();

@@ -4,7 +4,7 @@ import { addNetworkStateListener, getNetworkStateAsync } from 'expo-network';
 import * as React from 'react';
 import { AppState } from 'react-native';
 import { useConnectivity } from '@/lib/network/connectivity';
-import { expireOfflineBookingAccess, useAuthStore } from '@/stores/use-auth-store';
+import { expireOfflineReadAccess, useAuthStore } from '@/stores/use-auth-store';
 import { catalogSnapshotKey, catalogSnapshotOptions, refreshCatalog } from './catalog-repository';
 
 export function CatalogLifecycle() {
@@ -22,11 +22,11 @@ export function CatalogLifecycle() {
       if (disposed) {
         return;
       }
-      expireOfflineBookingAccess();
+      expireOfflineReadAccess();
       const offline = useConnectivity.getState().connected === false;
       const auth = useAuthStore.getState();
-      const customerLostConnection = offline && auth.isAuthenticated && auth.activeMode === 'Customer' && !auth.isLoading;
-      if (!auth.isHydrated || customerLostConnection || (foreground && !offline && auth.hydrationError)) {
+      const sessionLostConnection = offline && auth.isAuthenticated && Boolean(auth.activeMode) && !auth.isLoading;
+      if (!auth.isHydrated || sessionLostConnection || (foreground && !offline && auth.hydrationError)) {
         void auth.hydrate(offline).then(() => {
           // The connection may return while the initial SecureStore read is in progress.
           const current = useAuthStore.getState();
@@ -34,7 +34,7 @@ export function CatalogLifecycle() {
             void current.hydrate();
           }
           if (!disposed && !offline && useConnectivity.getState().connected === false
-            && current.isAuthenticated && current.activeMode === 'Customer') {
+            && current.isAuthenticated && current.activeMode) {
             void current.hydrate(true);
           }
         });
@@ -88,7 +88,7 @@ export function CatalogLifecycle() {
       }
     });
     const unsubscribeAuth = useAuthStore.subscribe((state, previous) => {
-      if (state.activeMode !== previous.activeMode && state.activeMode === 'Customer'
+      if (state.activeMode !== previous.activeMode && state.activeMode
         && useConnectivity.getState().connected === false) {
         sync();
       }

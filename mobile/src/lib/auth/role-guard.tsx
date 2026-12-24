@@ -1,3 +1,4 @@
+import type { AppMode } from '@/stores/use-auth-store';
 import { useRootNavigationState, useRouter } from 'expo-router';
 import * as React from 'react';
 import { RouteNames } from '@/constants/route-names';
@@ -9,10 +10,11 @@ export type RoleGuardProps = {
   /** Cho phép khách vãng lai truy cập nếu đã chọn vai trò tương ứng */
   allowGuest?: boolean;
   allowOfflineBooking?: boolean;
+  offlineOrderRole?: AppMode;
   requireCustomerMode?: boolean;
 };
 
-export function RoleGuard({ allowedRoles, children, allowGuest = false, allowOfflineBooking = false, requireCustomerMode = false }: RoleGuardProps) {
+export function RoleGuard({ allowedRoles, children, allowGuest = false, allowOfflineBooking = false, offlineOrderRole, requireCustomerMode = false }: RoleGuardProps) {
   const router = useRouter();
   const rootNavigationState = useRootNavigationState();
   const isAuthenticated = useAuthStore.use.isAuthenticated();
@@ -21,9 +23,14 @@ export function RoleGuard({ allowedRoles, children, allowGuest = false, allowOff
   const hydrationError = useAuthStore.use.hydrationError();
   const isHydrated = useAuthStore.use.isHydrated();
   const offlineCustomerId = useAuthStore.use.offlineCustomerId?.();
-  const canOpenOffline = Boolean(allowOfflineBooking && offlineCustomerId);
+  const offlineWorkerId = useAuthStore.use.offlineWorkerId?.();
+  const canOpenOffline = Boolean(
+    ((allowOfflineBooking || offlineOrderRole === 'Customer') && offlineCustomerId)
+    || (offlineOrderRole === 'Worker' && offlineWorkerId),
+  );
   const activeMode = useAuthStore.use.activeMode?.();
-  const canUseMode = !requireCustomerMode || activeMode === 'Customer';
+  const requiredMode = offlineOrderRole ?? (requireCustomerMode ? 'Customer' : null);
+  const canUseMode = !requiredMode || activeMode === requiredMode;
   const isMountedRef = React.useRef(true);
 
   React.useEffect(() => {
@@ -62,7 +69,7 @@ export function RoleGuard({ allowedRoles, children, allowGuest = false, allowOff
         return;
       }
       if (hydrationError) {
-        safeReplace(RouteNames.PUBLIC_CATALOG_HOME);
+        safeReplace(offlineWorkerId ? RouteNames.WORKER_JOBS : RouteNames.PUBLIC_CATALOG_HOME);
         return;
       }
       if (allowGuest) {
@@ -101,7 +108,10 @@ export function RoleGuard({ allowedRoles, children, allowGuest = false, allowOff
     );
 
     if (!hasAllowedRole || !canUseMode) {
-      if (user.roles.includes('Worker')) {
+      if (activeMode === 'Customer' && user.roles.includes('Customer')) {
+        safeReplace(RouteNames.CUSTOMER_HOME);
+      }
+      else if (user.roles.includes('Worker')) {
         safeReplace(RouteNames.WORKER_HOME);
       }
       else if (user.roles.includes('Customer')) {
@@ -126,6 +136,8 @@ export function RoleGuard({ allowedRoles, children, allowGuest = false, allowOff
     allowGuest,
     canOpenOffline,
     canUseMode,
+    activeMode,
+    offlineWorkerId,
     guestRole,
     router,
   ]);
