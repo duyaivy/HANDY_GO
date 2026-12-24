@@ -1,11 +1,9 @@
 import type { HandyCoordinates } from '@/components/map/handy-map';
 import type {
-  CategoryItem,
-  ServiceItem,
   SubmitServiceRegistrationPayload,
   WorkerServiceRegistrationItem,
 } from '@/services/workers/workers-api';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as React from 'react';
@@ -35,9 +33,14 @@ import { Image } from '@/components/ui/image';
 import { Screen } from '@/components/ui/screen';
 import { Text } from '@/components/ui/text';
 import { RouteNames } from '@/constants/route-names';
+import { matchesCatalogSearch, normalizeCatalogSearch } from '@/features/catalog/catalog-search';
+import { CatalogStatus } from '@/features/catalog/components/catalog-status';
+import { CATALOG_FIRST_LOAD_MESSAGE, useCatalog } from '@/features/catalog/hooks/use-catalog';
+import { useConnectivity } from '@/lib/network/connectivity';
 import { DEFAULT_DEVICE_COORDINATES, DeviceLocationService } from '@/services/location/device-location';
 import { MapboxService } from '@/services/map/mapbox-service';
-import { extractDataArray, WorkersApi } from '@/services/workers/workers-api';
+import { WorkersApi } from '@/services/workers/workers-api';
+import { useAuthStore } from '@/stores/use-auth-store';
 
 type UploadedEvidenceItem = {
   id: string;
@@ -230,76 +233,33 @@ function WorkerRegistrationForm({ params, initial }: { params: RegistrationRoute
     return () => subscription.remove();
   }, [handleBack]);
 
-  // Query: Catalog Categories
-  const categoriesQuery = useQuery<CategoryItem[]>({
-    queryKey: ['catalog-categories'],
-    queryFn: async () => {
-      const res = await WorkersApi.getCategories();
-      return extractDataArray<CategoryItem>(res.data ?? res);
-    },
-    staleTime: 60 * 1000,
-  });
+  const catalog = useCatalog();
+  const categories = catalog.data?.categories;
+  const categoryQuery = normalizeCatalogSearch(categorySearchQuery);
+  const filteredCategories = categories?.filter(category => matchesCatalogSearch(category, categoryQuery)) ?? [];
+  const effectiveCategoryId = selectedCategoryId || (categories?.[0]?.id ?? '');
+  const selectedCategoryObj = categories?.find(category => category.id === effectiveCategoryId);
 
-  const categories: CategoryItem[] = React.useMemo(() => {
-    return extractDataArray<CategoryItem>(categoriesQuery.data);
-  }, [categoriesQuery.data]);
-
-  // Filter categories by search
-  const filteredCategories = React.useMemo(() => {
-    const q = categorySearchQuery.trim().toLowerCase();
-    if (!q) {
-      return categories;
-    }
-    return categories.filter(c =>
-      c.name.toLowerCase().includes(q)
-      || (c.description && c.description.toLowerCase().includes(q)),
-    );
-  }, [categories, categorySearchQuery]);
-
-  const effectiveCategoryId = selectedCategoryId || (categories[0]?.id ?? '');
-  const selectedCategoryObj = React.useMemo(
-    () => categories.find(c => c.id === effectiveCategoryId),
-    [categories, effectiveCategoryId],
-  );
-
-  // Query: Catalog Services for Selected Category
-  const servicesQuery = useQuery<ServiceItem[]>({
-    queryKey: ['catalog-services', effectiveCategoryId],
-    queryFn: async () => {
-      if (!effectiveCategoryId) {
-        return [];
-      }
-      const res = await WorkersApi.getServices(effectiveCategoryId);
-      return extractDataArray<ServiceItem>(res.data ?? res);
-    },
-    enabled: Boolean(effectiveCategoryId),
-    staleTime: 60 * 1000,
-  });
-
-  const services: ServiceItem[] = React.useMemo(() => {
-    return extractDataArray<ServiceItem>(servicesQuery.data);
-  }, [servicesQuery.data]);
-
-  // Filter services by search
-  const filteredServices = React.useMemo(() => {
-    const q = serviceSearchQuery.trim().toLowerCase();
-    if (!q) {
-      return services;
-    }
-    return services.filter(s =>
-      s.name.toLowerCase().includes(q)
-      || (s.description && s.description.toLowerCase().includes(q)),
-    );
-  }, [services, serviceSearchQuery]);
-
+  const services = catalog.data?.services.filter(service => service.categoryId === effectiveCategoryId) ?? [];
+  const serviceQuery = normalizeCatalogSearch(serviceSearchQuery);
+  const filteredServices = services.filter(service => matchesCatalogSearch(service, serviceQuery));
   const effectiveServiceId = selectedServiceId || (services[0]?.id ?? '');
-  const selectedServiceObj = React.useMemo(
-    () => services.find(s => s.id === effectiveServiceId),
-    [services, effectiveServiceId],
-  );
+  const selectedServiceObj = services.find(service => service.id === effectiveServiceId);
+
+  const requireOnlineWorker = () => {
+    const { isAuthenticated, user } = useAuthStore.getState();
+    if (!isAuthenticated || !user?.roles.includes('Worker') || useConnectivity.getState().connected === false) {
+      Alert.alert('Cần kết nối mạng', 'Hãy kết nối mạng và đăng nhập với tài khoản thợ để tiếp tục.');
+      return false;
+    }
+    return true;
+  };
 
   // Handle uploading asset to server
   const uploadAsset = async (asset: ImagePicker.ImagePickerAsset) => {
+    if (!requireOnlineWorker()) {
+      return;
+    }
     const uri = asset.uri;
     const isVideo = asset.type === 'video' || uri.endsWith('.mp4') || uri.endsWith('.mov');
     const fileType: 'image' | 'video' = isVideo ? 'video' : 'image';
@@ -388,6 +348,9 @@ function WorkerRegistrationForm({ params, initial }: { params: RegistrationRoute
 
   // Pick from Library (photos / videos)
   const handlePickFromLibrary = async () => {
+    if (!requireOnlineWorker()) {
+      return;
+    }
     try {
       const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
       if (status !== 'granted') {
@@ -418,6 +381,9 @@ function WorkerRegistrationForm({ params, initial }: { params: RegistrationRoute
 
   // Capture from Camera (photo / video)
   const handlePickFromCamera = async () => {
+    if (!requireOnlineWorker()) {
+      return;
+    }
     try {
       const { status } = await ImagePicker.requestCameraPermissionsAsync();
       if (status !== 'granted') {
@@ -471,6 +437,9 @@ function WorkerRegistrationForm({ params, initial }: { params: RegistrationRoute
 
   // Submit Registration Form (Step 4)
   const handleSubmitRegistration = async () => {
+    if (!requireOnlineWorker()) {
+      return;
+    }
     const targetCategoryId = selectedCategoryId || effectiveCategoryId;
     const targetServiceId = selectedServiceId || effectiveServiceId;
 
@@ -651,8 +620,12 @@ function WorkerRegistrationForm({ params, initial }: { params: RegistrationRoute
               )}
             </View>
 
+            {catalog.data && (
+              <CatalogStatus isRefreshing={catalog.isRefreshing} isUsingSavedData={catalog.isUsingSavedData} onRetry={catalog.refresh} />
+            )}
+
             {/* Loading indicator */}
-            {categoriesQuery.isLoading && (
+            {catalog.isLoading && (
               <View className="mt-8 items-center justify-center py-6">
                 <ActivityIndicator size="small" color="#2563EB" />
                 <Text className="mt-2 text-xs text-neutral-400">Đang tải danh mục hệ thống...</Text>
@@ -660,10 +633,10 @@ function WorkerRegistrationForm({ params, initial }: { params: RegistrationRoute
             )}
 
             {/* Error state */}
-            {categoriesQuery.isError && (
+            {catalog.isUnavailable && (
               <View testID="categories-error-state" className="mt-6 items-center justify-center rounded-2xl border border-red-200 bg-red-50/50 p-6 dark:border-red-900/40 dark:bg-red-950/20">
                 <Text className="text-center text-xs font-medium text-red-600 dark:text-red-400">
-                  Không thể tải danh mục dịch vụ từ máy chủ. Vui lòng thử lại.
+                  {CATALOG_FIRST_LOAD_MESSAGE}
                 </Text>
                 <Button
                   testID="retry-categories-btn"
@@ -671,7 +644,7 @@ function WorkerRegistrationForm({ params, initial }: { params: RegistrationRoute
                   size="sm"
                   variant="outline"
                   className="mt-3"
-                  onPress={() => categoriesQuery.refetch()}
+                  onPress={catalog.refresh}
                 />
               </View>
             )}
@@ -738,7 +711,7 @@ function WorkerRegistrationForm({ params, initial }: { params: RegistrationRoute
                 );
               })}
 
-              {filteredCategories.length === 0 && (
+              {catalog.data && filteredCategories.length === 0 && (
                 <View className="items-center justify-center rounded-2xl border border-dashed border-neutral-300 bg-white p-6 dark:border-neutral-800 dark:bg-neutral-900">
                   <Text className="text-xs text-neutral-500">
                     {`Không tìm thấy danh mục phù hợp với "${categorySearchQuery}".`}
@@ -812,8 +785,12 @@ function WorkerRegistrationForm({ params, initial }: { params: RegistrationRoute
               )}
             </View>
 
+            {catalog.data && (
+              <CatalogStatus isRefreshing={catalog.isRefreshing} isUsingSavedData={catalog.isUsingSavedData} onRetry={catalog.refresh} />
+            )}
+
             {/* Loading Services */}
-            {servicesQuery.isLoading && (
+            {catalog.isLoading && (
               <View className="mt-8 items-center justify-center py-6">
                 <ActivityIndicator size="small" color="#2563EB" />
                 <Text className="mt-2 text-xs text-neutral-400">Đang tải danh sách dịch vụ...</Text>
@@ -821,7 +798,7 @@ function WorkerRegistrationForm({ params, initial }: { params: RegistrationRoute
             )}
 
             {/* Error state */}
-            {servicesQuery.isError && (
+            {catalog.isUnavailable && (
               <View testID="services-error-state" className="mt-6 items-center justify-center rounded-2xl border border-red-200 bg-red-50/50 p-6 dark:border-red-900/40 dark:bg-red-950/20">
                 <Text className="text-center text-xs font-medium text-red-600 dark:text-red-400">
                   Không thể tải danh sách dịch vụ từ máy chủ. Vui lòng thử lại.
@@ -832,7 +809,7 @@ function WorkerRegistrationForm({ params, initial }: { params: RegistrationRoute
                   size="sm"
                   variant="outline"
                   className="mt-3"
-                  onPress={() => servicesQuery.refetch()}
+                  onPress={catalog.refresh}
                 />
               </View>
             )}
@@ -877,7 +854,7 @@ function WorkerRegistrationForm({ params, initial }: { params: RegistrationRoute
                 );
               })}
 
-              {filteredServices.length === 0 && (
+              {catalog.data && filteredServices.length === 0 && (
                 <View className="items-center justify-center rounded-2xl border border-dashed border-neutral-300 bg-white p-6 dark:border-neutral-800 dark:bg-neutral-900">
                   <Text className="text-xs text-neutral-500">
                     {`Không tìm thấy dịch vụ nào phù hợp với "${serviceSearchQuery}".`}
