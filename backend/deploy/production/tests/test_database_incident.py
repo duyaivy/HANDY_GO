@@ -448,6 +448,18 @@ class OnboardingMigrationProofTests(unittest.TestCase):
                 "apps/bidding-service/prisma/migrations/20261115000000_dashboard_bid_activity_indexes/migration.sql",
                 "apps/auth-service/prisma/migrations/20261118000000_preserve_customer_registration_history/migration.sql",
             }
+            hg111_migrations = {
+                "apps/catalog-service/prisma/migrations/20261223160400_add_service_inspection_fee/migration.sql",
+                "apps/order-service/prisma/migrations/20261223161600_add_request_inspection_policy/migration.sql",
+                "apps/order-service/prisma/migrations/20261223165700_add_order_inspection_snapshot/migration.sql",
+                "apps/order-service/prisma/migrations/20261224083000_add_order_inspections/migration.sql",
+                "apps/order-service/prisma/migrations/20261224090000_add_inspection_decisions/migration.sql",
+                "apps/order-service/prisma/migrations/20261224093000_add_inspection_resolution/migration.sql",
+                "apps/order-service/prisma/migrations/20261224103000_inspection_financial_projection/migration.sql",
+                "apps/payment-service/prisma/migrations/20261223165800_add_payment_inspection_snapshot/migration.sql",
+                "apps/payment-service/prisma/migrations/20261224100000_add_inspection_financial_resolutions/migration.sql",
+                "apps/payment-service/prisma/migrations/20261224103000_inspection_settlement_ready/migration.sql",
+            }
             later_migrations = {
                 "apps/wallet-service/prisma/migrations/20261120170000_transaction_balance_snapshots/migration.sql",
                 "apps/catalog-service/prisma/migrations/20261121000000_add_service_base_prices/migration.sql",
@@ -475,7 +487,7 @@ class OnboardingMigrationProofTests(unittest.TestCase):
                 "apps/*/prisma/migrations/**/migration.sql"
             ):
                 relative = source.relative_to(PROD.parents[1])
-                if relative.as_posix() in dashboard_migrations | later_migrations:
+                if relative.as_posix() in dashboard_migrations | later_migrations | hg111_migrations:
                     continue  # Reconstruct the historical three-host release baseline.
                 destination = root / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
@@ -499,6 +511,20 @@ class OnboardingMigrationProofTests(unittest.TestCase):
                 "migration_hash": proof["baseline_hash"],
             }
             self.assertTrue(host.rollback_migrations_compatible(current, previous))
+            # HG-111 was not part of the historical onboarding baseline and
+            # must not be authorized by the old reviewed additive proof.
+            for relative in sorted(hg111_migrations):
+                source = PROD.parents[1] / relative
+                destination = root / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(source.read_bytes().replace(b"\r\n", b"\n"))
+                changed = onboarding_migration_proof(root, host.MIGRATIONS)
+                current.update(
+                    migration_hash=changed["inventory_hash"],
+                    migration_compatibility=changed,
+                )
+                self.assertFalse(host.rollback_migrations_compatible(current, previous))
+                destination.unlink()
             for relative in dashboard_migrations:
                 source = PROD.parents[1] / relative
                 destination = root / relative
