@@ -177,6 +177,18 @@ model Order {
   selectedBidId         String?               @map("selected_bid_id") @db.Uuid
   selectedMatchResultId String?               @map("selected_match_result_id") @db.Uuid
   agreedPrice           Decimal               @map("agreed_price") @db.Decimal(12, 2)
+  inspectionFeeSnapshot Decimal?              @map("inspection_fee_snapshot") @db.Decimal
+  inspectionPolicyVersion String?            @map("inspection_policy_version") @db.VarChar(40)
+  inspectionAcknowledgedBy String?           @map("inspection_acknowledged_by") @db.Uuid
+  inspectionAcknowledgedVersion String?      @map("inspection_acknowledged_version") @db.VarChar(40)
+  inspectionAcknowledgedAt DateTime?         @map("inspection_acknowledged_at") @db.Timestamptz(6)
+  inspectionResolutionId String? @unique @map("inspection_resolution_id") @db.Uuid
+  inspectionDisposition String? @map("inspection_disposition") @db.VarChar(30)
+  inspectionCancellationReason String? @map("inspection_cancellation_reason") @db.VarChar(30)
+  inspectionResolutionRequestId String? @map("inspection_resolution_request_id") @db.VarChar(100)
+  inspectionResolutionActorId String? @map("inspection_resolution_actor_id") @db.Uuid
+  inspectionAppealDeadlineAt DateTime? @map("inspection_appeal_deadline_at") @db.Timestamptz(6)
+  inspectionAppealResolvedAt DateTime? @map("inspection_appeal_resolved_at") @db.Timestamptz(6)
   extraCostsTotal       Decimal               @default(0) @map("extra_costs_total") @db.Decimal(12, 2)
   agreedScope           String                @map("agreed_scope") @db.Text
   scheduledAt           DateTime?             @map("scheduled_at") @db.Timestamptz(6)
@@ -212,6 +224,7 @@ model Order {
   bookingProposal  BookingProposal      @relation(fields: [bookingProposalId], references: [id], onDelete: Restrict)
   statusHistory      OrderStatusHistory[]
   evidences          OrderEvidence[]
+  inspection         OrderInspection?
   extraCosts                OrderExtraCost[]
   disputeResolutions        OrderDisputeResolution[]
   settlementClaimTombstones OrderSettlementClaimTombstone[]
@@ -247,6 +260,7 @@ model OrderExtraCost {
   updatedAt       DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  inspection OrderInspection?
 
   @@index([orderId, status])
   @@index([orderId, paymentState])
@@ -295,12 +309,43 @@ model OrderDisputeResolution {
   @@schema("order_service")
 }
 
+model OrderInspection {
+  id                 String   @id @default(uuid()) @db.Uuid
+  orderId            String   @unique @map("order_id") @db.Uuid
+  clientReportId     String   @map("client_report_id") @db.VarChar(100)
+  reportFingerprint  String   @map("report_fingerprint") @db.VarChar(64)
+  submittedByUserId  String   @map("submitted_by_user_id") @db.Uuid
+  actualCondition    String   @map("actual_condition") @db.Text
+  arrivalConfirmed   Boolean  @map("arrival_confirmed")
+  recommendation     String   @db.VarChar(30)
+  extraCostId        String?  @unique @map("extra_cost_id") @db.Uuid
+  submittedAt        DateTime @map("submitted_at") @db.Timestamptz(6)
+  decisionDeadlineAt DateTime @map("decision_deadline_at") @db.Timestamptz(6)
+  decisionResumedAt DateTime? @map("decision_resumed_at") @db.Timestamptz(6)
+  decisionId         String?  @unique @map("decision_id") @db.Uuid
+  decisionRequestId  String?  @map("decision_request_id") @db.VarChar(100)
+  decision           String?  @db.VarChar(30)
+  decidedByUserId    String?  @map("decided_by_user_id") @db.Uuid
+  decidedAt          DateTime? @map("decided_at") @db.Timestamptz(6)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  extraCost OrderExtraCost? @relation(fields: [extraCostId], references: [id], onDelete: Restrict)
+  photos OrderEvidence[]
+
+  @@unique([id, orderId])
+  @@index([decisionDeadlineAt])
+  @@map("order_inspections")
+  @@schema("order_service")
+}
+
 model OrderEvidence {
   id                String   @id @default(uuid()) @db.Uuid
   orderId           String   @map("order_id") @db.Uuid
   clientEvidenceId  String?  @map("client_evidence_id") @db.VarChar(100)
   mediaType         String   @map("media_type") @db.VarChar(30)
   mediaUrl          String   @map("media_url") @db.Text
+  inspectionId      String?  @map("inspection_id") @db.Uuid
+  inspectionPublicId String? @map("inspection_public_id") @db.VarChar(512)
   evidenceType      String   @default("work") @map("evidence_type") @db.VarChar(30)
   submittedByUserId String?  @map("submitted_by_user_id") @db.Uuid
   description       String?  @db.Text
@@ -308,6 +353,9 @@ model OrderEvidence {
 
   order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
 
+  inspection OrderInspection? @relation(fields: [inspectionId, orderId], references: [id, orderId], onDelete: Cascade)
+
+  @@unique([inspectionId, inspectionPublicId])
   @@unique([orderId, clientEvidenceId])
   @@index([orderId])
   @@map("order_evidences")

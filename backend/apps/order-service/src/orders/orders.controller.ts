@@ -9,6 +9,7 @@ import {
   ParseUUIDPipe,
   Post,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -25,8 +26,13 @@ import {
   type RequestUserIdentity,
 } from '../common/decorators/current-user.decorator.js';
 import { OrdersService } from './orders.service.js';
+import { TrustedGatewayGuard } from '../common/guards/trusted-gateway.guard.js';
 import { QueryOrderDto } from './dto/query-order.dto.js';
 import { OrderResponseDto } from './dto/order-response.dto.js';
+import { DecideInspectionDto } from './dto/decide-inspection.dto.js';
+import { SubmitInspectionDto } from './dto/submit-inspection.dto.js';
+import { InspectionViewDto } from './dto/inspection-view.dto.js';
+import { AcknowledgeInspectionDto } from './dto/acknowledge-inspection.dto.js';
 import { CreateOrderEvidenceDto } from './dto/create-order-evidence.dto.js';
 import { OrderEvidenceResponseDto } from './dto/order-evidence-response.dto.js';
 import { RequestReworkDto } from './dto/request-rework.dto.js';
@@ -87,6 +93,7 @@ export class OrdersController {
   }
 
   @Get(':id')
+  @UseGuards(TrustedGatewayGuard)
   @ApiOperation({
     summary: 'Get details of an order',
     description:
@@ -130,6 +137,44 @@ export class OrdersController {
       user.roles,
     );
     return buildSuccessResponse(data, 'Status history retrieved successfully');
+  }
+
+  @Post(':id/inspection-acknowledgement')
+  @UseGuards(TrustedGatewayGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Acknowledge the inspection terms for this order' })
+  async acknowledgeInspection(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUserId() userId: string,
+    @Body() dto: AcknowledgeInspectionDto,
+  ) {
+    return buildSuccessResponse(await this.ordersService.acknowledgeInspection(id, userId, dto));
+  }
+
+  @Post(':id/inspection')
+  @UseGuards(TrustedGatewayGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Submit an immutable inspection report before repair' })
+  @ApiResponse({ status: HttpStatus.OK, type: InspectionViewDto })
+  async submitInspection(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUserId() userId: string,
+    @Body() dto: SubmitInspectionDto,
+  ) {
+    return buildSuccessResponse(await this.ordersService.submitInspection(id, userId, dto));
+  }
+
+  @Post(':id/inspection/decision')
+  @UseGuards(TrustedGatewayGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Record customer inspection price decision' })
+  @ApiResponse({ status: HttpStatus.OK, type: InspectionViewDto })
+  async decideInspection(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUserId() userId: string,
+    @Body() dto: DecideInspectionDto,
+  ) {
+    return buildSuccessResponse(await this.ordersService.decideInspection(id, userId, dto));
   }
 
   @Post(':id/confirm-readiness')

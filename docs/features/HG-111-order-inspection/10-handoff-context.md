@@ -1,24 +1,24 @@
 # HG-111 — Handoff context
 
-**Mốc 2026-12-23.** Thư mục này là điểm phục hồi giữa các phiên. Dùng tracker cho chi tiết task, dùng file này cho hành động kế tiếp.
+**Mốc 2026-12-24.** Thư mục này là điểm phục hồi giữa các phiên. Dùng tracker cho chi tiết task, dùng file này cho hành động kế tiếp.
 
 | Trường | Trạng thái |
 | --- | --- |
 | Current branch | `feature/HG-111_order_inspection`, theo dõi `origin/feature/HG-111_order_inspection`. |
 | Base commit | `ed394804b2053ccdcafcdaf179fd5dfd9046d51e` |
-| Latest relevant commit | `87223e356c8909d50d420efff0ed1fc0fc334baa` là commit T01. |
-| Current phase | Phase 2 đã xác minh. Bước kế tiếp là T03. |
-| Completed | Phase 1. T01 VERIFIED, commit `87223e35`. T02 VERIFIED, xem checkpoint Git và bằng chứng test. Xem [bằng chứng](09-progress-tracker.md#bằng-chứng-t01). |
-| In progress | Chuẩn bị T03 sau checkpoint T02. |
-| Uncommitted changes | T01 và T02 được đóng theo checkpoint riêng. |
-| Pending migrations | `20261223160400_add_service_inspection_fee` và `20261223161600_add_request_inspection_policy` đã apply và kiểm status trên PostgreSQL PGlite cô lập. Chưa apply lên môi trường phát hành. Xem [05](05-database-migrations.md). |
-| API/event contracts | T01 thêm `inspectionFee?: number` trên create/update và `inspectionFee: string \| null` ở read Service và pricing nội bộ. T02 thêm marker publish, kinh doanh giá hiệu lực ở Bidding/Proposal và contract eligibility. Event payload giữ như baseline. Xem [04](04-api-event-contracts.md). |
-| Approved business decisions | Chủ feature đã duyệt triển khai và BD-07–09. Xem [bằng chứng](03-business-decisions.md). |
-| Unresolved decisions | Xem [03](03-business-decisions.md). Commission/release, valid inspection, cancel/fault/dispute, quyết định giá và phụ phí, legacy/rollout, pricing linearization. |
-| Known bugs và conflicts | Chưa có bug HG-111 được xác nhận bằng test. Baseline không hỗ trợ evidence/Extra Cost/dispute ở confirmed, hủy hiện có refund toàn phần theo điều kiện, settlement yêu cầu completed và tính commission. Xem [01](01-source-code-analysis.md). |
-| Failed tests | RED Catalog 17 fail đúng lý do thiếu tính năng. GREEN cuối Catalog 105 pass, 0 fail. Full backend 2.864 pass, 184 skip, 0 fail. Lệnh, môi trường và lint tại [tracker](09-progress-tracker.md#bằng-chứng-t01). |
-| Blocking issues | BD-01–06 còn PENDING. Phần nội dung hoàn/hủy/lỗi thợ/Dispute của checkout phải theo quyết định tương ứng trước khi công bố cho khách. |
-| Exact next action | Đọc T03 và prompt Phase 3. Bắt đầu phần độc lập của T03 bằng RED cho lần đọc Catalog lúc acceptProposal, từ chối giá thấp hoặc phí thiếu và ghi snapshot cùng Order. Giữ production off. |
+| Latest relevant commit | `3044d803a2b86649e3cd534b085299a3847018e0` (T06 local), T05 `3d2de18f`, sau T04 `a8c84da7`, T03 `81a660b5`, T02 `e985f7c6`, T01 `87223e35`. |
+| Current phase | Phase 3 VERIFIED; T07 NOT_STARTED. |
+| Completed | Phase 1; T01–T06 VERIFIED. Xem [tracker](09-progress-tracker.md). |
+| In progress | Không có task đang chạy. |
+| Uncommitted changes | Không có sau commit checkpoint T06. Local branch ahead origin, chưa push. |
+| Pending migrations | T01–T06 verified PGlite; T06 migration Order `20261224093000_add_inspection_resolution` deploy/status và legacy fixture đạt. Chưa apply staging/production. |
+| API/event contracts | [04](04-api-event-contracts.md): T04 report/ảnh/deadline/outbox; T05 POST inspection/decision A/B, decision audit, Extra Cost eligibility có inspectionDecisionId và success event có attemptId; canStartRepair lấy từ quyết định đã xác minh + payment. T06 C/timeout/hủy/appeal, internal resolution, order.cancelled additive và resolution_updated. T07–T08 tài chính; T10 reminder. |
+| Approved business decisions | BD-01–09; quyền triển khai APPROVED. Xem [03](03-business-decisions.md). |
+| Unresolved decisions | Không còn BD PENDING; release vẫn cần quyền staging/production. |
+| Known bugs và conflicts | Feature giữ off. C/timeout ghi disposition; Payment fail closed để không tự hoàn 100% cho inspection, chờ T07–T08. Chưa thử Cloudinary thật, concurrency PostgreSQL thực tại T11. |
+| Failed tests | T06 GREEN cuối 1009 pass, 4 skip, 0 fail ở Order/Payment; migration deploy/status PGlite đạt; typecheck/lint exit 0, lint warning baseline. Chi tiết tại [tracker](09-progress-tracker.md). |
+| Blocking issues | T08/T11 cần kiểm ledger/recovery thực; không bật feature khi thiếu. |
+| Exact next action | Đọc 03, 04, 06, 07 và prompt Phase 4. T07 refund intent: verify Order internal resolution, phân biệt no-fee/valid-fee, reserve từ escrow, handle appeal cùng ID, pending/unknown không tự biến thành thất bại. T08 claim/settlement khi qua 24h không dispute hoặc Admin xử lý. Sau backend triển khai Mobile, Web Admin/FE cuối cùng theo chủ feature. Giữ production off. |
 
 ## Lệnh kiểm trạng thái
 

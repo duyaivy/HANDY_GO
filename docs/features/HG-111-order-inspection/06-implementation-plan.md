@@ -64,10 +64,10 @@
 
 **Interfaces:** `OrdersService.acceptProposal` đọc fee theo BD-09. `acknowledgeInspection(orderId, customerUserId, dto)`; payload, eligibility và event theo 04.
 
-- [ ] Thêm TC07, 08, 09, 18, 19, 20. Assert accepted fee bất biến, fee cao hơn quote trả conflict/validation, no ack không gọi Wallet ở open/debit, version stale 409, legacy đi tiếp. Test duplicate order.created mâu thuẫn snapshot.
-- [ ] Từ backend chạy `pnpm test apps/order-service/src/orders apps/order-service/src/internal apps/payment-service/src/payment-orders apps/payment-service/src/order-events`. RED tại snapshot/ack.
-- [ ] Đọc fee trực tiếp khi accept, kiểm lại source và identity dưới khóa. Thêm write-once và ack server-side, bảo vệ tạo Payment và debit. Thử trường 0 và cạnh tranh với hủy.
-- [ ] Chạy lại command và migrate/status Order + Payment trên test DB. GREEN: thu đúng giá gốc, snapshot giữ qua cập nhật Catalog. Ghi tracker/handoff.
+- [x] Thêm TC07, 08, 09, 18, 19, 20. Assert accepted fee bất biến, fee cao hơn quote trả conflict/validation, no ack không gọi Wallet ở open/debit, version stale 409, legacy đi tiếp. Test duplicate order.created mâu thuẫn snapshot.
+- [x] Từ backend chạy `pnpm test apps/order-service/src/orders apps/order-service/src/internal apps/payment-service/src/payment-orders apps/payment-service/src/order-events`. RED tại snapshot/ack.
+- [x] Đọc fee trực tiếp khi accept, kiểm lại source và identity dưới khóa. Thêm write-once và ack server-side, bảo vệ tạo Payment và debit. Thử trường 0 và cạnh tranh với hủy.
+- [x] Chạy lại command và migrate/status Order + Payment trên test DB. GREEN: thu đúng giá gốc, snapshot giữ qua cập nhật Catalog. Nội dung hiển thị cho khách thuộc T09 và các BD liên quan. Ghi tracker/handoff.
 
 **Acceptance:** Không có checkout luồng mới đi qua khi thiếu terms đã xác nhận. **Commit:** `feat(order): snapshot inspection terms and gate checkout`.
 
@@ -76,7 +76,7 @@
 
 **Files:** Sửa `backend/apps/order-service/prisma/schema.prisma`, `backend/apps/order-service/src/orders/orders.controller.ts`, `backend/apps/order-service/src/orders/orders.service.ts`, `backend/apps/order-service/src/orders/orders.module.ts`, `backend/apps/order-service/src/orders/orders.service.spec.ts`, `backend/libs/common/src/events/event-patterns.ts`. Tạo `backend/apps/order-service/src/orders/dto/submit-inspection.dto.ts`, `backend/apps/order-service/prisma/migrations/<timestamp>_add_order_inspections/migration.sql`.
 
-**Interfaces:** `submitInspection(orderId, workerUserId, dto)` và InspectionView theo 04. Kết quả giữ reportId và extraCostId nếu có đề xuất tăng.
+**Interfaces:** `submitInspection(orderId, workerUserId, dto)` và InspectionView theo 04. Kết quả giữ reportId, decisionDeadlineAt (submittedAt + 30 phút, BD-02) và extraCostId nếu có đề xuất tăng. T04 không thực thi timeout/hủy/chi tiền.
 
 - [ ] Thêm TC12–14 và replay report, receipt của người khác, ảnh không thể thay/xóa bằng endpoint work, không lấy ảnh inspection để đủ evidence finish.
 - [ ] Từ backend chạy `pnpm test apps/order-service/src/orders`. RED tại report và guard mới.
@@ -90,7 +90,7 @@
 
 **Files:** Sửa `backend/apps/order-service/src/orders/orders.service.ts`, `backend/apps/order-service/src/orders/orders.controller.ts`, `backend/apps/order-service/src/internal/internal-order.service.ts`, `backend/apps/order-service/src/consumers/payment-events.consumer.ts`, `backend/apps/order-service/src/orders/orders.service.spec.ts`, `backend/apps/order-service/test/order-concurrency.spec.ts`, `backend/apps/payment-service/src/payment-orders/payment-orders.service.ts`. Tạo `backend/apps/order-service/src/orders/dto/decide-inspection.dto.ts`.
 
-**Interfaces:** `decideInspection(orderId, customerUserId, dto)` theo 04. T06 xử lý C, T05 phải từ chối C cho đến khi disposition được triển khai và feature vẫn tắt.
+**Interfaces:** `decideInspection(orderId, customerUserId, dto)` theo 04. T06 xử lý C, T05 phải từ chối C cho đến khi disposition được triển khai và feature vẫn tắt. BD-04/05 đã duyệt: A chỉ giữ giá, B chỉ tăng giá; retry cùng Extra Cost, không đổi khi debit bất định. Migration additive lưu quyết định A/B.
 
 - [ ] Thêm TC01–03, 12, 15–17 và TC26 cho callback cũ. Assert cùng quyết định một event, xung đột chỉ một lần thắng, wrong attempt không mở start, lách qua extra-cost approve/reject/cancel thường bị chặn.
 - [ ] Từ backend chạy `pnpm test apps/order-service/src/orders apps/order-service/src/internal apps/order-service/src/consumers apps/order-service/test/order-concurrency.spec.ts apps/payment-service/src/payment-orders`. RED tại decision và prestart extra.
@@ -108,7 +108,7 @@
 
 - [ ] Thêm TC10–11, TC17 và conflict giữa start/cancel/dispute cùng attempt chưa rõ. Kiểm không thể complete từ dispute trước sửa, không outbox generic thiếu disposition cho enabled.
 - [ ] Từ backend chạy `pnpm test apps/order-service/src/orders apps/order-service/src/internal apps/order-service/test/order-messaging.spec.ts`. RED với confirmed dispute/disposition.
-- [ ] Mở đường dispute trước sửa, giới hạn Admin action, viết quyết định C và hủy/hoàn không phí đúng BD. Ghi cùng outbox và history trong một transaction.
+- [ ] Mở đường dispute trước sửa và hậu khiếu nại sau timeout, giới hạn Admin action, viết quyết định C và hủy/hoàn không phí đúng BD. Thêm worker timeout bền vững, dùng deadline lưu tại T04 và khóa race với phản hồi/dispute; nếu chưa phản hồi sau 30 phút thì hủy với disposition giữ snapshot. Không thực thi bút toán ở Order. Ghi cùng outbox và history trong một transaction.
 - [ ] Chạy lại command. GREEN: payload có ID/snapshot, legacy vẫn dùng disposition cũ. Ghi tracker/handoff.
 
 **Acceptance:** Mỗi đơn hủy có quyết định tài chính duy nhất và truy vết được. **Commit:** `feat(order): record inspection cancellation outcomes`.

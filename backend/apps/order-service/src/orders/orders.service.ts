@@ -8,16 +8,21 @@ import {
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { createHash } from 'node:crypto';
-import { Prisma, type OrderStatus } from '@prisma/order-client';
+import { createHash, randomUUID } from 'node:crypto';
+import { CloudinaryService } from '@app/cloudinary';
+import { Prisma, type Order, type OrderStatus } from '@prisma/order-client';
 import {
+  EVENT_PATTERNS,
   normalizeMultiSelectValues,
   toPrismaMultiFilter,
   type OrderCreatedPayload,
   type OrderStatusChangedPayload,
 } from '@app/common';
 import { assertProposalAmount, assertProposalMinimum } from '../common/utils/assert-proposal-minimum.js';
+import { inspectionCanStart } from '../common/utils/inspection-decision.js';
+import { hasInspectionAcknowledgement } from '../common/utils/inspection-acknowledgement.js';
 import { ProposalSourceVerifierService } from '../booking-proposals/services/proposal-source-verifier.service.js';
+import { CatalogPricingClient } from '../service-requests/services/catalog-pricing.client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { OrderOutboxRepository } from '../common/outbox/order-outbox.repository.js';
 import { generateOrderCode } from '../common/utils/code-generator.util.js';
@@ -27,6 +32,10 @@ import {
   ORDER_ERROR_MESSAGES,
 } from '../common/constants/order-errors.js';
 import type { QueryOrderDto } from './dto/query-order.dto.js';
+import type { DecideInspectionDto } from './dto/decide-inspection.dto.js';
+import type { SubmitInspectionDto } from './dto/submit-inspection.dto.js';
+import type { InspectionViewDto } from './dto/inspection-view.dto.js';
+import type { AcknowledgeInspectionDto } from './dto/acknowledge-inspection.dto.js';
 import type { AdminQueryOrderDto } from './dto/admin-query-order.dto.js';
 import {
   DisputeSortBy,
@@ -76,6 +85,8 @@ export class OrdersService {
     private readonly outboxRepo: OrderOutboxRepository,
     @Optional() private readonly paymentRefundClient?: PaymentRefundClient,
     @Optional() private readonly proposalSourceVerifier?: ProposalSourceVerifierService,
+    private readonly catalogPricing?: CatalogPricingClient,
+    @Optional() private readonly cloudinary?: CloudinaryService,
   ) { }
 
   /**
@@ -91,7 +102,14 @@ export class OrdersService {
     // 1. Initial query to resolve serviceRequestId for consistent hierarchical locking
     const initialProposal = await this.prisma.bookingProposal.findUnique({
       where: { id: proposalId },
-      select: { id: true, serviceRequestId: true, workerUserId: true },
+      select: {
+        id: true,
+        serviceRequestId: true,
+        workerUserId: true,
+        serviceRequest: {
+          select: { serviceId: true, minimumBidPriceSnapshot: true, inspectionPolicyVersion: true },
+        },
+      },
     });
 
     if (!initialProposal) {
@@ -106,6 +124,14 @@ export class OrdersService {
         code: ORDER_ERROR_CODES.NOT_PROPOSAL_PARTICIPANT,
         message: 'Only the assigned worker can accept this booking proposal',
       });
+    }
+
+    const initialRequest = initialProposal.serviceRequest;
+    const inspectionPolicyVersion = initialRequest?.inspectionPolicyVersion ?? null;
+    let inspectionPricing: Awaited<ReturnType<CatalogPricingClient['getInspectionPricing']>> | null = null;
+    if (inspectionPolicyVersion !== null) {
+      if (!this.catalogPricing) throw new ServiceUnavailableException('Catalog pricing unavailable');
+      inspectionPricing = await this.catalogPricing.getInspectionPricing(initialRequest);
     }
 
     return this.prisma.$transaction(async (tx) => {
@@ -187,10 +213,19 @@ export class OrdersService {
 
       const minimumPrice = request.minimumBidPriceSnapshot == null ? null : Number(request.minimumBidPriceSnapshot);
       const agreedPrice = Number(proposal.agreedPrice);
+      if ((request.inspectionPolicyVersion ?? null) !== inspectionPolicyVersion ||
+        (inspectionPricing && (request.serviceId !== initialRequest.serviceId ||
+          minimumPrice !== Number(initialRequest.minimumBidPriceSnapshot)))) {
+        throw new ConflictException({
+          code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+          message: 'Request inspection terms changed. Reload the proposal and retry.',
+        });
+      }
       // Persisted terms on legacy requests keep their price floor exemption. Payment still requires whole VND.
-      if (minimumPrice === null) assertProposalAmount(agreedPrice);
+      if (inspectionPricing) assertProposalMinimum(agreedPrice, inspectionPricing.minimumAllowedPrice);
+      else if (minimumPrice === null) assertProposalAmount(agreedPrice);
       else assertProposalMinimum(agreedPrice, minimumPrice);
-      if (proposal.selectionSource === 'bid') {
+      if (proposal.selectionSource === 'bid' || inspectionPricing) {
         if (!this.proposalSourceVerifier) throw new ServiceUnavailableException('Bidding verification unavailable');
         // shortcut: Verify under Order locks until Bidding can guarantee eligibility across the commit.
         await this.proposalSourceVerifier.verifyProposalSource({
@@ -198,6 +233,7 @@ export class OrdersService {
           serviceRequestId: request.id,
           workerUserId,
           sourceBidId: proposal.sourceBidId ?? undefined,
+          ...(inspectionPricing && { sourceMatchResultId: proposal.sourceMatchResultId ?? undefined }),
           minimumPrice,
           purpose: 'accept-proposal',
         });
@@ -275,6 +311,10 @@ export class OrdersService {
           selectedBidId: proposal.sourceBidId,
           selectedMatchResultId: proposal.sourceMatchResultId,
           agreedPrice: proposal.agreedPrice,
+          ...(inspectionPricing && {
+            inspectionFeeSnapshot: inspectionPricing.inspectionFee,
+            inspectionPolicyVersion,
+          }),
           agreedScope: proposal.agreedScope,
           scheduledAt: proposal.scheduledAt ?? request.scheduledAt,
           addressText: request.addressText ?? '',
@@ -369,6 +409,10 @@ export class OrdersService {
             selectedMatchResultId: createdOrder.selectedMatchResultId ?? null,
             serviceId: createdOrder.serviceId,
             agreedPrice: createdOrder.agreedPrice.toString(),
+            ...(inspectionPricing && {
+              inspectionFeeSnapshot: inspectionPricing.inspectionFee.toString(),
+              inspectionPolicyVersion,
+            }),
             currency: 'VND',
             paymentFlow:
               (createdOrder as { paymentFlow?: 'legacy_postpaid' | 'upfront_escrow' })
@@ -391,6 +435,46 @@ export class OrdersService {
         ...createdOrder,
         statusHistory: [historyEntry],
       });
+    });
+  }
+
+  async acknowledgeInspection(orderId: string, customerUserId: string, dto: AcknowledgeInspectionDto) {
+    return this.prisma.$transaction(async (tx) => {
+      const order = await this.lockAndGetOrderOrThrow(orderId, tx);
+      if (order.customerUserId !== customerUserId) {
+        throw new ForbiddenException({
+          code: ORDER_ERROR_CODES.NOT_ORDER_OWNER,
+          message: 'Only the customer can acknowledge inspection terms for this order.',
+        });
+      }
+      const inspectionFeeSnapshot = order.inspectionFeeSnapshot?.toString();
+      const policyVersion = order.inspectionPolicyVersion;
+      if (inspectionFeeSnapshot === undefined || !policyVersion ||
+        inspectionFeeSnapshot !== dto.inspectionFeeSnapshot || policyVersion !== dto.policyVersion) {
+        throw new ConflictException({
+          code: 'INSPECTION_TERMS_CHANGED',
+          message: 'Inspection terms changed. Reload the order and review the terms.',
+        });
+      }
+      if (hasInspectionAcknowledgement(order)) {
+        return { inspectionFeeSnapshot, policyVersion, acknowledgedAt: order.inspectionAcknowledgedAt };
+      }
+      if (!['created', 'confirmed'].includes(order.status) ||
+        !['unpaid', 'pending', 'failed'].includes(order.paymentState)) {
+        throw new ConflictException({
+          code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+          message: 'Inspection terms cannot be acknowledged after checkout has closed.',
+        });
+      }
+      const updated = await tx.order.update({
+        where: { id: orderId },
+        data: {
+          inspectionAcknowledgedBy: customerUserId,
+          inspectionAcknowledgedVersion: policyVersion,
+          inspectionAcknowledgedAt: new Date(),
+        },
+      });
+      return { inspectionFeeSnapshot, policyVersion, acknowledgedAt: updated.inspectionAcknowledgedAt };
     });
   }
 
@@ -502,6 +586,17 @@ export class OrdersService {
           message:
             'Đơn hàng chưa được thanh toán. Khách hàng cần thanh toán bằng Point trước khi thợ bắt đầu làm việc.',
         });
+      }
+
+      if (order.inspectionPolicyVersion != null) {
+        const report = await tx.orderInspection.findUnique({ where: { orderId }, include: { extraCost: true } });
+        if (!inspectionCanStart(order, report)) {
+          throw new ConflictException({
+            code: report?.decision === 'accept_extra_cost'
+              ? 'INSPECTION_EXTRA_PAYMENT_REQUIRED' : 'INSPECTION_APPROVAL_REQUIRED',
+            message: 'Inspection approval and payment of the linked extra cost are required before repair.',
+          });
+        }
       }
 
       // Lean Dispatch Rule 3: Single in_progress order per worker
@@ -962,6 +1057,18 @@ export class OrdersService {
         });
       }
 
+      if (order.inspectionPolicyVersion != null) {
+        const report = await tx.orderInspection.findUnique({ where: { orderId } });
+        if (report && order.customerUserId !== userId) {
+          throw new ConflictException({ code: 'INSPECTION_RESOLUTION_REQUIRED', message: 'Open a dispute to cancel after inspection as a worker or administrator.' });
+        }
+        return this.cancelInspectionTx(tx, order, {
+          disposition: report ? 'valid_inspection_fee' : 'no_inspection_fee',
+          cause: report ? 'customer_cancel' : 'before_report',
+          actorId: userId, note: dto.reason, report,
+        });
+      }
+
       const now = new Date();
       const updateResult = await tx.order.updateMany({
         where: {
@@ -1027,6 +1134,287 @@ export class OrdersService {
     });
   }
 
+  /** One durable cancellation ID; the later appeal may alter the fee, not create a second cancellation. */
+  private async cancelInspectionTx(
+    tx: Prisma.TransactionClient,
+    order: Order,
+    input: {
+      disposition: 'valid_inspection_fee' | 'no_inspection_fee';
+      cause: 'before_report' | 'reject_repair' | 'customer_cancel' | 'timeout' | 'admin_dispute';
+      actorId: string | null;
+      note: string;
+      requestId?: string;
+      report: { id: string; extraCostId: string | null } | null;
+      now?: Date;
+    },
+  ): Promise<OrderResponseDto> {
+    const now = input.now ?? new Date();
+    if (!order.inspectionPolicyVersion || order.inspectionFeeSnapshot == null || order.inspectionResolutionId ||
+        order.startedAt || order.settlementClaimState === 'claimed' || order.settlementClaimState === 'settled' ||
+        order.paymentState === 'pending' || order.paymentState === 'partially_refunded' || order.paymentState === 'refunded' ||
+        (input.disposition === 'valid_inspection_fee' && (!input.report || order.paymentState !== 'paid'))) {
+      throw new ConflictException({ code: 'INSPECTION_RESOLUTION_UNAVAILABLE', message: 'Inspection cancellation is not safe in the current state.' });
+    }
+    const extra = input.report?.extraCostId
+      ? await tx.orderExtraCost.findFirst({ where: { id: input.report.extraCostId, orderId: order.id } }) : null;
+    if (input.report?.extraCostId && (!extra || extra.paymentState === 'pending' || extra.activePaymentAttemptId ||
+        (input.cause === 'reject_repair' && !['unpaid','failed'].includes(extra.paymentState)))) {
+      throw new ConflictException({ code: ORDER_ERROR_CODES.EXTRA_COST_PAYMENT_IN_PROGRESS, message: 'Resolve the linked payment before cancelling.' });
+    }
+    const id = randomUUID();
+    const appealDeadline = input.disposition === 'valid_inspection_fee' ? new Date(now.getTime() + 86_400_000) : null;
+    const data = {
+      status: 'cancelled' as const, cancelledAt: now, cancelReason: input.note,
+      inspectionResolutionId: id, inspectionDisposition: input.disposition,
+      inspectionCancellationReason: input.cause, inspectionResolutionActorId: input.actorId,
+      inspectionResolutionRequestId: input.requestId ?? null, inspectionAppealDeadlineAt: appealDeadline,
+      ...(order.status === 'disputed' && { disputeResolvedAt: now, disputeResolutionNote: input.note }),
+      version: { increment: 1 },
+    };
+    const updated = await tx.order.updateMany({ where: { id: order.id, status: order.status, inspectionResolutionId: null }, data });
+    if (!updated.count) throw new ConflictException({ code: 'INSPECTION_RESOLUTION_CONFLICT', message: 'Order changed concurrently.' });
+    if (extra && ['pending_approval', 'approved'].includes(extra.status) && ['unpaid','failed'].includes(extra.paymentState)) {
+      const cancelled = await tx.orderExtraCost.update({ where: { id: extra.id }, data: { status: 'cancelled', cancelledAt: now, version: { increment: 1 } } });
+      await this.outboxRepo.createEvent({
+        aggregateType: ORDER_CONSTANTS.AGGREGATE_ORDER, aggregateId: order.id,
+        eventType: ORDER_CONSTANTS.EVENT_ORDER_EXTRA_COST_CANCELLED, eventVersion: 1,
+        payload: { orderId: order.id, orderCode: order.orderCode, extraCostId: extra.id, customerUserId: order.customerUserId,
+          customerId: order.customerUserId, workerUserId: order.workerUserId, workerId: order.workerUserId,
+          cancelledByUserId: input.actorId, itemName: extra.itemName, amount: extra.amount.toString(), currency: 'VND',
+          extraCostVersion: cancelled.version, cancelledAt: now.toISOString(), reportId: input.report!.id },
+      }, tx);
+    }
+    const history = await tx.orderStatusHistory.create({ data: {
+      orderId: order.id, fromStatus: order.status, toStatus: 'cancelled', changedByUserId: input.actorId, reason: input.note,
+    } });
+    const cancelledOrder = await tx.order.findUniqueOrThrow({ where: { id: order.id } });
+    await this.outboxRepo.createEvent({
+      aggregateType: ORDER_CONSTANTS.AGGREGATE_ORDER, aggregateId: order.id,
+      eventType: ORDER_CONSTANTS.EVENT_ORDER_CANCELLED, eventVersion: 1,
+      payload: {
+        orderId: order.id, orderCode: order.orderCode, customerUserId: order.customerUserId, customerId: order.customerUserId,
+        workerUserId: order.workerUserId, workerId: order.workerUserId, paymentState: order.paymentState,
+        cancelledByUserId: input.actorId, cancelReason: input.note, cancelledAt: now.toISOString(),
+        decisionId: id, inspectionDisposition: input.disposition, inspectionFeeSnapshot: order.inspectionFeeSnapshot.toString(),
+        inspectionAppealDeadlineAt: appealDeadline?.toISOString() ?? null, inspectionCancellationReason: input.cause,
+        ...(input.report && { reportId: input.report.id }),
+      },
+    }, tx);
+    return this.formatOrderResponse({ ...cancelledOrder, statusHistory: [history] });
+  }
+
+  /** DB-backed polling rechecks the same Order row lock used by decision/dispute/start. */
+  async expireInspection(orderId: string, now = new Date()): Promise<boolean> {
+    return this.prisma.$transaction(async tx => {
+      const order = await this.lockAndGetOrderOrThrow(orderId, tx);
+      if (!order.inspectionPolicyVersion || order.status !== 'confirmed' || order.paymentState !== 'paid' || order.inspectionResolutionId) return false;
+      const report = await tx.orderInspection.findUnique({ where: { orderId } });
+      if (!report || report.decisionId || report.decisionResumedAt || report.decisionDeadlineAt > now) return false;
+      await this.cancelInspectionTx(tx, order, { disposition: 'valid_inspection_fee', cause: 'timeout',
+        actorId: null, note: 'Inspection decision timed out', report, now });
+      return true;
+    });
+  }
+
+  private inspectionRejectionView(report: Parameters<OrdersService['formatInspection']>[0], order: Order) {
+    return { ...this.formatInspection(report), decision: 'reject_repair', decisionId: order.inspectionResolutionId,
+      decidedAt: order.cancelledAt, orderStatus: order.status };
+  }
+
+  private formatInspection(report: {
+    id: string; submittedAt: Date; decisionDeadlineAt: Date; actualCondition: string;
+    recommendation: string; extraCostId: string | null; decision?: string | null; decisionId?: string | null; decidedAt?: Date | null; photos: { id: string; mediaUrl: string }[];
+  }): InspectionViewDto {
+    return {
+      reportId: report.id, submittedAt: report.submittedAt,
+      decisionDeadlineAt: report.decisionDeadlineAt, actualCondition: report.actualCondition,
+      recommendation: report.recommendation, extraCostId: report.extraCostId,
+      photos: [...report.photos].sort((a, b) => a.id.localeCompare(b.id)).map(({ id, mediaUrl }) => ({ id, mediaUrl })),
+      decision: report.decision ?? null, decisionId: report.decisionId ?? null, decidedAt: report.decidedAt ?? null, financialStatus: null, breakdown: null,
+    };
+  }
+
+  /** T04: one authenticated report per inspection-enabled order, no financial disposition. */
+  async submitInspection(orderId: string, workerUserId: string, dto: SubmitInspectionDto): Promise<InspectionViewDto> {
+    const condition = typeof dto.actualCondition === 'string' ? dto.actualCondition.trim() : '';
+    const extra = dto.extraCost;
+    const normalizedExtra = extra && {
+      itemName: typeof extra.itemName === 'string' ? extra.itemName.trim() : '',
+      reason: typeof extra.reason === 'string' ? extra.reason.trim() : '',
+      amount: extra.amount,
+    };
+    if (dto.arrivalConfirmed !== true || !condition || condition.length > 2000 ||
+        typeof dto.clientReportId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(dto.clientReportId) ||
+        !Array.isArray(dto.photos) || dto.photos.length < 1 || dto.photos.length > 5 ||
+        dto.photos.some(photo => !photo || typeof photo.publicId !== 'string' ||
+          photo.publicId.length > 512 || !/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(photo.publicId) ||
+          typeof photo.uploadReceipt !== 'string' || !/^[a-f0-9]{64}$/.test(photo.uploadReceipt)) ||
+        new Set(dto.photos.map(photo => photo.publicId)).size !== dto.photos.length ||
+        (dto.recommendation !== 'retain_price' && dto.recommendation !== 'additional_cost') ||
+        (dto.recommendation === 'retain_price' && extra !== undefined) ||
+        (dto.recommendation === 'additional_cost' && (!normalizedExtra ||
+          normalizedExtra.itemName.length < 2 || normalizedExtra.itemName.length > 200 ||
+          normalizedExtra.reason.length < 3 || normalizedExtra.reason.length > 2000 ||
+          !Number.isSafeInteger(normalizedExtra.amount) || normalizedExtra.amount < 1 ||
+          normalizedExtra.amount > 9_999_999_999))) {
+      throw new BadRequestException({ code: 'INSPECTION_REPORT_INVALID', message: 'Invalid inspection report or photos.' });
+    }
+    const fingerprint = createHash('sha256').update(JSON.stringify({
+      condition, recommendation: dto.recommendation, extra: normalizedExtra ?? null,
+      photos: dto.photos.map(({ publicId, uploadReceipt }) => ({ publicId, uploadReceipt })),
+    })).digest('hex');
+
+    return this.prisma.$transaction(async tx => {
+      const order = await this.lockAndGetOrderOrThrow(orderId, tx);
+      if (order.workerUserId !== workerUserId) {
+        throw new ForbiddenException({ code: ORDER_ERROR_CODES.NOT_ORDER_OWNER, message: 'Only the assigned worker can submit inspection.' });
+      }
+      const existing = await tx.orderInspection.findUnique({ where: { orderId }, include: { photos: { orderBy: { createdAt: 'asc' } } } });
+      if (existing) {
+        if (existing.clientReportId === dto.clientReportId && existing.reportFingerprint === fingerprint) {
+          return this.formatInspection(existing);
+        }
+        throw new ConflictException({ code: 'INSPECTION_REPORT_CONFLICT', message: 'An inspection report already exists.' });
+      }
+      if (!order.inspectionPolicyVersion || order.inspectionFeeSnapshot == null ||
+          order.status !== 'confirmed' || order.paymentState !== 'paid') {
+        throw new ConflictException({ code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION, message: 'Inspection requires an enabled, confirmed and paid order.' });
+      }
+      const urls = await Promise.all(dto.photos.map(photo =>
+        this.cloudinary?.verifyInspectionPhoto({ ...photo, ownerId: workerUserId }),
+      ));
+      if (urls.some(url => !url)) {
+        throw new BadRequestException({ code: 'INSPECTION_PHOTO_UNVERIFIED', message: 'Inspection photos must be verified uploads owned by the worker.' });
+      }
+      const extraCost = normalizedExtra ? await tx.orderExtraCost.create({
+        data: {
+          orderId, itemName: normalizedExtra.itemName, amount: new Prisma.Decimal(normalizedExtra.amount),
+          reason: normalizedExtra.reason, createdByUserId: workerUserId,
+          status: 'pending_approval', paymentState: 'unpaid',
+        },
+      }) : null;
+      const submittedAt = new Date();
+      const decisionDeadlineAt = new Date(submittedAt.getTime() + 30 * 60_000);
+      const report = await tx.orderInspection.create({
+        data: {
+          orderId, clientReportId: dto.clientReportId, reportFingerprint: fingerprint,
+          actualCondition: condition, submittedByUserId: workerUserId, arrivalConfirmed: true,
+          recommendation: dto.recommendation, extraCostId: extraCost?.id ?? null,
+          submittedAt, decisionDeadlineAt,
+        },
+      });
+      const photos = await Promise.all(dto.photos.map((photo, index) => tx.orderEvidence.create({
+        data: {
+          orderId, inspectionId: report.id, inspectionPublicId: photo.publicId,
+          mediaType: 'image', evidenceType: 'inspection',
+          mediaUrl: urls[index]!, submittedByUserId: workerUserId,
+        },
+      })));
+      await this.outboxRepo.createEvent({
+        aggregateType: ORDER_CONSTANTS.AGGREGATE_ORDER, aggregateId: orderId,
+        eventType: EVENT_PATTERNS.ORDER_INSPECTION_REPORTED, eventVersion: 1,
+        payload: {
+          orderId, orderCode: order.orderCode, customerUserId: order.customerUserId,
+          workerUserId, reportId: report.id, recommendation: dto.recommendation,
+          occurredAt: submittedAt.toISOString(), decisionDeadlineAt: decisionDeadlineAt.toISOString(),
+        },
+      }, tx);
+      return this.formatInspection({ ...report, photos });
+    });
+  }
+
+  /** T05: A/B only. C and timeout resolution remain fail-closed until T06. */
+  async decideInspection(orderId: string, customerUserId: string, dto: DecideInspectionDto): Promise<InspectionViewDto & { orderStatus: string }> {
+    if (!dto || typeof dto.requestId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(dto.requestId) ||
+        !['accept_original', 'accept_extra_cost', 'reject_repair'].includes(dto.decision) ||
+        (dto.inspectionPerformed !== undefined && dto.inspectionPerformed !== true)) {
+      throw new BadRequestException({ code: 'INSPECTION_DECISION_INVALID', message: 'Invalid inspection decision.' });
+    }
+    return this.prisma.$transaction(async tx => {
+      const order = await this.lockAndGetOrderOrThrow(orderId, tx);
+      if (order.customerUserId !== customerUserId) {
+        throw new ForbiddenException({ code: ORDER_ERROR_CODES.NOT_ORDER_OWNER, message: 'Only the customer can decide inspection.' });
+      }
+      const report = await tx.orderInspection.findUnique({ where: { orderId }, include: { photos: true } });
+      if (!report || report.id !== dto.reportId || !order.inspectionPolicyVersion) {
+        throw new ConflictException({ code: 'INSPECTION_REPORT_CONFLICT', message: 'Inspection report does not match the order.' });
+      }
+      if (order.inspectionResolutionId) {
+        if (dto.decision === 'reject_repair' && order.inspectionCancellationReason === 'reject_repair' &&
+            order.inspectionResolutionActorId === customerUserId) return this.inspectionRejectionView(report, order);
+        throw new ConflictException({ code: 'INSPECTION_DECISION_CONFLICT', message: 'Inspection cancellation has already been recorded.' });
+      }
+      if (dto.decision === 'reject_repair') {
+        const now = new Date();
+        if (dto.inspectionPerformed !== true || order.status !== 'confirmed' || order.paymentState !== 'paid' ||
+            report.recommendation !== 'additional_cost' || !report.extraCostId ||
+            (report.decision !== 'accept_extra_cost' && (report.decisionId || (!report.decisionResumedAt && now >= report.decisionDeadlineAt))) ||
+            (report.decisionId && report.decisionRequestId === dto.requestId)) {
+          throw new ConflictException({ code: 'INSPECTION_DECISION_CONFLICT', message: 'Reject repair requires confirmed inspection and an unpaid additional charge.' });
+        }
+        await this.cancelInspectionTx(tx, order, { disposition: 'valid_inspection_fee', cause: 'reject_repair',
+          actorId: customerUserId, note: 'Customer rejected repair after inspection', requestId: dto.requestId, report, now });
+        const cancelled = await tx.order.findUniqueOrThrow({ where: { id: orderId } });
+        await this.outboxRepo.createEvent({ aggregateType: ORDER_CONSTANTS.AGGREGATE_ORDER, aggregateId: orderId,
+          eventType: EVENT_PATTERNS.ORDER_INSPECTION_DECIDED, eventVersion: 1,
+          payload: { orderId, reportId: report.id, decisionId: cancelled.inspectionResolutionId!, customerUserId, workerUserId: order.workerUserId, decision: dto.decision, occurredAt: now.toISOString() },
+        }, tx);
+        return this.inspectionRejectionView(report, cancelled);
+      }
+      if (report.decisionId) {
+        if (report.decision === dto.decision && report.decidedByUserId === customerUserId) {
+          return { ...this.formatInspection(report), orderStatus: order.status };
+        }
+        throw new ConflictException({ code: 'INSPECTION_DECISION_CONFLICT', message: 'A different decision has already been recorded.' });
+      }
+      const now = new Date();
+      if (order.status !== 'confirmed' || order.paymentState !== 'paid' || (!report.decisionResumedAt && now >= report.decisionDeadlineAt)) {
+        throw new ConflictException({ code: 'INSPECTION_DECISION_UNAVAILABLE', message: 'Inspection decision is no longer available.' });
+      }
+      const isExtra = dto.decision === 'accept_extra_cost';
+      if (isExtra ? report.recommendation !== 'additional_cost' || !report.extraCostId
+        : report.recommendation !== 'retain_price' || report.extraCostId !== null) {
+        throw new ConflictException({ code: 'INSPECTION_DECISION_CONFLICT', message: 'Decision does not match the worker recommendation.' });
+      }
+      const decisionId = randomUUID();
+      if (isExtra) {
+        const extra = await tx.orderExtraCost.findFirst({ where: { id: report.extraCostId!, orderId } });
+        if (!extra || extra.status !== 'pending_approval' || extra.paymentState !== 'unpaid' || extra.activePaymentAttemptId) {
+          throw new ConflictException({ code: 'INSPECTION_EXTRA_COST_CONFLICT', message: 'Linked extra cost cannot be approved.' });
+        }
+        const approved = await tx.orderExtraCost.update({
+          where: { id: extra.id },
+          data: { status: 'approved', approvedAt: now, version: { increment: 1 } },
+        });
+        await this.outboxRepo.createEvent({
+          aggregateType: ORDER_CONSTANTS.AGGREGATE_ORDER, aggregateId: orderId,
+          eventType: ORDER_CONSTANTS.EVENT_ORDER_EXTRA_COST_APPROVED, eventVersion: 1,
+          payload: {
+            orderId, orderCode: order.orderCode, customerUserId, customerId: customerUserId,
+            workerUserId: order.workerUserId, workerId: order.workerUserId, extraCostId: approved.id,
+            itemName: approved.itemName, amount: approved.amount.toString(), currency: 'VND',
+            reason: approved.reason, extraCostVersion: approved.version, approvedAt: now.toISOString(),
+            reportId: report.id, decisionId,
+          },
+        }, tx);
+      }
+      const updated = await tx.orderInspection.update({
+        where: { id: report.id },
+        data: { decisionId, decisionRequestId: dto.requestId, decision: dto.decision, decidedByUserId: customerUserId, decidedAt: now },
+        include: { photos: true },
+      });
+      await this.outboxRepo.createEvent({
+        aggregateType: ORDER_CONSTANTS.AGGREGATE_ORDER, aggregateId: orderId,
+        eventType: EVENT_PATTERNS.ORDER_INSPECTION_DECIDED, eventVersion: 1,
+        payload: {
+          orderId, reportId: report.id, decisionId, customerUserId, workerUserId: order.workerUserId,
+          decision: dto.decision, occurredAt: now.toISOString(),
+        },
+      }, tx);
+      return { ...this.formatInspection(updated), orderStatus: order.status };
+    });
+  }
+
   /**
    * Add proof of work evidence (ORD-10).
    * Allowed ONLY for the assigned Worker while the order is in_progress.
@@ -1052,6 +1440,17 @@ export class OrdersService {
           code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
           message: `Evidence can only be uploaded while the order is in 'in_progress' status. Current status is '${order.status}'.`,
         });
+      }
+
+      if (order.inspectionPolicyVersion != null) {
+        const report = await tx.orderInspection.findUnique({ where: { orderId }, include: { photos: true } });
+        let mediaPath = '';
+        try { mediaPath = decodeURIComponent(new URL(dto.mediaUrl).pathname); } catch { /* invalid URL handled by existing DTO */ }
+        if (report?.photos.some(photo => photo.mediaUrl === dto.mediaUrl ||
+          (photo.inspectionPublicId && (mediaPath.endsWith('/' + photo.inspectionPublicId) ||
+            mediaPath.replace(/\.[^/.]+$/, '').endsWith('/' + photo.inspectionPublicId))))) {
+          throw new BadRequestException({ code: 'INSPECTION_EVIDENCE_IMMUTABLE', message: 'Inspection evidence cannot be reused as work evidence.' });
+        }
       }
 
       // 1. Idempotency Guard: Check if evidence with this clientEvidenceId already exists
@@ -1164,7 +1563,7 @@ export class OrdersService {
     await this.findById(orderId, userId, roles);
 
     const evidences = await this.prisma.orderEvidence.findMany({
-      where: { orderId },
+      where: { orderId, evidenceType: { not: 'inspection' } },
       orderBy: { createdAt: 'desc' },
     });
 
@@ -1366,6 +1765,13 @@ export class OrdersService {
         });
       }
 
+      if (order.inspectionPolicyVersion != null) {
+        const inspection = await tx.orderInspection.findUnique({ where: { orderId } });
+        if (inspection?.extraCostId === extraCostId) {
+          throw new ConflictException({ code: 'INSPECTION_DECISION_REQUIRED', message: 'Use the inspection decision flow for this extra cost.' });
+        }
+      }
+
       if (extraCost.status !== 'pending_approval') {
         throw new ConflictException({
           code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
@@ -1459,6 +1865,13 @@ export class OrdersService {
           code: ORDER_ERROR_CODES.EXTRA_COST_NOT_FOUND,
           message: ORDER_ERROR_MESSAGES.EXTRA_COST_NOT_FOUND,
         });
+      }
+
+      if (order.inspectionPolicyVersion != null) {
+        const inspection = await tx.orderInspection.findUnique({ where: { orderId } });
+        if (inspection?.extraCostId === extraCostId) {
+          throw new ConflictException({ code: 'INSPECTION_DECISION_REQUIRED', message: 'Use the inspection decision flow for this extra cost.' });
+        }
       }
 
       if (extraCost.status !== 'pending_approval') {
@@ -1557,6 +1970,13 @@ export class OrdersService {
           code: ORDER_ERROR_CODES.EXTRA_COST_NOT_FOUND,
           message: ORDER_ERROR_MESSAGES.EXTRA_COST_NOT_FOUND,
         });
+      }
+
+      if (order.inspectionPolicyVersion != null) {
+        const report = await tx.orderInspection.findUnique({ where: { orderId } });
+        if (report?.extraCostId === extraCostId) {
+          throw new ConflictException({ code: 'INSPECTION_DECISION_REQUIRED', message: 'Use the inspection decision flow for this extra cost.' });
+        }
       }
 
       const activePaymentAttemptId =
@@ -1665,7 +2085,21 @@ export class OrdersService {
       const order = await this.lockAndGetOrderOrThrow(orderId, tx);
 
       const now = new Date();
-      if (order.status === 'completed') {
+      if (order.inspectionPolicyVersion && (order.status === 'confirmed' || order.status === 'cancelled')) {
+        if (order.customerUserId !== userId && (order.status === 'cancelled' || order.workerUserId !== userId)) {
+          throw new ForbiddenException({ code: ORDER_ERROR_CODES.NOT_ORDER_OWNER, message: 'Only an eligible participant can dispute inspection.' });
+        }
+        if (order.status === 'cancelled' && (!order.inspectionResolutionId || order.inspectionDisposition !== 'valid_inspection_fee' ||
+            !order.inspectionAppealDeadlineAt || now >= order.inspectionAppealDeadlineAt || order.inspectionAppealResolvedAt ||
+            order.settlementClaimState === 'claimed' || order.settlementClaimState === 'settled')) {
+          throw new ConflictException({ code: 'INSPECTION_APPEAL_UNAVAILABLE', message: 'The inspection appeal is not available.' });
+        }
+        if (order.status === 'confirmed') {
+          if (order.paymentState !== 'paid') {
+            throw new ConflictException({ code: 'INSPECTION_PAYMENT_IN_PROGRESS', message: 'Resolve base payment before opening this dispute.' });
+          }
+        }
+      } else if (order.status === 'completed') {
         if (order.customerUserId !== userId) {
           throw new ForbiddenException({
             code: ORDER_ERROR_CODES.DISPUTE_ONLY_CUSTOMER_AFTER_COMPLETION,
@@ -1730,6 +2164,7 @@ export class OrdersService {
           disputedAt: now,
           disputeReason: dto.reason,
           disputeCategory: dto.category ?? null,
+          ...(order.inspectionPolicyVersion && { disputeResolvedAt: null, disputeResolutionNote: null }),
           version: { increment: 1 },
         },
       });
@@ -2288,6 +2723,9 @@ export class OrdersService {
         throw new BadRequestException({ code: ORDER_ERROR_CODES.LEGACY_ACTION_NOT_ALLOWED_AFTER_COMPLETION, message: ORDER_ERROR_MESSAGES.LEGACY_ACTION_NOT_ALLOWED_AFTER_COMPLETION });
       }
 
+      if (order.inspectionPolicyVersion && ['confirmed', 'cancelled'].includes(order.disputePreviousStatus ?? '')) {
+        return this.resolveInspectionDisputeTx(tx, order, adminUserId, dto);
+      }
       const now = new Date();
       let nextStatus: OrderStatus = order.disputePreviousStatus ?? 'in_progress';
       const orderUpdateData: Prisma.OrderUpdateInput = {
@@ -2455,6 +2893,48 @@ export class OrdersService {
     });
   }
 
+  private async resolveInspectionDisputeTx(tx: Prisma.TransactionClient, order: Order, adminId: string, dto: ResolveDisputeDto): Promise<OrderResponseDto> {
+    const now = new Date();
+    const report = await tx.orderInspection.findUnique({ where: { orderId: order.id } });
+    const isAppeal = order.disputePreviousStatus === 'cancelled';
+    if (dto.action === 'cancel') {
+      if ((dto.inspectionDisposition !== 'valid_inspection_fee' && dto.inspectionDisposition !== 'no_inspection_fee') || (dto.inspectionDisposition === 'valid_inspection_fee' && !report)) {
+        throw new BadRequestException({ code: 'INSPECTION_DISPOSITION_REQUIRED', message: 'Specify the verified inspection outcome.' });
+      }
+      if (!isAppeal) return this.cancelInspectionTx(tx, order, { disposition: dto.inspectionDisposition,
+        cause: 'admin_dispute', actorId: adminId, note: dto.resolutionNote, report, now });
+      if (!order.inspectionResolutionId || !order.inspectionAppealDeadlineAt || order.inspectionAppealResolvedAt) {
+        throw new ConflictException({ code: 'INSPECTION_APPEAL_UNAVAILABLE', message: 'Inspection appeal has already been resolved.' });
+      }
+    } else if (dto.action !== 'resume_previous_state' || isAppeal) {
+      throw new ConflictException({ code: 'INSPECTION_RESOLUTION_REQUIRED', message: 'Cannot complete or reopen a cancelled inspection order.' });
+    }
+    const status = isAppeal ? 'cancelled' : 'confirmed';
+    const updated = await tx.order.updateMany({ where: { id: order.id, status: 'disputed' }, data: {
+      status, disputeResolvedAt: now, disputeResolutionNote: dto.resolutionNote, version: { increment: 1 },
+      ...(isAppeal && { inspectionDisposition: dto.inspectionDisposition, inspectionAppealResolvedAt: now }),
+    } });
+    if (!updated.count) throw new ConflictException('Dispute changed concurrently');
+    if (!isAppeal && report && !report.decisionId) {
+      await tx.orderInspection.update({ where: { id: report.id }, data: { decisionResumedAt: now } });
+    }
+    const history = await tx.orderStatusHistory.create({ data: {
+      orderId: order.id, fromStatus: 'disputed', toStatus: status, changedByUserId: adminId, reason: dto.resolutionNote,
+    } });
+    if (isAppeal) {
+      await this.outboxRepo.createEvent({
+        aggregateType: ORDER_CONSTANTS.AGGREGATE_ORDER, aggregateId: order.id,
+        eventType: EVENT_PATTERNS.ORDER_INSPECTION_RESOLUTION_UPDATED, eventVersion: 1,
+        payload: { orderId: order.id, decisionId: order.inspectionResolutionId!, customerUserId: order.customerUserId,
+          workerUserId: order.workerUserId, inspectionDisposition: dto.inspectionDisposition!,
+          inspectionFeeSnapshot: order.inspectionFeeSnapshot!.toString(), occurredAt: now.toISOString() },
+      }, tx);
+    }
+    await this.emitOrderStatusChangedEvent(tx, order, 'disputed', status, { reason: dto.resolutionNote, resolution: dto.action, resolvedAt: now.toISOString() });
+    const resolved = await tx.order.findUniqueOrThrow({ where: { id: order.id } });
+    return this.formatOrderResponse({ ...resolved, statusHistory: [history] });
+  }
+
   /**
    * Find single order by ID with authorization check.
    */
@@ -2469,7 +2949,9 @@ export class OrdersService {
         statusHistory: {
           orderBy: { createdAt: 'asc' },
         },
+        inspection: { include: { photos: { orderBy: { createdAt: 'asc' } }, extraCost: true } },
         evidences: {
+          where: { evidenceType: { not: 'inspection' } },
           orderBy: { createdAt: 'desc' },
         },
         extraCosts: {
@@ -2724,6 +3206,7 @@ export class OrdersService {
         skip,
         take: limit,
         include: {
+          inspection: { include: { photos: true, extraCost: true } },
           statusHistory: {
             orderBy: { createdAt: 'desc' },
             take: 1,
@@ -2801,6 +3284,7 @@ export class OrdersService {
       this.prisma.order.findMany({
         where,
         include: {
+          inspection: { include: { photos: true, extraCost: true } },
           evidences: {
             where: { evidenceType: 'dispute' },
             orderBy: { createdAt: 'desc' },
@@ -2833,6 +3317,14 @@ export class OrdersService {
         orderCode: order.orderCode,
         status: order.status,
         disputePreviousStatus: order.disputePreviousStatus,
+        ...(order.inspectionPolicyVersion && {
+          inspectionFeeSnapshot: order.inspectionFeeSnapshot?.toString() ?? null,
+          inspectionPolicyVersion: order.inspectionPolicyVersion,
+          inspection: order.inspection ? this.formatInspection(order.inspection) : null,
+          inspectionDisposition: order.inspectionDisposition,
+          inspectionResolutionId: order.inspectionResolutionId,
+          inspectionAppealDeadlineAt: order.inspectionAppealDeadlineAt,
+        }),
         customerUserId: order.customerUserId,
         workerUserId: order.workerUserId,
         customer: { id: order.customerUserId },
@@ -3038,6 +3530,18 @@ export class OrdersService {
       selectedBidId: order.selectedBidId,
       selectedMatchResultId: order.selectedMatchResultId,
       agreedPrice,
+      inspectionFeeSnapshot: order.inspectionFeeSnapshot?.toString() ?? null,
+      inspectionPolicyVersion: order.inspectionPolicyVersion ?? null,
+      inspectionAcknowledgedAt: order.inspectionAcknowledgedAt ?? null,
+      ...(order.inspection !== undefined && { inspection: order.inspection ? (order.inspectionCancellationReason === 'reject_repair'
+        ? { ...this.formatInspection(order.inspection), decision: 'reject_repair', decisionId: order.inspectionResolutionId, decidedAt: order.cancelledAt }
+        : this.formatInspection(order.inspection)) : null }),
+      ...(order.inspectionPolicyVersion != null && {
+        inspectionResolutionId: order.inspectionResolutionId ?? null, inspectionDisposition: order.inspectionDisposition ?? null,
+        inspectionAppealDeadlineAt: order.inspectionAppealDeadlineAt ?? null, inspectionAppealResolvedAt: order.inspectionAppealResolvedAt ?? null,
+      }),
+      ...(order.inspectionPolicyVersion != null && { canStartRepair: inspectionCanStart(order, order.inspection) }),
+
       extraCostsTotal,
       finalTotalAmount,
       hasUnpaidApprovedExtraCosts,

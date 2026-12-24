@@ -47,3 +47,12 @@ Tạo yêu cầu/đơn, bid/revise/recommendation, accept, checkout upfront và 
 - Mobile từ `mobile/`: `pnpm run test --runInBand --watchAll=false` và `pnpm run lint`. Web từ `frontend/`: `npm test` và `npm run lint`.
 - Dùng tập lệnh e2e/order-bidding và Compose Tracking theo workflow CI khi môi trường sẵn sàng. Không xoá volume ngoài project test disposable.
 - Mỗi lần chạy lưu đối tượng test, command, SHA, môi trường, pass/fail/skip, nguyên nhân, đường dẫn bằng chứng đã ẩn thông tin nhạy cảm. Ghi timeout, skip và test chưa chạy rõ ràng. [CI](../../../.github/workflows/pr-ci.yml) · [Payment integration](../../../backend/apps/payment-service/test/integration/hg99-upfront-escrow-e2e.int-spec.ts) · [Order concurrency](../../../backend/apps/order-service/test/order-concurrency.spec.ts)
+
+## Bổ sung do BD-02 duyệt 2026-12-24
+
+- T04: lưu deadline server đúng 30 phút, retry không đổi deadline; ảnh inspection không phải evidence finish.
+- T05–T06/T11: quyết định và worker timeout cạnh tranh cùng khóa; timeout không chạy trước deadline, không chạy lại sau phản hồi/chờ phụ phí/dispute; khởi động lại worker vẫn xử lý đủ, chỉ một disposition/outbox. Khách được mở dispute sau timeout.
+- T07–T08/T11: kiểm thử refund đúng snapshot, không thu lại phí, giải ngân/khôi phục theo BD-01/06.
+- T09–T10: điều khoản trước checkout, thông báo report, nhắc lúc còn 5 phút; notification fail không ảnh hưởng deadline.
+
+- BD-04/05 (T05–T07): A không hợp lệ khi report tăng giá; B chỉ khoản liên kết, deadline chỉ chặn quyết định đầu tiên; replay cùng lựa chọn giữ ID. Sau B, pending/failure/bất định chặn start; callback sai attempt/amount/participants không thay paid. C và chuyển B→C sau chưa thu/failed xác minh ở T06–T07, không mở C trước dedicated disposition.

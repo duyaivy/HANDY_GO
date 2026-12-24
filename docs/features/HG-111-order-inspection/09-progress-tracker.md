@@ -1,6 +1,6 @@
 # HG-111 — Progress tracker
 
-**Cập nhật:** 2026-12-23 · **Branch dự kiến:** `feature/HG-111_order_inspection` · **Baseline:** `ed394804b2053ccdcafcdaf179fd5dfd9046d51e`
+**Cập nhật:** 2026-12-24 · **Branch dự kiến:** `feature/HG-111_order_inspection` · **Baseline:** `ed394804b2053ccdcafcdaf179fd5dfd9046d51e`
 
 | Trạng thái | Bằng chứng cần có |
 | --- | --- |
@@ -16,7 +16,7 @@
 | --- | --- | --- | --- |
 | 1 · Analysis and Design | COMPLETED | Phân tích tĩnh và hồ sơ | Chủ feature duyệt plan và BD còn mở. Không có test sản phẩm cho scope hồ sơ. |
 | 2 · Catalog và Bidding | VERIFIED | T01–T02 | Hai task đã qua nghiệm thu phạm vi phase. |
-| 3 · Order Inspection | NOT_STARTED | T03–T06 | Sau Catalog/Bidding và BD liên quan. |
+| 3 · Order Inspection | VERIFIED | T03–T06 | T03–T06 VERIFIED trong phạm vi local; concurrency PostgreSQL thực ở T11. |
 | 4 · Payment và Wallet | NOT_STARTED | T07–T08 | Sau disposition contract và duyệt tài chính. |
 | 5 · Mobile, Admin, Notification | NOT_STARTED | T09–T10 | Sau contract tương ứng. |
 | 6 · Integration Testing | NOT_STARTED | T11 | Chuẩn bị stack cô lập và evidence. |
@@ -31,11 +31,11 @@ Ký hiệu `—` là chưa có dữ liệu. Nhánh `HG-111 local` dưới đây 
 | Task | Status | Dependency | Assignee | Branch | Commit | PR | Test command | Result | Còn lại | Next action | Last updated |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | T01 | VERIFIED | Duyệt triển khai và BD-08 đã APPROVED | Codex | HG-111 local | `87223e35` | — | `./node_modules/.bin/vitest run apps/catalog-service`, Prisma migrate deploy/status | 105 pass, 0 fail, 0 skip. Migration DB test đạt. | — | Chuyển sang T02 | 2026-12-23 |
-| T02 | VERIFIED | T01 VERIFIED, BD-07–09 APPROVED | Codex | HG-111 local | Commit checkpoint T02 | — | Suite Bidding và Order liên quan, Prisma deploy/status Order | 464 pass, 12 skip, 0 fail. Migration trên PGlite đạt. | Phần accept TC08/09/19 thuộc T03 | Mở T03 cho snapshot và kiểm tra khi accept | 2026-12-23 |
-| T03 | NOT_STARTED | T02, BD-07–09 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Mở task snapshot/ack | 2026-12-23 |
-| T04 | NOT_STARTED | T03, BD-02 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Mở task report/evidence | 2026-12-23 |
-| T05 | NOT_STARTED | T04, BD-02/04/05 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Mở task decision/extra | 2026-12-23 |
-| T06 | NOT_STARTED | T05, BD-02–06 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Mở task disposition/dispute | 2026-12-23 |
+| T02 | VERIFIED | T01 VERIFIED, BD-07–09 APPROVED | Codex | HG-111 local | `e985f7c6` | — | Suite Bidding và Order liên quan, Prisma deploy/status Order | 464 pass, 12 skip, 0 fail. Migration trên PGlite đạt. | Phần accept TC08/09/19 thuộc T03 | Mở T03 cho snapshot và kiểm tra khi accept | 2026-12-23 |
+| T03 | VERIFIED | T02 VERIFIED, BD-07–09 APPROVED | Codex | HG-111 local | `81a660b5` | — | Suite Order và Payment liên quan, Prisma deploy/status | 431 pass, 1 skip, 0 fail. Migration Order + Payment trên PGlite đạt. | Nội dung hiển thị ở T09 theo BD liên quan | Chuyển T04 (BD-02 APPROVED) | 2026-12-24 |
+| T04 | VERIFIED | T03 VERIFIED, BD-02 APPROVED | Codex | HG-111 local | `a8c84da7` | — | `corepack pnpm test apps/order-service libs/cloudinary`, Prisma deploy/status (PGlite), typecheck, lint | 714 pass, 4 skip, 0 fail; migration đạt; lint scope sạch | Timeout execution, dispute, tiền, notification, kiểm concurrency PostgreSQL thực tại T11 | T05 sau BD-04/05 | 2026-12-24 |
+| T05 | VERIFIED | T04 VERIFIED; BD-02/04/05 APPROVED | Codex | HG-111 local | `3d2de18f` | — | `corepack pnpm test apps/order-service apps/payment-service`, Prisma deploy/status (PGlite), typecheck, scoped lint | 998 pass, 4 skip, 0 fail; backend 2941 pass, 184 skip, 0 fail; migration đạt. | T06 C/disposition/timeout; T11 concurrency PostgreSQL thực | Chờ BD-03/06 | 2026-12-24 |
+| T06 | VERIFIED | T05 VERIFIED; BD-02–06 APPROVED | Codex | HG-111 local | `3044d803` | — | `corepack pnpm test apps/order-service apps/payment-service`, typecheck, lint, Prisma deploy/status | 1009 pass, 4 skip, 0 fail; migration đạt. | T07–T08 money; T11 PostgreSQL race | Mở T07 (BD-01 APPROVED) | 2026-12-24 |
 | T07 | NOT_STARTED | T03, T06, BD-01/03/05/06 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Mở task refund intent | 2026-12-23 |
 | T08 | NOT_STARTED | T07, BD-01/06 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Mở task settlement/recovery | 2026-12-23 |
 | T09 | NOT_STARTED | T01–T06, T08, BD-02/04/05/08/09 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Mở task Mobile/Admin | 2026-12-23 |
@@ -73,3 +73,45 @@ Codex xác minh ngày 2026-12-23 trên nhánh `feature/HG-111_order_inspection`,
 - `./node_modules/.bin/tsc --noEmit -p tsconfig.build.json`, `./node_modules/.bin/tsc --noEmit -p tsconfig.prisma.json`, `./node_modules/.bin/oxlint apps/order-service/ apps/bidding-service/` và `git diff --check` đạt. Lần này chạy test tập trung theo yêu cầu.
 - Review độc lập phát hiện hai điểm, đều đã có RED riêng rồi GREEN. Giữ sàn gốc cho việc xác thực báo giá nguồn, dùng phí mới cho giá đề xuất đã thương lượng. Draft cũ có giá tham khảo tối đa dưới sàn nhận 409 để xem lại. Luồng tạo draft hoặc lưu lại service/description cập nhật giá tham khảo và trả lại dải mới, kể cả khi phí cao hơn toàn bộ dải cũ.
 - Marker phiên bản `inspection-v1` chỉ ghi lúc publish khi `ORDER_INSPECTION_ENABLED=true` và phí khác null. Chưa kích hoạt production. Recommendation được tạo từ request đã publish ở Matching và không mang giá. Order kiểm lại nguồn recommendation và sàn của agreedPrice khi tạo proposal.
+
+## Bằng chứng T03
+
+Codex xác minh ngày 2026-12-24 trên nhánh `feature/HG-111_order_inspection`, từ base `e985f7c63d9dc73cbe1f80934ce6243e163d13f9`.
+
+- RED `./node_modules/.bin/vitest run apps/order-service/src/orders/orders.service.spec.ts`: 4 fail, 93 pass trước khi có snapshot. RED tiếp theo tái hiện thiếu acknowledgement ở Order và Payment, Payment bỏ qua khác phí/version, replay mâu thuẫn, và thiếu guard trên HTTP. Test mới sau review tái hiện thiếu đối chiếu giá gốc và thợ.
+- GREEN `./node_modules/.bin/vitest run apps/order-service/src/orders apps/order-service/src/internal apps/payment-service/src/payment-orders apps/payment-service/src/order-events apps/payment-service/src/common/clients/order-eligibility.client.spec.ts`: 22 suite đạt, 1 suite skip, 431 pass, 1 skip, 0 fail. Bao phủ fee 0, giá đúng sàn, từ chối giá dưới phí và pricing không đọc được, snapshot còn nguyên sau khi Catalog đổi phí, đúng Customer, stale terms, authorization gateway và Wallet không debit khi thiếu hoặc lệch terms. Có test hủy thắng khóa Payment trước khi tạo attempt và reject replay mâu thuẫn. T11 vẫn cần outage/out-of-order và tích hợp escrow.
+- Prisma generate Order và Payment đạt. Chạy `./node_modules/.bin/prisma migrate deploy` và `migrate status` với `--schema=apps/<service>-service/prisma/schema.prisma --config=apps/<service>-service/prisma/prisma.config.ts` cho Order và Payment trên PostgreSQL PGlite 0.4.3 cô lập. Đã seed một hàng legacy mỗi DB trước khi apply hai migration T03. Hàng legacy giữ null, phí 0 giữ nguyên, Order CHECK chặn actor/version sai, Payment CHECK chặn phí cao hơn giá gốc. Deploy lại không pending, status up to date. Chưa kiểm thử production PostgreSQL.
+- `./node_modules/.bin/tsc --noEmit -p tsconfig.build.json`, `./node_modules/.bin/tsc --noEmit -p tsconfig.prisma.json`, `./node_modules/.bin/oxlint apps/order-service/ apps/payment-service/ libs/common/` và `git diff --check` đạt. Review độc lập đã được xử lý bằng guard Gateway trên route mới và đối chiếu giá gốc/thợ với Payment trước tạo debit.
+
+
+## Bằng chứng T04
+
+Codex xác minh ngày 2026-12-24, branch `feature/HG-111_order_inspection`, commit code `a8c84da70bf267af955765b9573f76a4ae9d0394`, từ HEAD `9458628bbd1850f217237cadef3a90fc3f7316cd`. Linux, Node 24.24.0, corepack pnpm 10.17.1, frozen lockfile. Superpowers không có trong môi trường; đã thực hiện TDD và self-review, không có independent agent review.
+
+- RED: `corepack pnpm test apps/order-service/src/orders/order-inspection.spec.ts`: 13 fail, 0 pass trước khi implement. Lần bootstrap sớm hơn chưa đủ Prisma clients, sau generate với URL localhost giả mới chạy RED thật.
+- GREEN cuối: `corepack pnpm test apps/order-service libs/cloudinary`: 53 suite pass, 3 suite skip; 714 pass, 4 skip, 0 fail. TC12–14: start trước approval bị từ chối, report/ảnh/amount sai không ghi, owner sai 403, receipt sai bị từ chối, idempotent replay và deadline không đổi, Extra Cost chỉ pending/unpaid, ảnh inspection không đủ evidence finish, xóa/reuse bị chặn, detail kiểm participant/Admin và Trusted Gateway, không lộ receipt/fingerprint. Provider lookup được mock, chưa smoke với tài khoản Cloudinary phát hành.
+- `corepack pnpm run typecheck` và `corepack pnpm run lint` exit 0 trên implementation, lint toàn backend có 10 warning baseline ngoài diff. `corepack pnpm exec oxlint apps/order-service/ libs/cloudinary/ libs/common/` và `git diff --check` đạt. Lần GREEN cuối thêm 2 test, không đổi implementation sau typecheck/lint.
+- Migration T04: PostgreSQL PGlite 0.6.4 disposable, áp SQL của 15 migration cũ, seed legacy order/evidence và tạo lịch sử migration có checksum tương ứng trong DB test. Chạy `prisma migrate deploy --schema=apps/order-service/prisma/schema.prisma --config=apps/order-service/prisma/prisma.config.ts` qua socket localhost test, apply migration mới thành công. Kiểm evidence cũ null linkage, một report được tạo, report trùng SQLSTATE 23505, evidence inspection thiếu linkage SQLSTATE 23514, liên kết ảnh hợp lệ. Chạy lại deploy: no pending; `prisma migrate status`: up to date. Chưa chạy production PostgreSQL hoặc concurrency thực; T11 phải kiểm.
+- Nghiệp vụ: BD-02 đã APPROVED; T04 lưu deadline 30 phút từ submittedAt, phát `order.inspection.reported` và không thực thi hủy/thu/hoàn/giải ngân hay tự mở quyền start. Trong thời gian chưa có T05–T06, start/cancel đơn enabled và generic cancel Extra Cost liên kết fail closed. Không kích hoạt feature production. Không push, merge hay deploy.
+
+## Bằng chứng T05
+
+Codex xác minh 2026-12-24, branch `feature/HG-111_order_inspection`, base `7b7f0e23`, code commit `3d2de18f03062079bf7e5fcf3f1f5a7b383b6205`. Linux, Node 24.24.0, corepack pnpm 10.17.1. Superpowers không có; TDD và self-review, không có independent agent review.
+
+- RED `corepack pnpm test apps/order-service/src/orders/order-inspection-decision.spec.ts`: 6 fail khi chưa có implementation. GREEN tập trung 480 pass, 1 skip, 0 fail. Test quyết định A/B, report/owner/deadline sai, replay, cạnh tranh quyết định dưới mock khóa, đúng Extra Cost và attempt, callback cũ/sai không mở start, retry sau failure xác minh, không bypass qua route thông thường. HTTP DTO/Trusted Gateway cũng được kiểm.
+- GREEN cuối `corepack pnpm test apps/order-service apps/payment-service`: 78 suite pass, 3 suite skip; 998 pass, 4 skip, 0 fail. Lần chạy trước lỗi fixture HG-99 thiếu DI CatalogPricingClient (dependency tồn tại từ trước T05), đã thêm provider vào test module; rerun HG-99 riêng 15/15 pass và chạy lại cả hai service. Không sửa nghiệp vụ HG-99 để làm xanh test.
+- `corepack pnpm run typecheck` exit 0 sau sửa narrow nullable; `corepack pnpm exec oxlint apps/order-service/ apps/payment-service/ libs/common/` exit 0. Lint backend trước đó exit 0 với 10 warning ngoài diff. `git diff --check` đạt.
+- Migration `20261224090000_add_inspection_decisions`: PGlite 0.6.4 disposable; nạp 16 migration cũ, seed order/report, apply bằng Prisma migrate deploy với schema/config Order qua socket localhost test. Legacy giữ null, choice lệch recommendation, deadline boundary và decision không đủ field bị CHECK từ chối; A hợp lệ ghi được. Deploy lại no pending, migrate status up to date. Chưa dùng PostgreSQL production; concurrency thực nằm ở T11.
+- Nghiệp vụ: chỉ quyết định A/B, giữ deadline bất biến, C trả conflict cho đến disposition T06. Reservation prestart chỉ cho Extra Cost liên kết đúng decision; callback success phải đúng attempt, số tiền và actor; start yêu cầu base paid cùng A hoặc B đã paid. Đơn legacy giữ luồng cũ. T06 chờ BD-03/06, T07–T08 còn BD-01. Không bật feature, push, merge hay deploy.
+
+- GREEN hồi quy toàn backend: `corepack pnpm test`, 285 suite pass, 21 suite skip; 2941 pass, 184 skip, 0 fail. Lần đầu 58 fail do thiếu key JWT local (Auth/Gateway/Message); tạo cặp RSA test mới vào `backend/keys/` được Git ignore, không sửa .env.example, chạy lại toàn bộ đạt. Không commit keys. Các suite PostgreSQL thật vẫn skip theo cấu hình.
+
+## Bằng chứng T06
+
+2026-12-24, Linux Node 24.24.0, corepack pnpm 10.17.1, branch HG-111, base `23d97e4d`, code `3044d803a2b86649e3cd534b085299a3847018e0`. Superpowers chưa có; self-review/TDD.
+
+- RED: `corepack pnpm test apps/order-service/src/orders/order-inspection-decision.spec.ts`: 5 fail, 8 pass cho C, pending/failed, timeout, dispute/appeal. GREEN 13 pass ban đầu; thêm no-fee, resume, deadline/appeal, worker cancel guard, duplicate, scanner, internal contract, generic refund fail-closed.
+- GREEN cuối `corepack pnpm test apps/order-service apps/payment-service`: 79 suite pass, 3 skip; 1009 pass, 4 skip, 0 fail. Các test DTO/admin queue cũ cập nhật để kiểm contract additive confirmed/cancelled.
+- `corepack pnpm run typecheck` và lint exit 0 trên implementation; toàn backend 10 cảnh báo baseline ngoài diff. Diff check đạt.
+- Migration `20261224093000_add_inspection_resolution`: apply 17 migration cũ rồi seed 2 đơn đại diện legacy và enabled trên DB test PGlite 0.6.4, Prisma migrate deploy/status qua local socket. Legacy null, sai trạng thái/check deadline 23h bị SQLSTATE 23514, timeout đúng 24h ghi được, dispute -> cancelled và giữ resolution ID. Deploy lại no pending, status up to date. PGlite 0.4.3 socket có lỗi schema engine ban đầu, SQL raw chạy đạt; thay phiên bản cô lập 0.6.4 rồi Prisma deploy đạt.
+- BD-01/03/06 được duyệt. T06 không thực thi bút toán: Payment tạm chặn generic refund trên inspection cancellation; T07 phải thay bằng dedicated intent. T08 phải giữ phí 24h, chặn giải ngân khi dispute, kiểm refund đã xác minh và claim dưới khóa Order. T11 concurrency thực chưa chạy. Feature off, chưa push/deploy.
