@@ -10,11 +10,12 @@ export type RoleGuardProps = {
   /** Cho phép khách vãng lai truy cập nếu đã chọn vai trò tương ứng */
   allowGuest?: boolean;
   allowOfflineBooking?: boolean;
+  allowOfflineRead?: boolean;
   offlineReadRole?: AppMode;
   requireCustomerMode?: boolean;
 };
 
-export function RoleGuard({ allowedRoles, children, allowGuest = false, allowOfflineBooking = false, offlineReadRole, requireCustomerMode = false }: RoleGuardProps) {
+export function RoleGuard({ allowedRoles, children, allowGuest = false, allowOfflineBooking = false, allowOfflineRead = false, offlineReadRole, requireCustomerMode = false }: RoleGuardProps) {
   const router = useRouter();
   const rootNavigationState = useRootNavigationState();
   const isAuthenticated = useAuthStore.use.isAuthenticated();
@@ -25,8 +26,8 @@ export function RoleGuard({ allowedRoles, children, allowGuest = false, allowOff
   const offlineCustomerId = useAuthStore.use.offlineCustomerId?.();
   const offlineWorkerId = useAuthStore.use.offlineWorkerId?.();
   const canOpenOffline = Boolean(
-    ((allowOfflineBooking || offlineReadRole === 'Customer') && offlineCustomerId)
-    || (offlineReadRole === 'Worker' && offlineWorkerId),
+    (offlineCustomerId && (allowOfflineBooking || offlineReadRole === 'Customer' || (allowOfflineRead && allowedRoles.includes('Customer'))))
+    || (offlineWorkerId && (offlineReadRole === 'Worker' || (allowOfflineRead && allowedRoles.includes('Worker')))),
   );
   const activeMode = useAuthStore.use.activeMode?.();
   const requiredMode = offlineReadRole ?? (requireCustomerMode ? 'Customer' : null);
