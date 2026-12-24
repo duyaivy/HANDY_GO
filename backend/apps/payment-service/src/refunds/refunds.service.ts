@@ -146,6 +146,8 @@ export class RefundsService {
           conflict('Idempotency key was used for another request');
         return serialize(previous);
       }
+      if (payment.inspectionPolicyVersion && await tx.paymentInspectionResolution.findUnique({ where: { paymentId } }))
+        conflict('Inspection cancellation refunds are managed by the dedicated resolution');
       if (!['succeeded', 'partially_refunded'].includes(payment.status))
         conflict('Only settled payments can be refunded');
       const sum = await tx.refund.aggregate({
@@ -528,7 +530,9 @@ export class RefundsService {
         } else if (updated.status === 'partially_refunded') {
           const netGross = locked.amount - completedTotal;
           if (netGross > 0n) {
-            const { platformFee, workerEarning } = calculateAllocation(
+            const inspection = locked.inspectionPolicyVersion
+              ? await tx.paymentInspectionResolution.findUnique({ where: { paymentId } }) : null;
+            const { platformFee, workerEarning } = inspection ? { platformFee: 0n, workerEarning: netGross } : calculateAllocation(
               netGross,
               formatCommissionRate(locked.commissionRatePercent),
             );
@@ -538,7 +542,7 @@ export class RefundsService {
                 grossAmount: netGross,
                 platformFee,
                 workerEarning,
-                disputeFrozenAt: null,
+                ...(inspection ? { releaseAt: null, disputeFrozenAt: new Date() } : { disputeFrozenAt: null }),
                 nextRetryAt: new Date(),
               },
             });
