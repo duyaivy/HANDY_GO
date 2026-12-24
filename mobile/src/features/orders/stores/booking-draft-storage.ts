@@ -1,10 +1,6 @@
-import { CryptoDigestAlgorithm, digestStringAsync, getRandomBytesAsync, randomUUID } from 'expo-crypto';
-import { Directory, File, Paths } from 'expo-file-system';
-import { requireOptionalNativeModule } from 'expo-modules-core';
-import * as SecureStore from 'expo-secure-store';
-import { createMMKV } from 'react-native-mmkv';
+import { Directory, File } from 'expo-file-system';
 import { z } from 'zod';
-import { resolveApiBaseUrl } from '@/services/api/api-client';
+import { openPrivateAccountStorage, removePrivateAccountStorage } from '@/lib/private-account-storage';
 
 const suggestionGroups = z.array(z.object({
   key: z.string(),
@@ -55,57 +51,14 @@ const storedBookingSchema = z.object({
 export type StoredBooking = z.infer<typeof storedBookingSchema>;
 export type BookingPhoto = z.infer<typeof bookingPhotoSchema>;
 
-const secureStoreOptions = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
-const pendingRemoval = new Map<string, Promise<void>>();
-const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-
-async function accountKey(userId: string) {
-  const scope = `${resolveApiBaseUrl().replace(/\/+$/, '')}\n${userId}`;
-  return `booking.${await digestStringAsync(CryptoDigestAlgorithm.SHA256, scope)}`;
-}
-
-function accountDirectory(key: string) {
-  return new Directory(Paths.document, 'booking-drafts', key);
-}
-
-function prepareRoot() {
-  const module = requireOptionalNativeModule<{ prepareDirectory: () => void }>('BookingDraftFiles');
-  if (!module) {
-    throw new Error('Booking draft file protection is unavailable.');
-  }
-  module.prepareDirectory();
-}
-
 export async function openBookingStorage(userId: string, isCurrent: () => boolean) {
-  const key = await accountKey(userId);
-  await pendingRemoval.get(userId);
-  if (!isCurrent()) {
+  const opened = await openPrivateAccountStorage('booking', userId, isCurrent);
+  if (!opened || !isCurrent()) {
     return;
   }
-  prepareRoot();
-  const directory = accountDirectory(key);
-  const metadata = new Directory(directory, 'metadata');
+  const { directory, storage } = opened;
   const files = new Directory(directory, 'photos');
-  const stored = SecureStore.getItem(key, secureStoreOptions);
-  const credentials = stored
-    ? z.object({ id: z.uuid(), encryptionKey: z.string().length(16) }).parse(JSON.parse(stored))
-    : { id: randomUUID(), encryptionKey: Array.from(await getRandomBytesAsync(16), byte => alphabet[byte & 63]).join('') };
-  if (!isCurrent()) {
-    return;
-  }
-  if (!stored) {
-    if (directory.exists) {
-      directory.delete();
-    }
-    SecureStore.setItem(key, JSON.stringify(credentials), secureStoreOptions);
-  }
-  metadata.create({ intermediates: true, idempotent: true });
   files.create({ intermediates: true, idempotent: true });
-  const storage = createMMKV({
-    id: `customer-booking-${credentials.id}`,
-    path: decodeURIComponent(metadata.uri.replace(/^file:\/\//, '')),
-    encryptionKey: credentials.encryptionKey,
-  });
 
   return {
     files,
@@ -128,24 +81,7 @@ export async function openBookingStorage(userId: string, isCurrent: () => boolea
 }
 
 export function removeBookingStorage(userId: string) {
-  const pending = pendingRemoval.get(userId);
-  if (pending) {
-    return pending;
-  }
-  const removal = (async () => {
-    const key = await accountKey(userId);
-    try {
-      const directory = accountDirectory(key);
-      if (directory.exists) {
-        directory.delete();
-      }
-    }
-    finally {
-      await SecureStore.deleteItemAsync(key, secureStoreOptions);
-    }
-  })().catch(() => {}).finally(() => pendingRemoval.delete(userId));
-  pendingRemoval.set(userId, removal);
-  return removal;
+  return removePrivateAccountStorage('booking', userId);
 }
 
 export function bookingPhotoFile(files: Directory, photo: BookingPhoto) {
