@@ -78,6 +78,11 @@ export class InternalOrderController {
     );
   }
 
+  @Get('orders/:orderId/inspection-resolution')
+  async getInspectionResolution(@Param('orderId', ParseUUIDPipe) orderId: string) {
+    return buildSuccessResponse(await this.internalOrderService.getInspectionResolution(orderId), 'Inspection resolution');
+  }
+
   @Get('orders/:orderId/payment-eligibility')
   @ApiOperation({
     summary:

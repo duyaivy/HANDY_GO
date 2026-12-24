@@ -2277,6 +2277,7 @@ describe('OrdersService', () => {
       expect(prismaMock.order.findMany).toHaveBeenCalledWith({
         where: { status: 'disputed' },
         include: {
+          inspection: { include: { photos: true, extraCost: true } },
           evidences: {
             where: { evidenceType: 'dispute' },
             orderBy: { createdAt: 'desc' },

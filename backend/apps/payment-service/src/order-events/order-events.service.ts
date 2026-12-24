@@ -556,6 +556,11 @@ export class OrderEventsService implements OnModuleInit {
     }
     const payment = await tx.payment.findUnique({ where: { orderId: order.orderId } });
     if (!payment) throw new RetryableInboundError('Payment for the cancelled order is not created yet');
+    // Inspection cancellation has its own financial disposition. Until T07 installs
+    // the purpose-specific intent handler, never fall through to the legacy refund.
+    if (payment.inspectionPolicyVersion || data.inspectionDisposition !== undefined) {
+      throw new RetryableInboundError('Inspection cancellation requires dedicated refund intent');
+    }
     if (payment.status === 'cancelled' || payment.status === 'refunded') return;
     if (payment.status === 'processing') throw new RetryableInboundError('Payment is being processed; cancellation deferred');
 
@@ -622,7 +627,7 @@ export class OrderEventsService implements OnModuleInit {
       return;
     }
     const orderId = event.data.orderId;
-    if (typeof orderId !== 'string') return;
+    if (typeof orderId !== 'string' || event.data.inspectionDisposition !== undefined) return;
     try {
       const refund = await this.database.client.refund.findUnique({
         where: { idempotencyKey: `cancel:${orderId}` },

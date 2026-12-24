@@ -245,6 +245,14 @@ describe('OrderEventsService', () => {
     expect(h.txMock.payment.updateMany).not.toHaveBeenCalled();
   });
 
+  it('does not run generic full refund for an inspection cancellation before T07', async () => {
+    const h = setup(stored('succeeded', { method: 'point', inspectionPolicyVersion: 'inspection-v1', inspectionFeeSnapshot: 50000n }), {
+      settlement: { id: randomUUID(), status: 'pending', grossAmount: 350000n },
+    });
+    await expect(h.service.onCancelled({ ...created, inspectionDisposition: 'valid_inspection_fee' }, h.tx)).rejects.toBeInstanceOf(RetryableInboundError);
+    expect(h.txMock.refund.create).not.toHaveBeenCalled();
+  });
+
   it('is idempotent on replayed order.cancelled and ignores already-settled payments', async () => {
     const payment = stored('succeeded', { method: 'point' });
     const replayed = setup(payment, {

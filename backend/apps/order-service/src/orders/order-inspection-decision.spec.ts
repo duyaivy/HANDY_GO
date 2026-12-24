@@ -291,4 +291,87 @@ describe('T05 decision and prestart payment', () => {
       service.cancelExtraCost(orderId, extraId, worker),
     ).rejects.toMatchObject({ status: 409 });
   });
+  it('C records exactly one structured cancellation, rejects stale A/B replay and keeps the original fee snapshot', async () => {
+    increase();
+    order.inspectionFeeSnapshot = 50000;
+    const cmd = { ...request, decision: 'reject_repair' as const, inspectionPerformed: true };
+    const result = await service.decideInspection(orderId, customer, cmd);
+    expect(result.orderStatus).toBe('cancelled');
+    expect(result.decision).toBe('reject_repair');
+    expect(await service.decideInspection(orderId, customer, cmd)).toEqual(result);
+    await expect(acceptExtra()).rejects.toMatchObject({ status: 409 });
+    const events = outbox.createEvent.mock.calls.map(([e]: any[]) => e).filter((e: any) => e.eventType === 'order.cancelled');
+    expect(events).toHaveLength(1);
+    expect(events[0].payload).toMatchObject({ inspectionDisposition: 'valid_inspection_fee', inspectionFeeSnapshot: '50000', decisionId: result.decisionId });
+    expect(extra.status).toBe('cancelled');
+  });
+
+  it('allows C after an approved extra cost fails, but not while pending', async () => {
+    increase();
+    await acceptExtra();
+    await internal.reserveExtraCostPayment(orderId, extraId, { attemptId: 'one' });
+    const cmd = { ...request, requestId: 'reject-2', decision: 'reject_repair' as const, inspectionPerformed: true };
+    await expect(service.decideInspection(orderId, customer, cmd)).rejects.toMatchObject({ status: 409 });
+    await internal.releaseExtraCostPayment(orderId, extraId, { attemptId: 'one', outcome: 'failed' });
+    expect((await service.decideInspection(orderId, customer, cmd)).orderStatus).toBe('cancelled');
+    expect(report.decision).toBe('accept_extra_cost'); // prior approval preserved
+  });
+
+  it('expires only a report with no response; repeated scans are no-ops', async () => {
+    report.decisionDeadlineAt = new Date(Date.now() - 1);
+    expect(await service.expireInspection(orderId)).toBe(true);
+    expect(await service.expireInspection(orderId)).toBe(false);
+    expect(order.status).toBe('cancelled');
+    expect(order.inspectionDisposition).toBe('valid_inspection_fee');
+    expect(order.inspectionCancellationReason).toBe('timeout');
+  });
+
+  it('does not expire after B approval or an open dispute', async () => {
+    increase();
+    await acceptExtra();
+    report.decisionDeadlineAt = new Date(Date.now() - 1);
+    expect(await service.expireInspection(orderId)).toBe(false);
+    expect(order.status).toBe('confirmed');
+    await service.dispute(orderId, customer, { reason: 'Incorrect report' });
+    expect(await service.expireInspection(orderId)).toBe(false);
+    await expect(service.resolveDispute(orderId, worker, { action: 'complete', resolutionNote: 'Invalid' }, ['Admin'])).rejects.toMatchObject({ status: 409 });
+    expect(order.status).toBe('disputed');
+  });
+
+  it('allows post-timeout customer dispute within 24 hours and no-fee outcome without reopening repair', async () => {
+    report.decisionDeadlineAt = new Date(Date.now() - 1);
+    await service.expireInspection(orderId);
+    const decisionId = order.inspectionResolutionId;
+    await expect(service.dispute(orderId, worker, { reason: 'Wrong report' })).rejects.toMatchObject({ status: 403 });
+    await service.dispute(orderId, customer, { reason: 'Wrong report' });
+    await expect(service.resolveDispute(orderId, worker, { action: 'resume_previous_state', resolutionNote: 'Cannot reopen a cancelled order' }, ['Admin'])).rejects.toMatchObject({ status: 409 });
+    await service.resolveDispute(orderId, worker, { action: 'cancel', resolutionNote: 'Worker fault verified', inspectionDisposition: 'no_inspection_fee' }, ['Admin']);
+    expect(order).toMatchObject({ status: 'cancelled', inspectionResolutionId: decisionId, inspectionDisposition: 'no_inspection_fee' });
+    await expect(service.dispute(orderId, customer, { reason: 'Already resolved' })).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('resumes a disputed report without auto timeout even after the original deadline', async () => {
+    await service.dispute(orderId, customer, { reason: 'Wrong report' });
+    report.decisionDeadlineAt = new Date(Date.now() - 1);
+    await service.resolveDispute(orderId, worker, { action: 'resume_previous_state', resolutionNote: 'Report verified' }, ['Admin']);
+    expect(await service.expireInspection(orderId)).toBe(false);
+    expect((await service.decideInspection(orderId, customer, request)).decision).toBe('accept_original');
+  });
+
+  it('customer cancellation with existing report retains its snapshot, worker cannot use same route', async () => {
+    order.inspectionFeeSnapshot = 50000;
+    await expect(service.cancel(orderId, worker, { reason: 'cannot repair' })).rejects.toMatchObject({ status: 409 });
+    await service.cancel(orderId, customer, { reason: 'No longer required' });
+    expect(await internal.getInspectionResolution(orderId)).toMatchObject({ orderStatus: 'cancelled', disposition: 'valid_inspection_fee', inspectionFeeSnapshot: '50000' });
+  });
+
+  it('customer appeal is blocked at deadline, and no deadline scan can race a committed decision', async () => {
+    await service.decideInspection(orderId, customer, request);
+    report.decisionDeadlineAt = new Date(Date.now() - 1);
+    expect(await service.expireInspection(orderId)).toBe(false);
+    await service.cancel(orderId, customer, { reason: 'Stop' });
+    order.inspectionAppealDeadlineAt = new Date(Date.now() - 1);
+    await expect(service.dispute(orderId, customer, { reason: 'Late appeal' })).rejects.toMatchObject({ status: 409 });
+  });
+
 });
