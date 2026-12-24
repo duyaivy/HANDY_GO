@@ -101,6 +101,22 @@ describe.skipIf(!databaseUrl || !rabbitUrl)(
       )) as GetMessage;
     }
 
+    async function startNotificationApp() {
+      const { NotificationServiceModule } =
+        await import('../src/notification-service.module.js');
+      const module = await Test.createTestingModule({
+        imports: [NotificationServiceModule],
+      }).compile();
+      app = module.createNestApplication({ logger: false });
+      app.setGlobalPrefix('api/v1');
+      app.useGlobalFilters(new HttpExceptionFilter());
+      app.useGlobalPipes(
+        new ValidationPipe({ whitelist: true, transform: true }),
+      );
+      await app.init();
+      db = app.get(NotificationPrismaService);
+    }
+
     beforeAll(async () => {
       // Reject accidental use against shared or production infrastructure before any writes.
       const dbUrl = new URL(databaseUrl!);
@@ -155,19 +171,7 @@ describe.skipIf(!databaseUrl || !rabbitUrl)(
       vi.stubEnv('NOTIFICATION_EVENTS_ENABLED', 'true');
       vi.stubEnv('NOTIFICATION_SIMULATED_POLICIES', 'true');
       vi.stubEnv('LOG_LEVEL', 'silent');
-      const { NotificationServiceModule } =
-        await import('../src/notification-service.module.js');
-      const module = await Test.createTestingModule({
-        imports: [NotificationServiceModule],
-      }).compile();
-      app = module.createNestApplication({ logger: false });
-      app.setGlobalPrefix('api/v1');
-      app.useGlobalFilters(new HttpExceptionFilter());
-      app.useGlobalPipes(
-        new ValidationPipe({ whitelist: true, transform: true }),
-      );
-      await app.init();
-      db = app.get(NotificationPrismaService);
+      await startNotificationApp();
       broker = await connect(rabbitUrl!);
       publisher = await broker.createConfirmChannel();
     }, 30000);
@@ -246,6 +250,29 @@ describe.skipIf(!databaseUrl || !rabbitUrl)(
         expect(await db.outboxEvent.count()).toBe(0);
       },
     );
+
+    it('HG-111 TC25 retains an inspection report while Notification is stopped and delivers once after restart', async () => {
+      const event = eventFixture('order.inspection.reported');
+      await app.close();
+      try {
+        const offline = await publisher.checkQueue(queue);
+        expect(offline.consumerCount).toBe(0);
+        await publish(event, event.eventType);
+        // The durable queue, not the running Notification process, owns the accepted message.
+        const queued = await publisher.checkQueue(queue);
+        expect(queued.messageCount).toBeGreaterThanOrEqual(1);
+      } finally {
+        await startNotificationApp();
+      }
+      await consumed(event);
+      const recipients = new NotificationRouter().resolve(event).recipients;
+      const replay = { ...event, eventId: randomUUID() };
+      await publish(replay, event.eventType);
+      await consumed(replay);
+      expect((await db.notification.findMany({ where: { eventType: event.eventType } })).map(row => row.recipientUserId).sort())
+        .toEqual(recipients.map(recipient => recipient.userId).sort());
+      expect(await db.notification.count({ where: { sourceEventId: replay.eventId } })).toBe(0);
+    }, 30000);
 
     it('deduplicates inspection report, reminder and final money across new event IDs and retry', async () => {
       for (const type of ['order.inspection.reported', 'order.inspection.reminder', 'payment.inspection.resolved'] as const) {

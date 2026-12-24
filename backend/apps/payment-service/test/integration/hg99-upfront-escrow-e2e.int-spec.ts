@@ -67,6 +67,13 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
   let refundsService: RefundsService;
   let orderPaymentConsumer: PaymentEventsConsumer;
   let walletDebitService: PaymentDebitService;
+  let walletHttpApp: INestApplication;
+  let startWalletHttp: () => Promise<void>;
+
+  async function stopWalletHttp() {
+    await walletHttpApp.close();
+    apps.splice(apps.indexOf(walletHttpApp), 1);
+  }
 
   function setEnv(k: string, v: string) {
     if (!savedEnv.has(k)) savedEnv.set(k, process.env[k]);
@@ -93,6 +100,7 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
             'order.warranty.completed',
             'order.disputed',
             'order.dispute.resolved',
+            'order.inspection.resolution_updated',
             'order.extra_cost.approved',
             'order.extra_cost.cancelled',
             'order.dispute.decision.recorded',
@@ -223,21 +231,24 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
 
     const ledger = new WalletLedgerService(walletDb);
     walletDebitService = new PaymentDebitService(ledger);
-    const walletMod = await Test.createTestingModule({
-      controllers: [PaymentDebitController, RefundAdjustmentController],
-      providers: [
-        { provide: ConfigService, useValue: config },
-        { provide: PaymentDebitService, useValue: walletDebitService },
-        { provide: RefundAdjustmentService, useValue: new RefundAdjustmentService(ledger) },
-      ],
-    }).compile();
-    const walletApp = walletMod.createNestApplication();
-    walletApp.setGlobalPrefix('api/v1');
-    walletApp.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
-    walletApp.useGlobalInterceptors(new BigIntSerializerInterceptor());
-    await walletApp.listen(0, '127.0.0.1');
-    apps.push(walletApp);
-    urls.WALLET_SERVICE_URL = await walletApp.getUrl();
+    startWalletHttp = async () => {
+      const walletMod = await Test.createTestingModule({
+        controllers: [PaymentDebitController, RefundAdjustmentController],
+        providers: [
+          { provide: ConfigService, useValue: config },
+          { provide: PaymentDebitService, useValue: walletDebitService },
+          { provide: RefundAdjustmentService, useValue: new RefundAdjustmentService(ledger) },
+        ],
+      }).compile();
+      walletHttpApp = walletMod.createNestApplication();
+      walletHttpApp.setGlobalPrefix('api/v1');
+      walletHttpApp.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
+      walletHttpApp.useGlobalInterceptors(new BigIntSerializerInterceptor());
+      await walletHttpApp.listen(0, '127.0.0.1');
+      apps.push(walletHttpApp);
+      urls.WALLET_SERVICE_URL = await walletHttpApp.getUrl();
+    };
+    await startWalletHttp();
 
     const orderMod = await Test.createTestingModule({
       controllers: [InternalOrderController],
@@ -274,6 +285,10 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
       orderDb,
       orderOutbox,
       new PaymentRefundClient(config as never),
+      undefined, undefined,
+      // External media provider stub only: all Order transactions, Payment/Wallet HTTP and ledgers are real.
+      { verifyInspectionPhoto: async ({ publicId, ownerId, uploadReceipt }: { publicId: string; ownerId: string; uploadReceipt: string }) =>
+        publicId === `inspection/${ownerId}` && uploadReceipt === 'a'.repeat(64) ? 'https://cdn.example.test/verified-inspection.jpg' : null } as never,
     );
     orderPaymentConsumer = new PaymentEventsConsumer(
       orderDb,
@@ -350,6 +365,306 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
     }
   });
 
+  async function createFundedInspectionOrder(balance: bigint, fee = 50000n) {
+    const customerUserId = randomUUID(), workerUserId = randomUUID(), serviceId = randomUUID();
+    await walletDb.wallet.createMany({ data: [{ userId: customerUserId, balance }, { userId: workerUserId, balance: 0n }] });
+    const req = await orderDb.serviceRequest.create({ data: { requestCode: randomUUID().slice(0, 20), customerUserId, serviceId } });
+    const prop = await orderDb.bookingProposal.create({ data: { serviceRequestId: req.id, customerUserId, workerUserId,
+      selectionSource: 'bid', agreedPrice: '300000', agreedScope: 'HG-111 real lifecycle', status: 'proposed', expiresAt: new Date(Date.now() + 60000) } });
+    const order = await orderDb.order.create({ data: { orderCode: randomUUID().slice(0, 20), serviceRequestId: req.id, bookingProposalId: prop.id,
+      customerUserId, workerUserId, serviceId, selectionSource: 'bid', agreedPrice: '300000', agreedScope: 'HG-111 real lifecycle',
+      addressText: 'Test', latitude: 16, longitude: 108, status: 'created', inspectionFeeSnapshot: fee.toString(), inspectionPolicyVersion: 'inspection-v1' } });
+    createdOrderIds.push(order.id);
+    const payment = await paymentDb.client.payment.create({ data: { orderId: order.id, customerUserId, workerUserId,
+      amount: 300000n, baseAmount: 300000n, commissionRuleId: ruleId, commissionRatePercent: '10.00', platformFee: 30000n,
+      workerEarning: 270000n, inspectionFeeSnapshot: fee, inspectionPolicyVersion: 'inspection-v1' } });
+    createdPaymentIds.push(payment.id);
+    // TC20: open and debit must fail before a customer acknowledges the exact frozen terms.
+    await expect(paymentOrders.open(customerUserId, { orderId: order.id, method: 'point' })).rejects.toThrow();
+    await expect(ordersService.acknowledgeInspection(order.id, customerUserId, { inspectionFeeSnapshot: '70001', policyVersion: 'inspection-v1' })).rejects.toThrow();
+    expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: customerUserId } })).balance).toBe(balance);
+    expect(await paymentDb.client.paymentAttempt.count({ where: { paymentId: payment.id } })).toBe(0);
+    await ordersService.acknowledgeInspection(order.id, customerUserId, { inspectionFeeSnapshot: fee.toString(), policyVersion: 'inspection-v1' });
+    await paymentOrders.open(customerUserId, { orderId: order.id, method: 'point' });
+    await paymentOrders.payWithPoints(customerUserId, payment.id);
+    await syncPendingOutboxes([order.id]);
+    await ordersService.confirmReadiness(order.id, workerUserId);
+    expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: customerUserId } })).balance).toBe(balance - 300000n);
+    expect((await orderDb.order.findUniqueOrThrow({ where: { id: order.id } })).paymentState).toBe('paid');
+    await orderPaymentConsumer.handlePaymentFailed({ eventId: randomUUID(), payload: { orderId: order.id, paymentId: payment.id, customerUserId, workerUserId } } as never);
+    expect((await orderDb.order.findUniqueOrThrow({ where: { id: order.id } })).paymentState).toBe('paid');
+    return { order, payment, customerUserId, workerUserId };
+  }
+
+  async function submitVerifiedFixtureReport(orderId: string, workerUserId: string, additional: boolean) {
+    const dto = {
+      clientReportId: randomUUID(), actualCondition: 'Verified condition fixture', arrivalConfirmed: true,
+      photos: [{ publicId: `inspection/${workerUserId}`, uploadReceipt: 'a'.repeat(64) }],
+      recommendation: additional ? 'additional_cost' as const : 'retain_price' as const,
+      ...(additional ? { extraCost: { itemName: 'Linh kiện', amount: 40000, reason: 'Phát sinh khảo sát thực tế' } } : {}),
+    };
+    await expect(ordersService.submitInspection(orderId, randomUUID(), dto)).rejects.toThrow();
+    await expect(ordersService.submitInspection(orderId, workerUserId, { ...dto, photos: [] })).rejects.toThrow();
+    await expect(ordersService.submitInspection(orderId, workerUserId, { ...dto, photos: [{ ...dto.photos[0], uploadReceipt: 'b'.repeat(64) }] })).rejects.toThrow();
+    expect(await orderDb.orderInspection.count({ where: { orderId } })).toBe(0);
+    const report = await ordersService.submitInspection(orderId, workerUserId, dto);
+    expect((await ordersService.submitInspection(orderId, workerUserId, dto)).reportId).toBe(report.reportId);
+    expect(await orderDb.orderInspection.count({ where: { orderId } })).toBe(1);
+    expect(await orderDb.orderEvidence.count({ where: { orderId, evidenceType: 'inspection' } })).toBe(1);
+    expect(new Date(report.decisionDeadlineAt).getTime() - new Date(report.submittedAt).getTime()).toBe(30 * 60_000);
+    return report;
+  }
+
+  it.each([false, true])('HG-111 real lifecycle A/B (additional=%s): ack, report, decisions and start gate', async (additional) => {
+    const { order, payment, customerUserId, workerUserId } = await createFundedInspectionOrder(additional ? 340000n : 300000n);
+    await expect(ordersService.start(order.id, workerUserId)).rejects.toThrow();
+    const report = await submitVerifiedFixtureReport(order.id, workerUserId, additional);
+    await expect(ordersService.start(order.id, workerUserId)).rejects.toThrow();
+    const dto = { reportId: report.reportId, requestId: randomUUID(),
+      decision: additional ? 'accept_extra_cost' as const : 'accept_original' as const };
+    await expect(ordersService.decideInspection(order.id, randomUUID(), dto)).rejects.toThrow();
+    const result = await ordersService.decideInspection(order.id, customerUserId, dto);
+    expect((await ordersService.decideInspection(order.id, customerUserId, dto)).decisionId).toBe(result.decisionId);
+    expect(await orderDb.outboxEvent.count({ where: { aggregateId: order.id, eventType: 'order.inspection.decided' } })).toBe(1);
+    if (additional) {
+      await syncPendingOutboxes([order.id]);
+      await expect(ordersService.start(order.id, workerUserId)).rejects.toThrow();
+      await paymentOrders.payExtraCostWithPoints(customerUserId, payment.id, report.extraCostId!);
+      await syncPendingOutboxes([order.id]);
+      const extra = await orderDb.orderExtraCost.findUniqueOrThrow({ where: { id: report.extraCostId! } });
+      expect(extra.paymentState).toBe('paid');
+      expect((await paymentDb.client.payment.findUniqueOrThrow({ where: { id: payment.id } })).amount).toBe(340000n);
+    }
+    expect((await ordersService.start(order.id, workerUserId)).status).toBe('in_progress');
+    expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: customerUserId } })).balance).toBe(0n);
+    expect((await orderDb.order.findUniqueOrThrow({ where: { id: order.id } })).inspectionFeeSnapshot?.toString()).toBe('50000');
+    // A completed repair uses normal commission on the agreed total; no separate survey credit.
+    await ordersService.addEvidence(order.id, workerUserId, { mediaType: 'image', mediaUrl: 'https://cdn.example.test/repair-proof.jpg' });
+    await ordersService.finish(order.id, workerUserId);
+    await ordersService.confirmCompletion(order.id, customerUserId);
+    await syncPendingOutboxes([order.id]);
+    await new Promise(resolve => setTimeout(resolve, HOLD_MS + 100));
+    await disbursement.processDueSettlements();
+    await syncPendingOutboxes([order.id]);
+    const total = additional ? 340000n : 300000n;
+    const settlement = await paymentDb.client.paymentSettlement.findUniqueOrThrow({ where: { paymentId: payment.id } });
+    expect(settlement).toMatchObject({ status: 'settled', grossAmount: total, workerEarning: total * 9n / 10n, platformFee: total / 10n });
+    expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: workerUserId } })).balance).toBe(total * 9n / 10n);
+    expect(await paymentDb.client.paymentInspectionResolution.count({ where: { paymentId: payment.id } })).toBe(0);
+    expect(await paymentDb.client.refund.count({ where: { paymentId: payment.id } })).toBe(0);
+  });
+
+  it('HG-111 TC03: insufficient funds for linked extra cost never opens start, customer can reject after verified failure', async () => {
+    const { order, payment, customerUserId, workerUserId } = await createFundedInspectionOrder(300000n);
+    const report = await submitVerifiedFixtureReport(order.id, workerUserId, true);
+    await ordersService.decideInspection(order.id, customerUserId, { reportId: report.reportId, requestId: randomUUID(), decision: 'accept_extra_cost' });
+    await syncPendingOutboxes([order.id]);
+    await paymentOrders.payExtraCostWithPoints(customerUserId, payment.id, report.extraCostId!);
+    await syncPendingOutboxes([order.id]);
+    const extra = await orderDb.orderExtraCost.findUniqueOrThrow({ where: { id: report.extraCostId! } });
+    expect(extra.paymentState).toBe('failed');
+    expect(extra.activePaymentAttemptId).toBeNull();
+    await expect(ordersService.start(order.id, workerUserId)).rejects.toThrow();
+    await ordersService.decideInspection(order.id, customerUserId, { reportId: report.reportId, requestId: randomUUID(), decision: 'reject_repair', inspectionPerformed: true });
+    expect((await orderDb.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('cancelled');
+  });
+
+  it('HG-111 TC32: paid linked extra cost then cancel before start refunds both repair portions once', async () => {
+    const { order, payment, customerUserId, workerUserId } = await createFundedInspectionOrder(340000n);
+    const report = await submitVerifiedFixtureReport(order.id, workerUserId, true);
+    await ordersService.decideInspection(order.id, customerUserId, { reportId: report.reportId, requestId: randomUUID(), decision: 'accept_extra_cost' });
+    await syncPendingOutboxes([order.id]);
+    await paymentOrders.payExtraCostWithPoints(customerUserId, payment.id, report.extraCostId!);
+    await syncPendingOutboxes([order.id]);
+    expect((await paymentDb.client.payment.findUniqueOrThrow({ where: { id: payment.id } })).amount).toBe(340000n);
+    await ordersService.cancel(order.id, customerUserId, { reason: 'Cancel after extra cost paid before repair' });
+    await syncPendingOutboxes([order.id]);
+    const sweep = new Date(Date.now() + 1000);
+    await inspectionResolution.processDue(sweep);
+    const intent = await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({ where: { paymentId: payment.id } });
+    expect(intent.refundId).toBeTruthy();
+    await refundsService.execute(intent.refundId!);
+    await refundsService.execute(intent.refundId!);
+    await syncPendingOutboxes([order.id]);
+    await inspectionResolution.processDue(new Date(sweep.getTime() + 31000));
+    expect((await paymentDb.client.refund.findUniqueOrThrow({ where: { id: intent.refundId! } })).amountVnd).toBe(290000n);
+    expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: customerUserId } })).balance).toBe(290000n);
+    expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: workerUserId } })).balance).toBe(0n);
+    expect(await paymentDb.client.refund.count({ where: { paymentId: payment.id } })).toBe(1);
+    expect(await walletDb.walletTransfer.count({ where: { operationId: `${payment.id}:refund:${intent.refundId}` } })).toBe(1);
+  });
+
+  it('HG-111 TC17: customer decision versus deadline worker under real PostgreSQL locks records exactly one outcome', async () => {
+    const { order, customerUserId, workerUserId } = await createFundedInspectionOrder(300000n);
+    const report = await submitVerifiedFixtureReport(order.id, workerUserId, false);
+    const results = await Promise.allSettled([
+      ordersService.decideInspection(order.id, customerUserId, { reportId: report.reportId, requestId: randomUUID(), decision: 'accept_original' }),
+      ordersService.expireInspection(order.id, new Date(report.decisionDeadlineAt)),
+    ]);
+    const after = await orderDb.order.findUniqueOrThrow({ where: { id: order.id } });
+    const afterReport = await orderDb.orderInspection.findUniqueOrThrow({ where: { id: report.reportId } });
+    const decisionEvents = await orderDb.outboxEvent.count({ where: { aggregateId: order.id, eventType: 'order.inspection.decided' } });
+    const cancelEvents = await orderDb.outboxEvent.count({ where: { aggregateId: order.id, eventType: 'order.cancelled' } });
+    expect(decisionEvents + cancelEvents).toBe(1);
+    if (after.status === 'cancelled') {
+      expect(after.inspectionResolutionId).toBeTruthy();
+      expect(afterReport.decisionId).toBeNull();
+      expect(results[0].status).toBe('rejected');
+    } else {
+      expect(afterReport.decision).toBe('accept_original');
+      expect(after.inspectionResolutionId).toBeNull();
+      expect(results[1]).toMatchObject({ status: 'fulfilled', value: false });
+    }
+    expect(await ordersService.expireInspection(order.id, new Date(report.decisionDeadlineAt))).toBe(false);
+  });
+
+  it('HG-111 TC10/24: cancel before report, Wallet HTTP offline during refund, restart recovers same operation once', async () => {
+    const { order, payment, customerUserId, workerUserId } = await createFundedInspectionOrder(300000n);
+    const cancelled = await ordersService.cancel(order.id, customerUserId, { reason: 'Cancel before inspection' });
+    expect(cancelled).toMatchObject({ status: 'cancelled', inspectionDisposition: 'no_inspection_fee' });
+    // Order committed cancellation/outbox, no Payment delivery yet.
+    expect(await orderDb.outboxEvent.count({ where: { aggregateId: order.id, eventType: 'order.cancelled', status: 'pending' } })).toBe(1);
+    expect(await paymentDb.client.paymentInspectionResolution.count({ where: { paymentId: payment.id } })).toBe(0);
+    await syncPendingOutboxes([order.id]);
+    const now = new Date(Date.now() + 1000);
+    await inspectionResolution.processDue(now);
+    const intent = await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({ where: { paymentId: payment.id } });
+    const refundId = intent.refundId!;
+    expect(refundId).toBeTruthy();
+    await stopWalletHttp();
+    try {
+      await refundsService.execute(refundId);
+      const pending = await paymentDb.client.refund.findUniqueOrThrow({ where: { id: refundId } });
+      expect(pending.status).not.toBe('completed');
+      expect(pending.walletTransferId).toBeNull();
+      expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: customerUserId } })).balance).toBe(0n);
+      expect(await walletDb.walletTransfer.count({ where: { operationId: `${payment.id}:refund:${refundId}` } })).toBe(0);
+    } finally {
+      await startWalletHttp();
+    }
+    await refundsService.execute(refundId);
+    await refundsService.execute(refundId);
+    await syncPendingOutboxes([order.id]);
+    await inspectionResolution.processDue(new Date(now.getTime() + 31000));
+    await syncPendingOutboxes([order.id]);
+    const finalRefund = await paymentDb.client.refund.findUniqueOrThrow({ where: { id: refundId } });
+    expect(finalRefund).toMatchObject({ status: 'completed', amountVnd: 300000n });
+    expect(finalRefund.walletTransferId).toBeTruthy();
+    expect(await paymentDb.client.refund.count({ where: { paymentId: payment.id } })).toBe(1);
+    expect(await walletDb.walletTransfer.count({ where: { operationId: `${payment.id}:refund:${refundId}` } })).toBe(1);
+    expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: customerUserId } })).balance).toBe(300000n);
+    expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: workerUserId } })).balance).toBe(0n);
+    expect((await orderDb.order.findUniqueOrThrow({ where: { id: order.id } })).inspectionFinancialStatus).toBe('completed');
+  });
+
+  it('HG-111 TC11: admin determines worker fault in pre-repair dispute and refunds all held escrow', async () => {
+    const { order, payment, customerUserId, workerUserId } = await createFundedInspectionOrder(300000n);
+    await submitVerifiedFixtureReport(order.id, workerUserId, false);
+    await ordersService.dispute(order.id, customerUserId, { reason: 'Worker never completed valid inspection' });
+    await expect(ordersService.resolveDispute(order.id, adminId, { action: 'complete', resolutionNote: 'Cannot skip repair' }, ['Admin'])).rejects.toThrow();
+    const resolved = await ordersService.resolveDispute(order.id, adminId, {
+      action: 'cancel', inspectionDisposition: 'no_inspection_fee', resolutionNote: 'Worker fault confirmed',
+    }, ['Admin']);
+    expect(resolved).toMatchObject({ status: 'cancelled', inspectionDisposition: 'no_inspection_fee' });
+    await syncPendingOutboxes([order.id]);
+    const sweep = new Date(Date.now() + 1000);
+    await inspectionResolution.processDue(sweep);
+    const intent = await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({ where: { paymentId: payment.id } });
+    await refundsService.execute(intent.refundId!);
+    await syncPendingOutboxes([order.id]);
+    await inspectionResolution.processDue(new Date(sweep.getTime() + 31000));
+    await syncPendingOutboxes([order.id]);
+    expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: customerUserId } })).balance).toBe(300000n);
+    expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: workerUserId } })).balance).toBe(0n);
+    expect((await orderDb.order.findUniqueOrThrow({ where: { id: order.id } })).inspectionFinancialStatus).toBe('completed');
+  });
+
+  it('HG-111 TC11/22: open appeal blocks fee even after 24h; admin no-fee decision adds only held fee refund', async () => {
+    const { order, payment, customerUserId, workerUserId } = await createFundedInspectionOrder(300000n);
+    await submitVerifiedFixtureReport(order.id, workerUserId, false);
+    const cancelled = await ordersService.cancel(order.id, customerUserId, { reason: 'Cancel after valid inspection' });
+    expect(cancelled).toMatchObject({ status: 'cancelled', inspectionDisposition: 'valid_inspection_fee' });
+    await syncPendingOutboxes([order.id]);
+    const now = new Date(Date.now() + 1000);
+    await inspectionResolution.processDue(now);
+    const initial = await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({ where: { paymentId: payment.id } });
+    await refundsService.execute(initial.refundId!);
+    await syncPendingOutboxes([order.id]);
+    await inspectionResolution.processDue(new Date(now.getTime() + 31000));
+    expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: customerUserId } })).balance).toBe(250000n);
+    await ordersService.dispute(order.id, customerUserId, { reason: 'Worker fault during inspection' });
+    await syncPendingOutboxes([order.id]);
+    const pastAppeal = new Date(now.getTime() + 86400000 + 31000);
+    await inspectionResolution.processDue(pastAppeal);
+    await disbursement.processDueSettlements(20, pastAppeal);
+    expect((await orderDb.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('disputed');
+    expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: workerUserId } })).balance).toBe(0n);
+    const adminDecision = await ordersService.resolveDispute(order.id, adminId, {
+      action: 'cancel', inspectionDisposition: 'no_inspection_fee', resolutionNote: 'Worker at fault, refund held fee',
+    }, ['Admin']);
+    expect(adminDecision).toMatchObject({ status: 'cancelled', inspectionDisposition: 'no_inspection_fee' });
+    await syncPendingOutboxes([order.id]);
+    const afterAppealSweep = new Date(pastAppeal.getTime() + 31000);
+    await inspectionResolution.processDue(afterAppealSweep);
+    const adjusted = await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({ where: { paymentId: payment.id } });
+    expect(adjusted.decisionId).toBe(initial.decisionId);
+    expect(adjusted.appealRefundId).toBeTruthy();
+    expect(adjusted.appealRefundId).not.toBe(initial.refundId);
+    await refundsService.execute(adjusted.appealRefundId!);
+    await refundsService.execute(adjusted.appealRefundId!);
+    await syncPendingOutboxes([order.id]);
+    await inspectionResolution.processDue(new Date(afterAppealSweep.getTime() + 31000));
+    await syncPendingOutboxes([order.id]);
+    const refunds = await paymentDb.client.refund.findMany({ where: { paymentId: payment.id }, orderBy: { amountVnd: 'asc' } });
+    expect(refunds.map(row => row.amountVnd)).toEqual([50000n, 250000n]);
+    expect(refunds.every(row => row.status === 'completed' && row.walletTransferId)).toBe(true);
+    expect(new Set(refunds.map(row => row.walletTransferId)).size).toBe(2);
+    expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: customerUserId } })).balance).toBe(300000n);
+    expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: workerUserId } })).balance).toBe(0n);
+    const final = await orderDb.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(final.inspectionFinancialStatus).toBe('completed');
+    expect(final.inspectionFinancialBreakdown).toMatchObject({ refundAmount: '300000', workerEarning: '0', platformFee: '0' });
+  });
+
+  it('HG-111 TC26: cancellation arrives before order.created, durable inbox retries after snapshot arrives without charging', async () => {
+    const customerUserId = randomUUID(), workerUserId = randomUUID(), serviceId = randomUUID();
+    const req = await orderDb.serviceRequest.create({ data: { requestCode: randomUUID().slice(0, 20), customerUserId, serviceId } });
+    const prop = await orderDb.bookingProposal.create({ data: { serviceRequestId: req.id, customerUserId, workerUserId,
+      selectionSource: 'bid', agreedPrice: '300000', agreedScope: 'HG-111 out-of-order', status: 'proposed', expiresAt: new Date(Date.now() + 60000) } });
+    const order = await orderDb.order.create({ data: { orderCode: randomUUID().slice(0, 20), serviceRequestId: req.id, bookingProposalId: prop.id,
+      customerUserId, workerUserId, serviceId, selectionSource: 'bid', agreedPrice: '300000', agreedScope: 'HG-111 out-of-order',
+      addressText: 'Test', latitude: 16, longitude: 108, status: 'created', inspectionFeeSnapshot: '50000', inspectionPolicyVersion: 'inspection-v1' } });
+    createdOrderIds.push(order.id);
+    await ordersService.cancel(order.id, customerUserId, { reason: 'Cancel before payment' });
+    const cancelled = await orderDb.outboxEvent.findFirstOrThrow({ where: { aggregateId: order.id, eventType: 'order.cancelled' } });
+    const cancellation = { eventId: cancelled.id, data: cancelled.payload };
+    expect(await paymentInbox.handle('order.cancelled', cancellation)).toBe('retry_scheduled');
+    expect(await paymentDb.client.failedInboundEvent.findUniqueOrThrow({ where: { eventId: cancelled.id } })).toMatchObject({ status: 'retrying' });
+    expect(await paymentDb.client.payment.findUnique({ where: { orderId: order.id } })).toBeNull();
+
+    const occurredAt = new Date();
+    const active = await paymentDb.client.commissionRule.findFirst({ where: { isActive: true, effectiveFrom: { lte: occurredAt }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: occurredAt } }] } });
+    if (!active) await paymentDb.client.commissionRule.update({ where: { id: ruleId }, data: { isActive: true, effectiveFrom: new Date('2025-01-01'), effectiveTo: null } });
+    try {
+      const created = { eventId: randomUUID(), data: { orderId: order.id, customerUserId, workerUserId, agreedPrice: '300000',
+        currency: 'VND', paymentFlow: 'upfront_escrow', inspectionFeeSnapshot: '50000', inspectionPolicyVersion: 'inspection-v1', createdAt: occurredAt.toISOString() } };
+      expect(await paymentInbox.handle('order.created', created)).toBe('processed');
+      expect(await paymentInbox.handle('order.created', created)).toBe('duplicate');
+    } finally {
+      if (!active) await paymentDb.client.commissionRule.update({ where: { id: ruleId }, data: { isActive: false, effectiveTo: new Date('2025-01-02') } });
+    }
+    const payment = await paymentDb.client.payment.findUniqueOrThrow({ where: { orderId: order.id } });
+    createdPaymentIds.push(payment.id);
+    await paymentInbox.retryDue(20, new Date(Date.now() + 60000));
+    expect(await paymentDb.client.consumedEvent.count({ where: { eventId: cancelled.id } })).toBe(1);
+    await inspectionResolution.processDue(new Date(Date.now() + 61000));
+    expect((await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({ where: { paymentId: payment.id } })).state).toBe('no_payment');
+    expect((await paymentDb.client.payment.findUniqueOrThrow({ where: { id: payment.id } })).status).toBe('cancelled');
+    expect(await paymentDb.client.refund.count({ where: { paymentId: payment.id } })).toBe(0);
+    expect(await paymentDb.client.paymentAttempt.count({ where: { paymentId: payment.id } })).toBe(0);
+    expect(await walletDb.walletTransfer.count({ where: { operationId: { contains: payment.id } } })).toBe(0);
+  });
+
   it('HG-111 persists exactly one reminder under concurrent real PostgreSQL transactions', async () => {
     const customerUserId = randomUUID(), workerUserId = randomUUID(), serviceId = randomUUID();
     const req = await orderDb.serviceRequest.create({ data: { requestCode: randomUUID().slice(0, 20), customerUserId, serviceId } });
@@ -373,56 +688,121 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
     expect(await ordersService.remindInspection(order.id, deadline)).toBe(false);
   });
 
-  it('HG-111 refunds repair escrow, holds the fee until appeal expires, and credits exactly the snapshot once', async () => {
-    const customerUserId=randomUUID(),workerUserId=randomUUID(),serviceId=randomUUID(),decisionId=randomUUID();
-    await walletDb.wallet.createMany({data:[{userId:customerUserId,balance:300000n},{userId:workerUserId,balance:0n}]});
-    const req=await orderDb.serviceRequest.create({data:{requestCode:randomUUID().slice(0,20),customerUserId,serviceId}});
-    const prop=await orderDb.bookingProposal.create({data:{serviceRequestId:req.id,customerUserId,workerUserId,
-      selectionSource:'bid',agreedPrice:'300000',agreedScope:'HG-111 escrow',status:'proposed',expiresAt:new Date(Date.now()+60000)}});
-    const now=new Date(),cancelledAt=new Date(now.getTime()-3600000),deadline=new Date(cancelledAt.getTime()+86400000);
-    const order=await orderDb.order.create({data:{orderCode:randomUUID().slice(0,20),serviceRequestId:req.id,bookingProposalId:prop.id,
-      customerUserId,workerUserId,serviceId,selectionSource:'bid',agreedPrice:'300000',agreedScope:'HG-111 escrow',
-      addressText:'Test',latitude:16,longitude:108,status:'cancelled',paymentState:'paid',inspectionFeeSnapshot:50000,
-      inspectionPolicyVersion:'inspection-v1',inspectionResolutionId:decisionId,inspectionDisposition:'valid_inspection_fee',
-      inspectionCancellationReason:'timeout',cancelledAt,inspectionAppealDeadlineAt:deadline}});
+  it.each([
+    { fee: 0n, disposition: 'valid_inspection_fee' as const },
+    { fee: 30000n, disposition: 'valid_inspection_fee' as const },
+    { fee: 50000n, disposition: 'valid_inspection_fee' as const },
+    { fee: 70000n, disposition: 'valid_inspection_fee' as const },
+    { fee: 50000n, disposition: 'no_inspection_fee' as const },
+  ])('HG-111 real escrow: fee $fee, disposition $disposition, refund and credit exactly once', async ({ fee, disposition }) => {
+    const customerUserId = randomUUID(), workerUserId = randomUUID(), serviceId = randomUUID(), decisionId = randomUUID();
+    const entitlement = disposition === 'valid_inspection_fee' ? fee : 0n;
+    await walletDb.wallet.createMany({ data: [{ userId: customerUserId, balance: 300000n }, { userId: workerUserId, balance: 0n }] });
+    const req = await orderDb.serviceRequest.create({ data: { requestCode: randomUUID().slice(0, 20), customerUserId, serviceId } });
+    const prop = await orderDb.bookingProposal.create({ data: { serviceRequestId: req.id, customerUserId, workerUserId,
+      selectionSource: 'bid', agreedPrice: '300000', agreedScope: 'HG-111 escrow', status: 'proposed', expiresAt: new Date(Date.now() + 60000) } });
+    const now = new Date(), cancelledAt = new Date(now.getTime() - 3600000), deadline = new Date(cancelledAt.getTime() + 86400000);
+    const order = await orderDb.order.create({ data: { orderCode: randomUUID().slice(0, 20), serviceRequestId: req.id, bookingProposalId: prop.id,
+      customerUserId, workerUserId, serviceId, selectionSource: 'bid', agreedPrice: '300000', agreedScope: 'HG-111 escrow',
+      addressText: 'Test', latitude: 16, longitude: 108, status: 'cancelled', paymentState: 'paid', inspectionFeeSnapshot: fee.toString(),
+      inspectionPolicyVersion: 'inspection-v1', inspectionResolutionId: decisionId, inspectionDisposition: disposition,
+      inspectionCancellationReason: disposition === 'valid_inspection_fee' ? 'timeout' : 'before_report', cancelledAt,
+      ...(disposition === 'valid_inspection_fee' ? { inspectionAppealDeadlineAt: deadline } : {}) } });
     createdOrderIds.push(order.id);
-    const payment=await paymentDb.client.payment.create({data:{orderId:order.id,customerUserId,workerUserId,
-      amount:300000n,baseAmount:300000n,commissionRuleId:ruleId,commissionRatePercent:'10.00',platformFee:30000n,
-      workerEarning:270000n,status:'succeeded',method:'point',paidAt:cancelledAt,inspectionFeeSnapshot:50000n,inspectionPolicyVersion:'inspection-v1'}});
+    const payment = await paymentDb.client.payment.create({ data: { orderId: order.id, customerUserId, workerUserId,
+      amount: 300000n, baseAmount: 300000n, commissionRuleId: ruleId, commissionRatePercent: '10.00', platformFee: 30000n,
+      workerEarning: 270000n, status: 'succeeded', method: 'point', paidAt: cancelledAt, inspectionFeeSnapshot: fee, inspectionPolicyVersion: 'inspection-v1' } });
     createdPaymentIds.push(payment.id);
-    await walletDebitService.debit(customerUserId,{paymentId:payment.id,attemptId:randomUUID(),workerUserId,grossAmount:'300000'});
-    await paymentDb.client.paymentSettlement.create({data:{paymentId:payment.id,grossAmount:300000n,platformFee:30000n,workerEarning:270000n}});
-    const event={eventId:randomUUID(),data:{orderId:order.id,customerUserId,workerUserId,decisionId,
-      inspectionDisposition:'valid_inspection_fee',inspectionFeeSnapshot:'50000',cancelledAt:cancelledAt.toISOString()}};
-    expect(await paymentInbox.handle('order.cancelled',event)).toBe('processed');
-    expect(await paymentInbox.handle('order.cancelled',event)).toBe('duplicate');
+    await walletDebitService.debit(customerUserId, { paymentId: payment.id, attemptId: randomUUID(), workerUserId, grossAmount: '300000' });
+    await paymentDb.client.paymentSettlement.create({ data: { paymentId: payment.id, grossAmount: 300000n, platformFee: 30000n, workerEarning: 270000n } });
+    const event = { eventId: randomUUID(), data: { orderId: order.id, customerUserId, workerUserId, decisionId,
+      inspectionDisposition: disposition, inspectionFeeSnapshot: fee.toString(), cancelledAt: cancelledAt.toISOString() } };
+    expect(await paymentInbox.handle('order.cancelled', event)).toBe('processed');
+    expect(await paymentInbox.handle('order.cancelled', event)).toBe('duplicate');
+    // A new transport event ID with same business decision must not create another intent.
+    expect(await paymentInbox.handle('order.cancelled', { ...event, eventId: randomUUID() })).toBe('processed');
     await orderEvents.executeCancelRefundAfterInbox(event);
-    expect(await paymentDb.client.paymentInspectionResolution.count({where:{paymentId:payment.id}})).toBe(1);
-    expect(await paymentDb.client.refund.count({where:{paymentId:payment.id}})).toBe(0);
-    const sweepAt=new Date(Date.now()+1000);
+    expect(await paymentDb.client.paymentInspectionResolution.count({ where: { paymentId: payment.id } })).toBe(1);
+    expect(await paymentDb.client.refund.count({ where: { paymentId: payment.id } })).toBe(0);
+    const sweepAt = new Date(Date.now() + 1000);
     await inspectionResolution.processDue(sweepAt);
-    const intent=await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({where:{paymentId:payment.id}});
+    const intent = await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({ where: { paymentId: payment.id } });
     expect(intent.refundId).not.toBeNull();
-    await refundsService.execute(intent.refundId!);
+    if (entitlement === 30000n) {
+      // Wallet committed the exact operation while Payment never recorded its response.
+      const response = await fetch(`${await walletHttpApp.getUrl()}/api/v1/internal/wallets/${customerUserId}/refund-credit`, {
+        method: 'POST', headers: { 'x-internal-secret': SECRET, 'content-type': 'application/json' },
+        body: JSON.stringify({ paymentId: payment.id, refundId: intent.refundId, amount: (300000n - entitlement).toString(), method: 'point', grossAmount: '300000' }),
+      });
+      expect(response.ok).toBe(true);
+      await response.json(); // Do not forward this reply to Payment; simulate lost acknowledgement at the boundary.
+      expect((await paymentDb.client.refund.findUniqueOrThrow({ where: { id: intent.refundId! } })).walletTransferId).toBeNull();
+      expect(await walletDb.walletTransfer.count({ where: { operationId: `${payment.id}:refund:${intent.refundId}`, status: 'completed' } })).toBe(1);
+    }
+    await Promise.all([refundsService.execute(intent.refundId!), refundsService.execute(intent.refundId!)]);
+    const refund = await paymentDb.client.refund.findUniqueOrThrow({ where: { id: intent.refundId! } });
+    expect(refund).toMatchObject({ status: 'completed', amountVnd: 300000n - entitlement });
+    expect(refund.walletTransferId).toBeTruthy();
     const refundEvent = await paymentDb.client.outboxEvent.findFirstOrThrow({ where: { aggregateId: intent.refundId!, eventType: 'payment.refunded' } });
     expect(refundEvent.payload).toMatchObject({ purpose: 'inspection', decisionId, refundId: intent.refundId });
     await syncPendingOutboxes([order.id]);
-    await inspectionResolution.processDue(new Date(sweepAt.getTime()+31000));
-    expect((await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({where:{paymentId:payment.id}})).state).toBe('refund_verified');
-    expect((await walletDb.wallet.findUniqueOrThrow({where:{userId:customerUserId}})).balance).toBe(250000n);
-    expect((await walletDb.wallet.findUniqueOrThrow({where:{userId:workerUserId}})).balance).toBe(0n);
-    const expired=new Date(Date.now()-1000);
-    await orderDb.order.update({where:{id:order.id},data:{cancelledAt:new Date(expired.getTime()-86400000),inspectionAppealDeadlineAt:expired}});
-    const settlementSweepAt = new Date(sweepAt.getTime()+62000);
+    const refundedState = (await orderDb.order.findUniqueOrThrow({ where: { id: order.id } })).paymentState;
+    await orderPaymentConsumer.handlePaymentSucceeded({ eventId: randomUUID(), payload: { orderId: order.id, paymentId: payment.id, customerUserId, workerUserId } } as never);
+    expect((await orderDb.order.findUniqueOrThrow({ where: { id: order.id } })).paymentState).toBe(refundedState);
+    await inspectionResolution.processDue(new Date(sweepAt.getTime() + 31000));
+    const afterRefund = await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({ where: { paymentId: payment.id } });
+    expect(afterRefund.state).toBe(disposition === 'valid_inspection_fee' ? 'refund_verified' : 'settled');
+    expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: customerUserId } })).balance).toBe(300000n - entitlement);
+    expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: workerUserId } })).balance).toBe(0n);
+    // Do not pay during the 24h appeal window.
+    await disbursement.processDueSettlements(20, new Date(sweepAt.getTime() + 32000));
+    expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: workerUserId } })).balance).toBe(0n);
+    if (disposition === 'valid_inspection_fee') {
+      const expired = new Date(Date.now() - 1000);
+      await orderDb.order.update({ where: { id: order.id }, data: { cancelledAt: new Date(expired.getTime() - 86400000), inspectionAppealDeadlineAt: expired } });
+    }
+    const settlementSweepAt = new Date(sweepAt.getTime() + 62000);
     await inspectionResolution.processDue(settlementSweepAt);
-    expect((await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({where:{paymentId:payment.id}})).state).toBe('settlement_ready');
+    const next = await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({ where: { paymentId: payment.id } });
+    expect(next.state).toBe(entitlement > 0n ? 'settlement_ready' : 'settled');
+    if (entitlement === 50000n) {
+      await stopWalletHttp();
+      try {
+        await disbursement.processDueSettlements(20, settlementSweepAt);
+        expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: workerUserId } })).balance).toBe(0n);
+        expect((await paymentDb.client.paymentSettlement.findUniqueOrThrow({ where: { paymentId: payment.id } })).status).not.toBe('settled');
+      } finally {
+        await startWalletHttp();
+      }
+      // Recovery may fence the missing operation and create a fresh attempt; never bypass the stored lease/retry.
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        const row = await paymentDb.client.paymentSettlement.findUniqueOrThrow({ where: { paymentId: payment.id } });
+        if (row.status === 'settled') break;
+        await disbursement.processDueSettlements(20, new Date(Math.max(settlementSweepAt.getTime(), row.nextRetryAt.getTime(), row.leaseExpiresAt?.getTime() ?? 0) + 1000));
+        await syncPendingOutboxes([order.id]);
+      }
+    } else {
+      await disbursement.processDueSettlements(20, settlementSweepAt);
+      await syncPendingOutboxes([order.id]);
+    }
     await disbursement.processDueSettlements(20, settlementSweepAt);
     await syncPendingOutboxes([order.id]);
-    await disbursement.processDueSettlements(20, settlementSweepAt);
-    expect((await walletDb.wallet.findUniqueOrThrow({where:{userId:workerUserId}})).balance).toBe(50000n);
-    const settlement=await paymentDb.client.paymentSettlement.findUniqueOrThrow({where:{paymentId:payment.id}});
-    expect(settlement).toMatchObject({status:'settled',grossAmount:50000n,workerEarning:50000n,platformFee:0n});
-    expect((await orderDb.order.findUniqueOrThrow({where:{id:order.id}})).inspectionFinancialStatus).toBe('completed');
+    await refundsService.execute(intent.refundId!);
+    expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: customerUserId } })).balance).toBe(300000n - entitlement);
+    expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: workerUserId } })).balance).toBe(entitlement);
+    if (entitlement > 0n) {
+      const settlement = await paymentDb.client.paymentSettlement.findUniqueOrThrow({ where: { paymentId: payment.id } });
+      expect(settlement).toMatchObject({ status: 'settled', grossAmount: entitlement, workerEarning: entitlement, platformFee: 0n });
+    }
+    expect(await paymentDb.client.refund.count({ where: { paymentId: payment.id } })).toBe(1);
+    expect(await walletDb.walletTransfer.count({ where: { operationId: `${payment.id}:refund:${intent.refundId}` } })).toBe(1);
+    expect(await walletDb.walletTransfer.count({ where: { operationId: { startsWith: `settlement:${payment.id}:` }, status: 'completed' } })).toBe(entitlement > 0n ? 1 : 0);
+    const final = await orderDb.order.findUniqueOrThrow({ where: { id: order.id } });
+    expect(final.inspectionFinancialStatus).toBe('completed');
+    expect(final.inspectionFinancialBreakdown).toMatchObject({
+      paidAmount: '300000', refundAmount: (300000n - entitlement).toString(),
+      inspectionGross: entitlement.toString(), platformFee: '0', workerEarning: entitlement.toString(),
+    });
   });
 
   it('verifies DATABASE_CHANGES.md SQL schema checks and executes end-to-end upfront escrow + extra cost + 36h settlement on PostgreSQL', async () => {
