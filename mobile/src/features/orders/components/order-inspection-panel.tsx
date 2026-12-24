@@ -16,11 +16,13 @@ type Props = {
   paymentId?: string;
   onRefresh: () => Promise<unknown>;
   onDispute: () => void;
+  verifyCurrentOrder: () => Promise<void>;
+  assertOnline: () => void;
 };
 
 const inputClass = 'rounded-xl border border-neutral-300 p-3 text-neutral-900 dark:border-neutral-700 dark:text-white';
 
-export function OrderInspectionPanel({ order, role, paymentId, onRefresh, onDispute }: Props) {
+export function OrderInspectionPanel({ order, role, paymentId, onRefresh, onDispute, verifyCurrentOrder, assertOnline }: Props) {
   const [condition, setCondition] = useState('');
   const [arrived, setArrived] = useState(false);
   const [extra, setExtra] = useState(false);
@@ -59,10 +61,15 @@ export function OrderInspectionPanel({ order, role, paymentId, onRefresh, onDisp
     }
   };
   const pickPhoto = () => run(async () => {
+    await verifyCurrentOrder();
+    assertOnline();
     const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.8 });
     if (picked.canceled || !picked.assets[0])
       return;
+    await verifyCurrentOrder();
+    assertOnline();
     const result = await OrdersApi.uploadImageDetailed(picked.assets[0].uri, 'inspection_photo');
+    assertOnline();
     if (!result.publicId || !result.uploadReceipt)
       throw new Error('Ảnh chưa được xác minh. Vui lòng tải lại.');
     const { publicId, uploadReceipt, url } = result;
@@ -82,6 +89,8 @@ export function OrderInspectionPanel({ order, role, paymentId, onRefresh, onDisp
     if (reportRetry.current?.fingerprint !== fingerprint)
       reportRetry.current = { fingerprint, id: randomUUID() };
     try {
+      await verifyCurrentOrder();
+      assertOnline();
       await OrdersApi.submitInspection(order.id, { ...fields, clientReportId: reportRetry.current.id });
     }
     finally {
@@ -94,6 +103,8 @@ export function OrderInspectionPanel({ order, role, paymentId, onRefresh, onDisp
     const requestId = decisionRetry.current[decision] ?? randomUUID();
     decisionRetry.current[decision] = requestId;
     try {
+      await verifyCurrentOrder();
+      assertOnline();
       await OrdersApi.decideInspection(order.id, { reportId: report.reportId, requestId, decision, ...(decision === 'reject_repair' ? { inspectionPerformed: true } : {}) });
     }
     finally {
@@ -182,6 +193,8 @@ export function OrderInspectionPanel({ order, role, paymentId, onRefresh, onDisp
                           onPress={() => {
                             void run(async () => {
                               try {
+                                await verifyCurrentOrder();
+                                assertOnline();
                                 await PaymentApi.payExtraCostWithPoints(paymentId, cost.id);
                               }
                               finally {

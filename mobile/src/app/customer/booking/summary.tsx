@@ -1,3 +1,4 @@
+import type { ServiceRequest } from '@/features/orders/types/order.types';
 import { useRouter } from 'expo-router';
 import * as React from 'react';
 import {
@@ -8,6 +9,7 @@ import {
   View,
 } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
+import { Button } from '@/components/ui/button';
 import { Screen } from '@/components/ui/screen';
 import { Text } from '@/components/ui/text';
 import { REQUEST_STATUS } from '@/constants/app-constants';
@@ -16,7 +18,13 @@ import { isSpecificServiceName } from '@/constants/services';
 import { CatalogApi } from '@/features/catalog/api/catalog.api';
 import { OrdersApi } from '@/features/orders/api/orders.api';
 import { startsWithSuggestionPrefix } from '@/features/orders/customer/utils/service-issue-suggestions';
-import { useBookingDraftStore } from '@/features/orders/stores/use-booking-draft-store';
+import { discardBookingDraft, flushBookingDraft, getBookingDraftScope, getBookingDraftSignal, getBookingPhotoFile, useBookingDraftStore } from '@/features/orders/stores/use-booking-draft-store';
+import { useConnectivity } from '@/lib/network/connectivity';
+import { ApiError } from '@/services/api/api-error';
+import { useAuthStore, verifyBookingCustomer } from '@/stores/use-auth-store';
+
+const submittingDrafts = new Set<string>();
+const requestStatuses = new Set<string>(['draft', 'open_for_bidding', 'matching_fallback', 'bidding_closed', 'converted_to_order', 'cancelled', 'expired']);
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -26,24 +34,18 @@ const PUBLISHED_REQUEST_STATUSES = new Set<string>([
   REQUEST_STATUS.BIDDING_CLOSED,
 ]);
 
-function shouldVerifyPublishedStateOnError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') {
-    return false;
-  }
-  const err = error as { kind?: unknown; code?: unknown; statusCode?: unknown };
-  return (
-    err.kind === 'NETWORK_ERROR'
-    || err.kind === 'TIMEOUT_ERROR'
-    || err.kind === 'SERVER_ERROR'
-    || err.code === 'INVALID_STATE_TRANSITION'
-    || err.statusCode === 400
-    || err.statusCode === 409
-  );
-}
-
 async function resolveValidServiceId(id?: string, name?: string): Promise<string | undefined> {
   if (id && UUID_REGEX.test(id)) {
-    return id;
+    try {
+      const { data } = await CatalogApi.getServiceById(id);
+      return data.id === id && data.isActive ? id : undefined;
+    }
+    catch (error) {
+      if (error instanceof ApiError && error.statusCode === 404) {
+        return undefined;
+      }
+      throw error;
+    }
   }
   const serviceName = name?.trim();
   if (!isSpecificServiceName(serviceName)) {
@@ -66,22 +68,30 @@ export default function CustomerBookingSummaryRoute() {
     addressText,
     aiRefPriceMax,
     aiRefPriceMin,
+    addressVerified,
+    createUncertain,
     description,
     isEstimatingPrice,
-    latitude,
-    longitude,
+    photos,
+    publishPending,
     mediaUrls,
     priceEstimateReason,
     scheduledAt,
-    serviceId,
     serviceName,
-    setCreatedRequestId,
-    setScheduledAt,
   } = useBookingDraftStore();
 
   const [isOptionalExpanded, setIsOptionalExpanded] = React.useState(false);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
-  const isPublishing = React.useRef(false);
+  const isOffline = useConnectivity(state => state.connected === false);
+  const isAuthenticated = useAuthStore.use.isAuthenticated();
+  const mounted = React.useRef(false);
+  const [needsService, setNeedsService] = React.useState(false);
+  React.useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [submissionError, setSubmissionError] = React.useState<string | null>(null);
 
   // Format thời gian hiển thị: 12:53 - 25/10/2026
@@ -89,7 +99,7 @@ export default function CustomerBookingSummaryRoute() {
     try {
       const d = new Date(scheduledAt);
       if (Number.isNaN(d.getTime()))
-        return 'Làm ngay';
+        return 'Chưa chọn thời gian';
       const hh = String(d.getHours()).padStart(2, '0');
       const min = String(d.getMinutes()).padStart(2, '0');
       const dd = String(d.getDate()).padStart(2, '0');
@@ -98,274 +108,326 @@ export default function CustomerBookingSummaryRoute() {
       return `${hh}:${min} - ${dd}/${mm}/${yyyy}`;
     }
     catch {
-      return 'Làm ngay';
+      return 'Chưa chọn thời gian';
     }
   }, [scheduledAt]);
 
   const handleStartFinding = async () => {
-    if (isSubmitting || isPublishing.current) {
+    const start = useBookingDraftStore.getState();
+    const draftId = start.localDraftId;
+    if (!draftId || submittingDrafts.has(draftId)) {
+      return;
+    }
+    if (isOffline || !isAuthenticated) {
+      setSubmissionError('Kết nối mạng và xác minh tài khoản để gửi bản nháp.');
+      return;
+    }
+    if (start.createUncertain) {
       return;
     }
 
-    setIsSubmitting(true);
-    setSubmissionError(null);
-
-    const navigateToRadar = (requestId: string) => {
-      setCreatedRequestId(requestId);
-      useBookingDraftStore.getState().setIsPriceConfirmed(true);
-      router.push({
-        pathname: RouteNames.CUSTOMER_BOOKING_RADAR,
-        params: { requestId, serviceName },
-      } as any);
+    const scope = getBookingDraftScope();
+    const signal = getBookingDraftSignal();
+    const isCurrent = () => !signal.aborted && scope === getBookingDraftScope() && useBookingDraftStore.getState().localDraftId === draftId;
+    const formIsCurrent = () => {
+      const current = useBookingDraftStore.getState();
+      return isCurrent() && current.serviceId === start.serviceId && current.description === start.description
+        && current.addressText === start.addressText && current.addressVerified === start.addressVerified
+        && current.latitude === start.latitude && current.longitude === start.longitude
+        && current.scheduledAt === start.scheduledAt
+        && current.photos.length === start.photos.length
+        && current.photos.every((photo, index) => photo.id === start.photos[index]?.id);
+    };
+    const verifySession = async () => useConnectivity.getState().connected !== false && await verifyBookingCustomer() && isCurrent();
+    const finish = (request: ServiceRequest) => {
+      if (!isCurrent() || request.status === 'draft') {
+        return false;
+      }
+      if ((request.status === 'cancelled' || request.status === 'expired') && !request.publishedAt) {
+        useBookingDraftStore.setState({
+          createdRequestId: null,
+          lastSyncedDraftSnapshot: null,
+          isPriceConfirmed: false,
+          publishPending: false,
+        });
+        if (mounted.current) {
+          setSubmissionError('Bản nháp trên máy chủ đã đóng. Bạn có thể kiểm tra lại nội dung đã lưu rồi gửi một yêu cầu mới.');
+        }
+        return true;
+      }
+      const saved = discardBookingDraft({ id: request.id, serviceName, status: request.status });
+      if (mounted.current) {
+        if (!saved) {
+          setSubmissionError('Yêu cầu đã gửi. Hãy xem kết quả trong mục Hoạt động.');
+        }
+        router.push(PUBLISHED_REQUEST_STATUSES.has(request.status)
+          ? { pathname: RouteNames.CUSTOMER_BOOKING_RADAR, params: { requestId: request.id, serviceName } }
+          : {
+              pathname: RouteNames.CUSTOMER_ORDERS,
+              params: { tab: request.status === 'converted_to_order' ? 'In process' : 'Cancelled' },
+            });
+      }
+      return true;
     };
 
-    const publishAndNavigate = async (requestId: string) => {
-      if (isPublishing.current) {
+    const readRequest = async (requestId: string) => {
+      const { data } = await OrdersApi.getRequestDetail(requestId, signal);
+      if (!data || data.id !== requestId || !requestStatuses.has(data.status)) {
+        throw new Error('Invalid booking status.');
+      }
+      return data;
+    };
+
+    const publish = async (requestId: string) => {
+      if (!formIsCurrent() || useConnectivity.getState().connected === false) {
+        setSubmissionError('Kết nối mạng để tiếp tục tìm thợ.');
         return;
       }
-      isPublishing.current = true;
-      setIsSubmitting(true);
+
+      useBookingDraftStore.setState({ publishPending: true });
+      if (!flushBookingDraft()) {
+        useBookingDraftStore.setState({ publishPending: false });
+        setSubmissionError('Chưa thể lưu trạng thái gửi bản nháp trên thiết bị.');
+        return;
+      }
       try {
-        await OrdersApi.publishRequest(requestId);
-        navigateToRadar(requestId);
-      }
-      catch (error) {
-        console.log('[BOOKING_SUMMARY] Publish request error:', error);
-        if (shouldVerifyPublishedStateOnError(error) && typeof OrdersApi.getRequestDetail === 'function') {
-          try {
-            const detailRes = await OrdersApi.getRequestDetail(requestId);
-            const currentStatus = detailRes?.data?.status;
-            if (typeof currentStatus === 'string' && PUBLISHED_REQUEST_STATUSES.has(currentStatus)) {
-              navigateToRadar(requestId);
-              return;
-            }
-          }
-          catch (verifyError) {
-            console.log('[BOOKING_SUMMARY] Verify published request error:', verifyError);
-          }
-        }
-        setCreatedRequestId(requestId);
-        setSubmissionError('Yêu cầu đã được tạo nhưng chưa thể tìm thợ. Vui lòng bấm Tìm thợ ngay để thử lại.');
-      }
-      finally {
-        isPublishing.current = false;
-        setIsSubmitting(false);
-      }
-    };
-
-    try {
-      const currentDraft = useBookingDraftStore.getState();
-
-      const validServiceId = await resolveValidServiceId(serviceId, serviceName);
-      if (!validServiceId) {
-        setSubmissionError('Dịch vụ này hiện chưa được hỗ trợ. Vui lòng chọn lại dịch vụ từ danh mục.');
-        setIsSubmitting(false);
-        return;
-      }
-
-      // Đảm bảo scheduledAt luôn ở tương lai (tối thiểu +15 đến +30 phút)
-      const parsedTime = new Date(scheduledAt).getTime();
-      const effectiveScheduledAt = (!parsedTime || parsedTime <= Date.now() + 5 * 60 * 1000)
-        ? new Date(Date.now() + 30 * 60 * 1000).toISOString()
-        : scheduledAt;
-      if (effectiveScheduledAt !== scheduledAt) {
-        setScheduledAt(effectiveScheduledAt);
-      }
-
-      let finalDescription = (description || '').trim();
-      if (!finalDescription) {
-        finalDescription = serviceName ? `Tôi cần người ${serviceName}` : 'Tôi cần người hỗ trợ';
-      }
-      else if (
-        serviceName
-        && serviceName.trim()
-        && serviceName.trim() !== 'Dịch vụ tiện ích'
-        && !finalDescription.toLowerCase().includes(serviceName.trim().toLowerCase())
-        && startsWithSuggestionPrefix(finalDescription)
-      ) {
-        finalDescription = `Tôi cần người ${serviceName.trim()}: ${finalDescription}`;
-      }
-
-      const payloadData = {
-        serviceId: validServiceId,
-        description: finalDescription,
-        addressText: addressText || '123 Nguyễn Lương Bằng, Hòa Khánh Bắc, Liên Chiểu, Đà Nẵng',
-        latitude: typeof latitude === 'number' && !Number.isNaN(latitude) ? latitude : 16.0748,
-        longitude: typeof longitude === 'number' && !Number.isNaN(longitude) ? longitude : 108.1499,
-        scheduledAt: effectiveScheduledAt,
-        media: mediaUrls.map(url => ({
-          mediaUrl: url,
-          mediaType: 'image',
-        })),
-      };
-      const currentSnapshot = JSON.stringify(payloadData);
-      const isDraftDirty = !currentDraft.lastSyncedDraftSnapshot || currentDraft.lastSyncedDraftSnapshot !== currentSnapshot;
-
-      // Case 1: Draft already created, data NOT dirty, and price is confirmed -> Retry publish directly (HG96-REM-05)
-      if (currentDraft.createdRequestId && !isDraftDirty && currentDraft.isPriceConfirmed) {
-        await publishAndNavigate(currentDraft.createdRequestId);
-        return;
-      }
-
-      // Case 2: Draft already created, data NOT dirty, but price NOT confirmed (user selected "Xem lại" earlier)
-      // Must prompt for price confirmation again before publishing (HG96-REM-05 Scenario A)
-      if (currentDraft.createdRequestId && !isDraftDirty && !currentDraft.isPriceConfirmed) {
-        setIsSubmitting(false);
-        const currentMin = currentDraft.aiRefPriceMin || 150000;
-        const currentMax = currentDraft.aiRefPriceMax || 350000;
-        Alert.alert(
-          'Cập nhật khoảng giá tham khảo',
-          `Khoảng giá chính thức do hệ thống xác nhận là ${currentMin.toLocaleString('vi-VN')}đ - ${currentMax.toLocaleString('vi-VN')}đ (thay đổi so với mức xem trước). Bạn có muốn tiếp tục tìm thợ?`,
-          [
-            {
-              text: 'Xem lại',
-              style: 'cancel',
-              onPress: () => {
-                setIsSubmitting(false);
-              },
-            },
-            {
-              text: 'Tiếp tục tìm thợ',
-              onPress: () => {
-                useBookingDraftStore.getState().setIsPriceConfirmed(true);
-                void publishAndNavigate(currentDraft.createdRequestId!);
-              },
-            },
-          ],
-          { cancelable: false },
-        );
-        return;
-      }
-
-      // Check whether serviceId or description changed compared to last sync
-      const isServiceOrDescriptionChanged
-        = Boolean(currentDraft.lastSyncedDraftSnapshot)
-          && (() => {
-            try {
-              const lastSynced = JSON.parse(currentDraft.lastSyncedDraftSnapshot!);
-              return (
-                lastSynced.serviceId !== payloadData.serviceId
-                || lastSynced.description !== payloadData.description
-              );
-            }
-            catch {
-              return false;
-            }
-          })();
-
-      // Ensure in-flight pricing estimate completes or falls back (safeguard timeout: 2500ms)
-      const draftStore = useBookingDraftStore.getState();
-      if (draftStore.isEstimatingPrice && typeof draftStore.waitForEstimate === 'function') {
-        try {
-          await Promise.race([
-            draftStore.waitForEstimate(),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('estimate timeout')), 2500)),
-          ]);
-        }
-        catch {
-          // Timeout or estimation error: proceeds safely with current fallback prices
-        }
-      }
-
-      const latestDraft = useBookingDraftStore.getState();
-      const effectiveAiRefPriceMin = latestDraft.aiRefPriceMin || 150000;
-      const effectiveAiRefPriceMax = latestDraft.aiRefPriceMax || 350000;
-
-      let responseDraft: any;
-      if (currentDraft.createdRequestId) {
-        // Sync modified booking data to existing draft on server (HG96-REM-05 Scenario B)
-        try {
-          const updateRes = await OrdersApi.updateRequest(currentDraft.createdRequestId, payloadData);
-          responseDraft = updateRes?.data;
-        }
-        catch (updateError) {
-          console.log('[BOOKING_SUMMARY] Update draft error:', updateError);
-          setSubmissionError('Không thể cập nhật yêu cầu. Vui lòng thử lại sau.');
-          setIsSubmitting(false);
+        const result = await OrdersApi.publishRequest(requestId, signal);
+        if (result?.data?.id === requestId && requestStatuses.has(result.data.status) && finish(result.data)) {
           return;
         }
       }
-      else {
-        // Create new draft on server
-        const createRes = await OrdersApi.createRequest({
-          ...payloadData,
-          aiRefPriceMin: effectiveAiRefPriceMin,
-          aiRefPriceMax: effectiveAiRefPriceMax,
-        });
-        responseDraft = createRes?.data;
+      catch {
+        // A lost response can follow a successful publish.
       }
 
-      const activeRequestId = responseDraft?.id || currentDraft.createdRequestId;
-      if (!activeRequestId) {
-        throw new Error('Không thể nhận diện mã đơn từ máy chủ');
+      if (isCurrent()) {
+        const request = await readRequest(requestId).catch(() => undefined);
+        if (request && finish(request)) {
+          return;
+        }
+        if (isCurrent()) {
+          setSubmissionError('Chưa xác nhận được kết quả gửi. App sẽ kiểm tra trạng thái yêu cầu trước khi thử lại.');
+        }
+      }
+    };
+
+    const run = async (operation: () => Promise<void>) => {
+      if (submittingDrafts.has(draftId)) {
+        return;
+      }
+      submittingDrafts.add(draftId);
+      setIsSubmitting(true);
+      setSubmissionError(null);
+      try {
+        if (!await verifySession()) {
+          if (isCurrent()) {
+            setSubmissionError('Kết nối mạng và xác minh đúng tài khoản để gửi bản nháp.');
+          }
+          return;
+        }
+        await operation();
+      }
+      catch {
+        if (isCurrent()) {
+          setSubmissionError('Không thể gửi yêu cầu. Vui lòng kiểm tra kết nối và thử lại.');
+        }
+      }
+      finally {
+        submittingDrafts.delete(draftId);
+        if (mounted.current) {
+          setIsSubmitting(false);
+        }
+      }
+    };
+
+    await run(async () => {
+      let serverDraft: ServiceRequest | undefined;
+      if (start.createdRequestId) {
+        serverDraft = await readRequest(start.createdRequestId);
+        if (!isCurrent() || finish(serverDraft)) {
+          return;
+        }
       }
 
-      // Mark draft as synchronized with server
-      useBookingDraftStore.getState().setLastSyncedDraftSnapshot(currentSnapshot);
-      setCreatedRequestId(activeRequestId);
+      const validServiceId = await resolveValidServiceId(start.serviceId, start.serviceName);
+      if (!isCurrent()) {
+        return;
+      }
+      if (!validServiceId) {
+        setNeedsService(true);
+        setSubmissionError('Dịch vụ này hiện chưa được hỗ trợ. Vui lòng chọn lại dịch vụ từ danh mục.');
+        return;
+      }
+      setNeedsService(false);
 
-      // Sync authoritative pricing from server response (HG96-REM-05)
-      const serverMin = Number(responseDraft?.aiRefPriceMin);
-      const serverMax = Number(responseDraft?.aiRefPriceMax);
-      const hasServerPrice
-        = !Number.isNaN(serverMin) && !Number.isNaN(serverMax) && serverMin > 0 && serverMin < serverMax;
-
-      const finalMin = hasServerPrice ? Math.round(serverMin) : effectiveAiRefPriceMin;
-      const finalMax = hasServerPrice ? Math.round(serverMax) : effectiveAiRefPriceMax;
-
-      const isPriceDifferent
-        = hasServerPrice
-          && (finalMin !== effectiveAiRefPriceMin || finalMax !== effectiveAiRefPriceMax);
-
-      // If price was already unconfirmed (user previously clicked "Xem lại") and service/description didn't change,
-      // user still needs to confirm this price!
-      const shouldPromptConfirmation
-        = isPriceDifferent
-          || (!currentDraft.isPriceConfirmed && !isServiceOrDescriptionChanged && Boolean(currentDraft.createdRequestId));
-
-      // Always synchronize authoritative backend price into local state/UI
-      if (hasServerPrice) {
-        useBookingDraftStore.getState().acceptServerPrices(finalMin, finalMax);
+      const { latitude, longitude } = start;
+      if (!start.addressText.trim() || !start.addressVerified || latitude === null || longitude === null
+        || !Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
+        setSubmissionError('Vui lòng chọn và xác minh địa chỉ làm việc.');
+        return;
+      }
+      if (!(Date.parse(start.scheduledAt) > Date.now())) {
+        setSubmissionError('Vui lòng chọn lại giờ hẹn. Thời gian đã chọn đã qua hoặc chưa được đặt.');
+        return;
+      }
+      if (!flushBookingDraft()) {
+        setSubmissionError('Chưa thể lưu bản nháp trên thiết bị.');
+        return;
       }
 
-      if (shouldPromptConfirmation) {
-        useBookingDraftStore.getState().setIsPriceConfirmed(false);
-        setIsSubmitting(false);
-        Alert.alert(
-          'Cập nhật khoảng giá tham khảo',
-          `Khoảng giá chính thức do hệ thống xác nhận là ${finalMin.toLocaleString('vi-VN')}đ - ${finalMax.toLocaleString('vi-VN')}đ (thay đổi so với mức xem trước). Bạn có muốn tiếp tục tìm thợ?`,
-          [
-            {
-              text: 'Xem lại',
-              style: 'cancel',
-              onPress: () => {
-                setIsSubmitting(false);
+      const photoUrls: string[] = [];
+      for (const [index, photo] of start.photos.entries()) {
+        const savedPhoto = useBookingDraftStore.getState().photos.find(item => item.id === photo.id);
+        const existingUrl = savedPhoto?.remoteUrl;
+        if (existingUrl) {
+          photoUrls.push(existingUrl);
+          continue;
+        }
+        const file = savedPhoto && getBookingPhotoFile(savedPhoto);
+        if (!file?.exists) {
+          setSubmissionError(`Không tìm thấy ảnh ${index + 1}. Hãy quay lại để xóa hoặc chọn lại ảnh.`);
+          return;
+        }
+        try {
+          const url = await OrdersApi.uploadImage(file.uri, 'booking_issue', { signal });
+          if (!isCurrent() || !useBookingDraftStore.getState().photos.some(item => item.id === photo.id)) {
+            return;
+          }
+          start.replaceMediaUrl(file.uri, url);
+          if (!flushBookingDraft()) {
+            setSubmissionError('Chưa thể lưu kết quả tải ảnh. Vui lòng thử lại.');
+            return;
+          }
+          photoUrls.push(url);
+        }
+        catch {
+          setSubmissionError(`Không thể tải ảnh ${index + 1}. Bấm Tìm thợ ngay để thử lại hoặc quay lại để bỏ ảnh.`);
+          return;
+        }
+      }
+
+      let finalDescription = start.description.trim() || (serviceName ? `Tôi cần người ${serviceName}` : 'Tôi cần người hỗ trợ');
+      if (isSpecificServiceName(serviceName) && !finalDescription.toLowerCase().includes(serviceName.trim().toLowerCase())
+        && startsWithSuggestionPrefix(finalDescription)) {
+        finalDescription = `Tôi cần người ${serviceName.trim()}: ${finalDescription}`;
+      }
+      const payload = {
+        serviceId: validServiceId,
+        description: finalDescription,
+        addressText: start.addressText.trim(),
+        latitude,
+        longitude,
+        scheduledAt: start.scheduledAt,
+        media: photoUrls.map(mediaUrl => ({ mediaUrl, mediaType: 'image' })),
+      };
+      const snapshot = JSON.stringify(payload);
+      if (useBookingDraftStore.getState().isEstimatingPrice) {
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          start.waitForEstimate(),
+          new Promise<void>((resolve) => { timeout = setTimeout(resolve, 2500); }),
+        ]).catch(() => {}).finally(() => clearTimeout(timeout));
+      }
+      const current = useBookingDraftStore.getState();
+      if (!formIsCurrent() || useConnectivity.getState().connected === false) {
+        return;
+      }
+      if (!(Date.parse(start.scheduledAt) > Date.now())) {
+        setSubmissionError('Giờ hẹn đã qua. Vui lòng chọn giờ mới.');
+        return;
+      }
+
+      if (!start.createdRequestId) {
+        useBookingDraftStore.setState({ createUncertain: true });
+        if (!flushBookingDraft()) {
+          useBookingDraftStore.setState({ createUncertain: false });
+          setSubmissionError('Chưa thể lưu trạng thái gửi bản nháp trên thiết bị.');
+          return;
+        }
+        try {
+          const { data } = await OrdersApi.createRequest({ ...payload, aiRefPriceMin: current.aiRefPriceMin, aiRefPriceMax: current.aiRefPriceMax }, signal);
+          serverDraft = data;
+        }
+        catch (error) {
+          if (isCurrent() && error instanceof ApiError && error.statusCode
+            && [400, 401, 403, 404, 413, 415, 422, 429].includes(error.statusCode)) {
+            useBookingDraftStore.setState({ createUncertain: false });
+            setSubmissionError('Không thể tạo yêu cầu. Vui lòng kiểm tra lại thông tin.');
+          }
+          return;
+        }
+      }
+      else if (start.lastSyncedDraftSnapshot !== snapshot) {
+        try {
+          serverDraft = (await OrdersApi.updateRequest(start.createdRequestId, payload, signal)).data;
+        }
+        catch {
+          if (isCurrent()) {
+            setSubmissionError('Không thể cập nhật yêu cầu. Vui lòng thử lại sau.');
+          }
+          return;
+        }
+      }
+      if (!isCurrent() || !serverDraft?.id || (start.createdRequestId && start.createdRequestId !== serverDraft.id)) {
+        return;
+      }
+
+      const requestId = serverDraft.id;
+      useBookingDraftStore.setState({ createdRequestId: requestId, lastSyncedDraftSnapshot: snapshot, createUncertain: false });
+      if (!flushBookingDraft()) {
+        setSubmissionError('Chưa thể lưu mã yêu cầu trên thiết bị. Vui lòng thử lại.');
+        return;
+      }
+
+      const min = Math.round(Number(serverDraft.aiRefPriceMin));
+      const max = Math.round(Number(serverDraft.aiRefPriceMax));
+      if (!Number.isFinite(min) || !Number.isFinite(max) || min <= 0 || min >= max) {
+        setSubmissionError('Máy chủ chưa xác nhận được khoảng giá. Vui lòng thử lại.');
+        return;
+      }
+      start.acceptServerPrices(min, max);
+      const previousPricing = start.lastSyncedDraftSnapshot ? JSON.parse(start.lastSyncedDraftSnapshot) : undefined;
+      const pricingChanged = previousPricing?.serviceId !== payload.serviceId || previousPricing?.description !== payload.description;
+      if (min !== current.aiRefPriceMin || max !== current.aiRefPriceMax || (start.createdRequestId && !start.isPriceConfirmed && !pricingChanged)) {
+        start.setIsPriceConfirmed(false);
+        if (mounted.current) {
+          Alert.alert(
+            'Cập nhật khoảng giá tham khảo',
+            `Khoảng giá do hệ thống xác nhận là ${min.toLocaleString('vi-VN')}đ - ${max.toLocaleString('vi-VN')}đ. Bạn có muốn tiếp tục tìm thợ?`,
+            [
+              { text: 'Xem lại', style: 'cancel' },
+              {
+                text: 'Tiếp tục tìm thợ',
+                onPress: () => {
+                  if (!mounted.current || !formIsCurrent()) {
+                    return;
+                  }
+                  void run(async () => {
+                    if (!(Date.parse(start.scheduledAt) > Date.now())) {
+                      setSubmissionError('Giờ hẹn đã qua. Vui lòng chọn giờ mới.');
+                      return;
+                    }
+                    start.setIsPriceConfirmed(true);
+                    await publish(requestId);
+                  });
+                },
               },
-            },
-            {
-              text: 'Tiếp tục tìm thợ',
-              onPress: () => {
-                useBookingDraftStore.getState().setIsPriceConfirmed(true);
-                void publishAndNavigate(activeRequestId);
-              },
-            },
-          ],
-          { cancelable: false },
-        );
+            ],
+            { cancelable: false },
+          );
+        }
       }
-      else {
-        useBookingDraftStore.getState().setIsPriceConfirmed(true);
-        await publishAndNavigate(activeRequestId);
+      else if (mounted.current) {
+        start.setIsPriceConfirmed(true);
+        await publish(requestId);
       }
-    }
-    catch (error) {
-      console.log('[BOOKING_SUMMARY] Request creation error:', error);
-      setSubmissionError('Không thể tạo yêu cầu. Vui lòng thử lại sau.');
-      setIsSubmitting(false);
-    }
+    });
   };
 
   const handleBack = () => {
+    if (isSubmitting) {
+      return;
+    }
     if (typeof router.canGoBack === 'function' && !router.canGoBack()) {
       router.replace(RouteNames.CUSTOMER_BOOKING_SELECT_TIME as any);
     }
@@ -407,6 +469,29 @@ export default function CustomerBookingSummaryRoute() {
         contentContainerStyle={{ paddingBottom: submissionError ? 180 : 120 }}
         showsVerticalScrollIndicator={false}
       >
+        {createUncertain && !isSubmitting && (
+          <View className="mb-3 gap-2">
+            <Text accessibilityRole="alert" className="text-sm text-amber-700 dark:text-amber-300">
+              Chưa xác nhận được yêu cầu. Hãy kiểm tra mục Hoạt động khi có mạng trước khi tạo yêu cầu mới.
+            </Text>
+            {!isOffline && isAuthenticated && <Button label="Kiểm tra yêu cầu" variant="outline" onPress={() => router.push(RouteNames.CUSTOMER_ORDERS)} />}
+          </View>
+        )}
+        {publishPending && (
+          <Text accessibilityRole="alert" className="mb-3 text-sm text-amber-700 dark:text-amber-300">
+            App sẽ kiểm tra trạng thái yêu cầu trước khi thử gửi lại.
+          </Text>
+        )}
+        {needsService && (
+          <Button
+            label="Chọn lại dịch vụ"
+            variant="outline"
+            onPress={() => router.push({
+              pathname: RouteNames.CUSTOMER_CATEGORY,
+              params: { replaceBookingService: '1' },
+            })}
+          />
+        )}
         {/* Thẻ 1: Mô tả sự cố (Your issues *) */}
         <View className="relative mb-3 flex-row items-stretch">
           <View className="flex-1 rounded-2xl border border-neutral-100 bg-white p-4 shadow-xs dark:border-neutral-800 dark:bg-neutral-900">
@@ -443,6 +528,7 @@ export default function CustomerBookingSummaryRoute() {
         {/* Thẻ 2: Địa chỉ làm việc (Work address) */}
         <View className="relative mb-3 flex-row items-stretch">
           <Pressable
+            disabled={isSubmitting}
             onPress={() => router.push(RouteNames.CUSTOMER_BOOKING_SELECT_ADDRESS as any)}
             className="flex-1 rounded-2xl border border-neutral-100 bg-white p-4 shadow-xs active:opacity-90 dark:border-neutral-800 dark:bg-neutral-900"
           >
@@ -460,7 +546,7 @@ export default function CustomerBookingSummaryRoute() {
               {addressText}
             </Text>
             <Text className="mt-1 text-xs text-neutral-400">
-              Nhấn để chỉnh sửa địa chỉ
+              {addressVerified ? 'Nhấn để chỉnh sửa địa chỉ' : 'Cần xác minh địa chỉ trước khi gửi'}
             </Text>
           </Pressable>
 
@@ -481,6 +567,7 @@ export default function CustomerBookingSummaryRoute() {
         {/* Thẻ 3: Thời gian (Time) */}
         <View className="relative mb-3 flex-row items-stretch">
           <Pressable
+            disabled={isSubmitting}
             onPress={() => router.push(RouteNames.CUSTOMER_BOOKING_SELECT_TIME as any)}
             className="flex-1 rounded-2xl border border-neutral-100 bg-white p-4 shadow-xs active:opacity-90 dark:border-neutral-800 dark:bg-neutral-900"
           >
@@ -498,7 +585,7 @@ export default function CustomerBookingSummaryRoute() {
               {formattedTime}
             </Text>
             <Text className="mt-1 text-xs text-neutral-400">
-              Nhấn để đổi thời gian
+              {Date.parse(scheduledAt) > Date.now() ? 'Nhấn để đổi thời gian' : 'Vui lòng chọn giờ hẹn còn hiệu lực'}
             </Text>
           </Pressable>
 
@@ -555,6 +642,7 @@ export default function CustomerBookingSummaryRoute() {
 
             {isOptionalExpanded && (
               <View className="mt-4 border-t border-neutral-100 pt-3 dark:border-neutral-800">
+                <Button label="Chỉnh sửa ảnh và mô tả" variant="outline" size="sm" onPress={() => router.push(RouteNames.CUSTOMER_BOOKING)} />
                 <Text className="text-xs font-semibold text-neutral-500">
                   📷 Ảnh hiện trường:
                   {' '}
@@ -564,11 +652,15 @@ export default function CustomerBookingSummaryRoute() {
                 </Text>
                 {mediaUrls.length > 0 && (
                   <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mt-2.5 gap-2">
-                    {mediaUrls.map((url, idx) => (
-                      <View key={url || idx} className="size-14 overflow-hidden rounded-xl border border-neutral-200 dark:border-neutral-700">
-                        <Image source={{ uri: url }} className="size-full" resizeMode="cover" />
-                      </View>
-                    ))}
+                    {mediaUrls.map((url, idx) => {
+                      const photo = photos.find(item => item.remoteUrl === url);
+                      const file = photo && getBookingPhotoFile(photo);
+                      return (
+                        <View key={photo?.id ?? `${url}-${idx}`} className="size-14 overflow-hidden rounded-xl border border-neutral-200 dark:border-neutral-700">
+                          <Image source={{ uri: file?.exists ? file.uri : url }} className="size-full" resizeMode="cover" />
+                        </View>
+                      );
+                    })}
                   </ScrollView>
                 )}
               </View>
@@ -625,6 +717,9 @@ export default function CustomerBookingSummaryRoute() {
 
       {/* 3. Thanh nút hành động đáy màn hình */}
       <View className="absolute inset-x-0 bottom-0 border-t border-neutral-100 bg-white/95 px-4 pt-3 pb-6 backdrop-blur-md dark:border-neutral-800 dark:bg-neutral-900/95">
+        {!isAuthenticated && !isOffline && (
+          <Button label="Xác minh lại phiên" variant="outline" size="sm" onPress={() => void useAuthStore.getState().hydrate()} />
+        )}
         {submissionError && (
           <Text accessibilityRole="alert" className="mb-3 text-sm text-red-600 dark:text-red-400">
             {submissionError}
@@ -633,7 +728,7 @@ export default function CustomerBookingSummaryRoute() {
         <Pressable
           testID="booking-start-finding-btn"
           onPress={handleStartFinding}
-          disabled={isSubmitting}
+          disabled={isSubmitting || createUncertain}
           className="h-12 w-full flex-row items-center justify-center rounded-full bg-[#F5A524] shadow-sm active:opacity-90"
         >
           <Svg width={18} height={18} viewBox="0 0 24 24" fill="none" className="mr-2">

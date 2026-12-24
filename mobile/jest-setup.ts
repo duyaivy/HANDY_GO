@@ -63,32 +63,40 @@ jest.mock('react-native-reanimated', () => {
 
 // Mock react-native-mmkv
 jest.mock('react-native-mmkv', () => {
-  const store = new Map<string, any>();
-  const createInstance = () => ({
-    set: jest.fn((key: string, value: any) => {
-      store.set(key, String(value));
-    }),
-    getString: jest.fn((key: string) => store.get(key) ?? undefined),
-    getNumber: jest.fn((key: string) => {
-      const val = store.get(key);
-      return val !== undefined ? Number(val) : undefined;
-    }),
-    getBoolean: jest.fn((key: string) => {
-      const val = store.get(key);
-      return val !== undefined ? val === 'true' || val === true : undefined;
-    }),
-    delete: jest.fn((key: string) => {
-      store.delete(key);
-    }),
-    remove: jest.fn((key: string) => {
-      store.delete(key);
-    }),
-    contains: jest.fn((key: string) => store.has(key)),
-    clearAll: jest.fn(() => {
-      store.clear();
-    }),
-    getAllKeys: jest.fn(() => Array.from(store.keys())),
-  });
+  const stores = new Map<string, Map<string, string>>();
+  const store = new Map<string, string>();
+  const createInstance = (config?: { id?: string }) => {
+    const id = config?.id;
+    const values = id ? stores.get(id) ?? new Map<string, string>() : store;
+    if (id) {
+      stores.set(id, values);
+    }
+    return {
+      set: jest.fn((key: string, value: any) => {
+        values.set(key, String(value));
+      }),
+      getString: jest.fn((key: string) => values.get(key) ?? undefined),
+      getNumber: jest.fn((key: string) => {
+        const val = values.get(key);
+        return val !== undefined ? Number(val) : undefined;
+      }),
+      getBoolean: jest.fn((key: string) => {
+        const val = values.get(key);
+        return val !== undefined ? val === 'true' : undefined;
+      }),
+      delete: jest.fn((key: string) => {
+        values.delete(key);
+      }),
+      remove: jest.fn((key: string) => {
+        values.delete(key);
+      }),
+      contains: jest.fn((key: string) => values.has(key)),
+      clearAll: jest.fn(() => {
+        values.clear();
+      }),
+      getAllKeys: jest.fn(() => Array.from(values.keys())),
+    };
+  };
 
   return {
     MMKV: jest.fn(createInstance),
@@ -96,9 +104,23 @@ jest.mock('react-native-mmkv', () => {
     useMMKVString: jest.fn((key: string) => [store.get(key), (val: string) => store.set(key, val)]),
     useMMKVNumber: jest.fn((key: string) => [store.get(key) ? Number(store.get(key)) : undefined, (val: number) => store.set(key, String(val))]),
     useMMKVBoolean: jest.fn((key: string) => [store.get(key) === 'true', (val: boolean) => store.set(key, String(val))]),
-    useMMKVObject: jest.fn((key: string) => [store.get(key) ? JSON.parse(store.get(key)) : undefined, (val: any) => store.set(key, JSON.stringify(val))]),
+    useMMKVObject: jest.fn((key: string) => [JSON.parse(store.get(key) ?? 'null') ?? undefined, (val: any) => store.set(key, JSON.stringify(val))]),
   };
 });
+
+jest.mock('expo-crypto', () => {
+  const { createHash, randomBytes, randomUUID } = require('node:crypto');
+  return {
+    ...jest.requireActual('expo-crypto'),
+    randomUUID,
+    getRandomBytesAsync: async (length: number) => new Uint8Array(randomBytes(length)),
+    digestStringAsync: async (algorithm: string, value: string) => createHash(algorithm).update(value).digest('hex'),
+  };
+});
+
+(globalThis as unknown as { expo: { modules: Record<string, unknown> } }).expo.modules.BookingDraftFiles = {
+  prepareDirectory: jest.fn(),
+};
 
 // Mock expo-secure-store
 jest.mock('expo-secure-store', () => {

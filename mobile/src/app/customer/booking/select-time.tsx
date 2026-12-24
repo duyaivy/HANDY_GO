@@ -10,7 +10,7 @@ import Svg, { Circle, Line, Path, Rect } from 'react-native-svg';
 import { Screen } from '@/components/ui/screen';
 import { Text } from '@/components/ui/text';
 import { RouteNames } from '@/constants/route-names';
-import { useBookingDraftStore } from '@/features/orders/stores/use-booking-draft-store';
+import { flushBookingDraft, useBookingDraftStore } from '@/features/orders/stores/use-booking-draft-store';
 
 const WEEKDAYS_VI = [
   'Chủ Nhật',
@@ -28,7 +28,7 @@ export default function CustomerBookingSelectTimeRoute() {
   const router = useRouter();
   const { scheduledAt, setScheduledAt } = useBookingDraftStore();
 
-  const [mode, setMode] = React.useState<'immediately' | 'scheduled'>('immediately');
+  const [mode, setMode] = React.useState<'immediately' | 'scheduled'>(scheduledAt ? 'scheduled' : 'immediately');
 
   // Khởi tạo ngày từ store hoặc thời điểm hiện tại
   const now = React.useMemo(() => new Date(), []);
@@ -108,6 +108,17 @@ export default function CustomerBookingSelectTimeRoute() {
     return target;
   }, [daysList, selectedDayIndex, selectedHour, selectedMinute, now]);
 
+  const selection = `${mode}/${selectedDayIndex}/${selectedHour}/${selectedMinute}`;
+  const previousSelection = React.useRef(selection);
+  React.useEffect(() => {
+    if (previousSelection.current === selection) {
+      return;
+    }
+    previousSelection.current = selection;
+    const date = mode === 'immediately' ? new Date(Date.now() + 30 * 60 * 1000) : computedDate;
+    setScheduledAt(date.toISOString());
+  }, [computedDate, mode, selection, setScheduledAt]);
+
   // Kiểm tra khung giờ có nằm trong quá khứ không
   const isSlotInPast = React.useCallback(
     (slotHour: number, slotMinute = 0) => {
@@ -165,6 +176,7 @@ export default function CustomerBookingSelectTimeRoute() {
       // Đơn làm ngay: Thợ có mặt sau 30 phút tính từ thời điểm đặt
       const immediateDate = new Date(Date.now() + 30 * 60 * 1000);
       setScheduledAt(immediateDate.toISOString());
+      flushBookingDraft();
       router.push(RouteNames.CUSTOMER_BOOKING_SUMMARY as any);
       return;
     }
@@ -178,6 +190,7 @@ export default function CustomerBookingSelectTimeRoute() {
     }
 
     setScheduledAt(computedDate.toISOString());
+    flushBookingDraft();
     router.push(RouteNames.CUSTOMER_BOOKING_SUMMARY as any);
   };
 

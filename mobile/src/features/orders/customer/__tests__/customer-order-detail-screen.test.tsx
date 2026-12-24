@@ -3,6 +3,7 @@ import * as React from 'react';
 import { Alert, Linking } from 'react-native';
 import { CatalogApi } from '@/features/catalog/api/catalog.api';
 import { ChatApi } from '@/features/chat/chat-api';
+import { setOrderTestSession } from '@/features/orders/__tests__/order-test-session';
 import { PaymentApi } from '@/features/wallet/api/payment.api';
 import { WalletApi } from '@/features/wallet/api/wallet.api';
 import { queryClient } from '@/lib/api/query-client';
@@ -43,6 +44,7 @@ const initialAuthState = useAuthStore.getState();
 const testPayment = { id: 'payment-1', orderId: 'ord-test-001', amount: '450000', method: 'point', status: 'pending' };
 
 beforeEach(() => {
+  setOrderTestSession('Customer', 'cust-1');
   // Keep fallback lookups deterministic; unit tests must not contact the configured backend.
   jest.spyOn(OrdersApi, 'getWorkerProfile').mockRejectedValue(new Error('Worker profile unavailable in this fixture'));
   jest.spyOn(OrdersApi, 'getBidDetail').mockRejectedValue(new Error('Bid unavailable in this fixture'));
@@ -215,6 +217,7 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
     useAuthStore.setState({
       ...initialAuthState,
       isAuthenticated: true,
+      isHydrated: true,
       user: { id: 'cust-1', fullName: 'Khách Hàng', role: 'Customer', roles: ['Customer'] } as any,
       activeMode: 'Customer',
     });
@@ -1237,6 +1240,7 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
     });
 
     it('P2-03: hides warranty dispute button automatically when clock crosses 168h boundary', async () => {
+      jest.useFakeTimers();
       const completedOrder = {
         ...baseOrder,
         status: 'completed',
@@ -1253,6 +1257,10 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
       render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
 
       expect(await screen.findByTestId('customer-open-dispute-btn')).toBeOnTheScreen();
+
+      await act(async () => {
+        jest.advanceTimersByTime(801);
+      });
 
       await waitFor(() => {
         expect(screen.queryByTestId('customer-open-dispute-btn')).toBeNull();
