@@ -26,3 +26,7 @@ Nếu cần quay binary, chỉ chọn bản đã xác minh đọc được dữ 
 4. Tạo đơn legacy hoặc chọn fixture phù hợp để minh họa kết quả trước/sau. Thử phát lại một event tài chính trên staging và kiểm không credit trùng.
 
 Report cuối ghi SHA/release, migration status, trạng thái activation, bằng chứng 32 TC, số lỗi review theo mức, ảnh hưởng API/Mobile cũ, các hạn chế còn lại và người duyệt. Mức độ phục hồi chỉ công bố tới phạm vi đã thử.
+
+### T10 additive migration
+
+Order migration `20261224150000_inspection_reminder_outbox` adds nullable `reminder_enqueued_at` (no historical rewrite). Apply before running new scanner; do not remove the column in rollback of application binaries. Verified on disposable PostgreSQL 16: deploy twice, second no pending. Notification receives new event types after rollout; existing policies/transport remain compatible, feature stays OFF. No staging/production apply.
