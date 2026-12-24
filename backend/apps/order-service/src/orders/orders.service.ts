@@ -9,8 +9,10 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
+import { CloudinaryService } from '@app/cloudinary';
 import { Prisma, type OrderStatus } from '@prisma/order-client';
 import {
+  EVENT_PATTERNS,
   normalizeMultiSelectValues,
   toPrismaMultiFilter,
   type OrderCreatedPayload,
@@ -29,6 +31,8 @@ import {
   ORDER_ERROR_MESSAGES,
 } from '../common/constants/order-errors.js';
 import type { QueryOrderDto } from './dto/query-order.dto.js';
+import type { SubmitInspectionDto } from './dto/submit-inspection.dto.js';
+import type { InspectionViewDto } from './dto/inspection-view.dto.js';
 import type { AcknowledgeInspectionDto } from './dto/acknowledge-inspection.dto.js';
 import type { AdminQueryOrderDto } from './dto/admin-query-order.dto.js';
 import {
@@ -80,6 +84,7 @@ export class OrdersService {
     @Optional() private readonly paymentRefundClient?: PaymentRefundClient,
     @Optional() private readonly proposalSourceVerifier?: ProposalSourceVerifierService,
     private readonly catalogPricing?: CatalogPricingClient,
+    @Optional() private readonly cloudinary?: CloudinaryService,
   ) { }
 
   /**
@@ -581,6 +586,14 @@ export class OrdersService {
         });
       }
 
+      // T04 fail-closed: T05 will replace this with the approved decision/payment guard.
+      if (order.inspectionPolicyVersion != null) {
+        throw new ConflictException({
+          code: 'INSPECTION_APPROVAL_REQUIRED',
+          message: 'Inspection and customer approval are required before repair.',
+        });
+      }
+
       // Lean Dispatch Rule 3: Single in_progress order per worker
       const activeWorkingOrder =
         typeof tx.order.findFirst === 'function'
@@ -1039,6 +1052,10 @@ export class OrdersService {
         });
       }
 
+      if (order.inspectionPolicyVersion != null) {
+        throw new ConflictException({ code: 'INSPECTION_RESOLUTION_REQUIRED', message: 'Inspection cancellation requires the dedicated resolution flow.' });
+      }
+
       const now = new Date();
       const updateResult = await tx.order.updateMany({
         where: {
@@ -1104,6 +1121,108 @@ export class OrdersService {
     });
   }
 
+  private formatInspection(report: {
+    id: string; submittedAt: Date; decisionDeadlineAt: Date; actualCondition: string;
+    recommendation: string; extraCostId: string | null; photos: { id: string; mediaUrl: string }[];
+  }): InspectionViewDto {
+    return {
+      reportId: report.id, submittedAt: report.submittedAt,
+      decisionDeadlineAt: report.decisionDeadlineAt, actualCondition: report.actualCondition,
+      recommendation: report.recommendation, extraCostId: report.extraCostId,
+      photos: [...report.photos].sort((a, b) => a.id.localeCompare(b.id)).map(({ id, mediaUrl }) => ({ id, mediaUrl })),
+      decision: null, decidedAt: null, financialStatus: null, breakdown: null,
+    };
+  }
+
+  /** T04: one authenticated report per inspection-enabled order, no financial disposition. */
+  async submitInspection(orderId: string, workerUserId: string, dto: SubmitInspectionDto): Promise<InspectionViewDto> {
+    const condition = typeof dto.actualCondition === 'string' ? dto.actualCondition.trim() : '';
+    const extra = dto.extraCost;
+    const normalizedExtra = extra && {
+      itemName: typeof extra.itemName === 'string' ? extra.itemName.trim() : '',
+      reason: typeof extra.reason === 'string' ? extra.reason.trim() : '',
+      amount: extra.amount,
+    };
+    if (dto.arrivalConfirmed !== true || !condition || condition.length > 2000 ||
+        typeof dto.clientReportId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(dto.clientReportId) ||
+        !Array.isArray(dto.photos) || dto.photos.length < 1 || dto.photos.length > 5 ||
+        dto.photos.some(photo => !photo || typeof photo.publicId !== 'string' ||
+          photo.publicId.length > 512 || !/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(photo.publicId) ||
+          typeof photo.uploadReceipt !== 'string' || !/^[a-f0-9]{64}$/.test(photo.uploadReceipt)) ||
+        new Set(dto.photos.map(photo => photo.publicId)).size !== dto.photos.length ||
+        (dto.recommendation !== 'retain_price' && dto.recommendation !== 'additional_cost') ||
+        (dto.recommendation === 'retain_price' && extra !== undefined) ||
+        (dto.recommendation === 'additional_cost' && (!normalizedExtra ||
+          normalizedExtra.itemName.length < 2 || normalizedExtra.itemName.length > 200 ||
+          normalizedExtra.reason.length < 3 || normalizedExtra.reason.length > 2000 ||
+          !Number.isSafeInteger(normalizedExtra.amount) || normalizedExtra.amount < 1 ||
+          normalizedExtra.amount > 9_999_999_999))) {
+      throw new BadRequestException({ code: 'INSPECTION_REPORT_INVALID', message: 'Invalid inspection report or photos.' });
+    }
+    const fingerprint = createHash('sha256').update(JSON.stringify({
+      condition, recommendation: dto.recommendation, extra: normalizedExtra ?? null,
+      photos: dto.photos.map(({ publicId, uploadReceipt }) => ({ publicId, uploadReceipt })),
+    })).digest('hex');
+
+    return this.prisma.$transaction(async tx => {
+      const order = await this.lockAndGetOrderOrThrow(orderId, tx);
+      if (order.workerUserId !== workerUserId) {
+        throw new ForbiddenException({ code: ORDER_ERROR_CODES.NOT_ORDER_OWNER, message: 'Only the assigned worker can submit inspection.' });
+      }
+      const existing = await tx.orderInspection.findUnique({ where: { orderId }, include: { photos: { orderBy: { createdAt: 'asc' } } } });
+      if (existing) {
+        if (existing.clientReportId === dto.clientReportId && existing.reportFingerprint === fingerprint) {
+          return this.formatInspection(existing);
+        }
+        throw new ConflictException({ code: 'INSPECTION_REPORT_CONFLICT', message: 'An inspection report already exists.' });
+      }
+      if (!order.inspectionPolicyVersion || order.inspectionFeeSnapshot == null ||
+          order.status !== 'confirmed' || order.paymentState !== 'paid') {
+        throw new ConflictException({ code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION, message: 'Inspection requires an enabled, confirmed and paid order.' });
+      }
+      const urls = await Promise.all(dto.photos.map(photo =>
+        this.cloudinary?.verifyInspectionPhoto({ ...photo, ownerId: workerUserId }),
+      ));
+      if (urls.some(url => !url)) {
+        throw new BadRequestException({ code: 'INSPECTION_PHOTO_UNVERIFIED', message: 'Inspection photos must be verified uploads owned by the worker.' });
+      }
+      const extraCost = normalizedExtra ? await tx.orderExtraCost.create({
+        data: {
+          orderId, itemName: normalizedExtra.itemName, amount: new Prisma.Decimal(normalizedExtra.amount),
+          reason: normalizedExtra.reason, createdByUserId: workerUserId,
+          status: 'pending_approval', paymentState: 'unpaid',
+        },
+      }) : null;
+      const submittedAt = new Date();
+      const decisionDeadlineAt = new Date(submittedAt.getTime() + 30 * 60_000);
+      const report = await tx.orderInspection.create({
+        data: {
+          orderId, clientReportId: dto.clientReportId, reportFingerprint: fingerprint,
+          actualCondition: condition, submittedByUserId: workerUserId, arrivalConfirmed: true,
+          recommendation: dto.recommendation, extraCostId: extraCost?.id ?? null,
+          submittedAt, decisionDeadlineAt,
+        },
+      });
+      const photos = await Promise.all(dto.photos.map((photo, index) => tx.orderEvidence.create({
+        data: {
+          orderId, inspectionId: report.id, inspectionPublicId: photo.publicId,
+          mediaType: 'image', evidenceType: 'inspection',
+          mediaUrl: urls[index]!, submittedByUserId: workerUserId,
+        },
+      })));
+      await this.outboxRepo.createEvent({
+        aggregateType: ORDER_CONSTANTS.AGGREGATE_ORDER, aggregateId: orderId,
+        eventType: EVENT_PATTERNS.ORDER_INSPECTION_REPORTED, eventVersion: 1,
+        payload: {
+          orderId, orderCode: order.orderCode, customerUserId: order.customerUserId,
+          workerUserId, reportId: report.id, recommendation: dto.recommendation,
+          occurredAt: submittedAt.toISOString(), decisionDeadlineAt: decisionDeadlineAt.toISOString(),
+        },
+      }, tx);
+      return this.formatInspection({ ...report, photos });
+    });
+  }
+
   /**
    * Add proof of work evidence (ORD-10).
    * Allowed ONLY for the assigned Worker while the order is in_progress.
@@ -1129,6 +1248,17 @@ export class OrdersService {
           code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
           message: `Evidence can only be uploaded while the order is in 'in_progress' status. Current status is '${order.status}'.`,
         });
+      }
+
+      if (order.inspectionPolicyVersion != null) {
+        const report = await tx.orderInspection.findUnique({ where: { orderId }, include: { photos: true } });
+        let mediaPath = '';
+        try { mediaPath = decodeURIComponent(new URL(dto.mediaUrl).pathname); } catch { /* invalid URL handled by existing DTO */ }
+        if (report?.photos.some(photo => photo.mediaUrl === dto.mediaUrl ||
+          (photo.inspectionPublicId && (mediaPath.endsWith('/' + photo.inspectionPublicId) ||
+            mediaPath.replace(/\.[^/.]+$/, '').endsWith('/' + photo.inspectionPublicId))))) {
+          throw new BadRequestException({ code: 'INSPECTION_EVIDENCE_IMMUTABLE', message: 'Inspection evidence cannot be reused as work evidence.' });
+        }
       }
 
       // 1. Idempotency Guard: Check if evidence with this clientEvidenceId already exists
@@ -1241,7 +1371,7 @@ export class OrdersService {
     await this.findById(orderId, userId, roles);
 
     const evidences = await this.prisma.orderEvidence.findMany({
-      where: { orderId },
+      where: { orderId, evidenceType: { not: 'inspection' } },
       orderBy: { createdAt: 'desc' },
     });
 
@@ -1634,6 +1764,13 @@ export class OrdersService {
           code: ORDER_ERROR_CODES.EXTRA_COST_NOT_FOUND,
           message: ORDER_ERROR_MESSAGES.EXTRA_COST_NOT_FOUND,
         });
+      }
+
+      if (order.inspectionPolicyVersion != null) {
+        const report = await tx.orderInspection.findUnique({ where: { orderId } });
+        if (report?.extraCostId === extraCostId) {
+          throw new ConflictException({ code: 'INSPECTION_DECISION_REQUIRED', message: 'Use the inspection decision flow for this extra cost.' });
+        }
       }
 
       const activePaymentAttemptId =
@@ -2546,7 +2683,9 @@ export class OrdersService {
         statusHistory: {
           orderBy: { createdAt: 'asc' },
         },
+        inspection: { include: { photos: { orderBy: { createdAt: 'asc' } } } },
         evidences: {
+          where: { evidenceType: { not: 'inspection' } },
           orderBy: { createdAt: 'desc' },
         },
         extraCosts: {
@@ -2801,6 +2940,7 @@ export class OrdersService {
         skip,
         take: limit,
         include: {
+          inspection: { include: { photos: true } },
           statusHistory: {
             orderBy: { createdAt: 'desc' },
             take: 1,
@@ -3118,6 +3258,9 @@ export class OrdersService {
       inspectionFeeSnapshot: order.inspectionFeeSnapshot?.toString() ?? null,
       inspectionPolicyVersion: order.inspectionPolicyVersion ?? null,
       inspectionAcknowledgedAt: order.inspectionAcknowledgedAt ?? null,
+      ...(order.inspection !== undefined && { inspection: order.inspection ? this.formatInspection(order.inspection) : null }),
+      ...(order.inspectionPolicyVersion != null && { canStartRepair: false }),
+
       extraCostsTotal,
       finalTotalAmount,
       hasUnpaidApprovedExtraCosts,

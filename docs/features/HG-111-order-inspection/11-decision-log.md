@@ -14,4 +14,6 @@
 
 | DL-09 | 2026-12-24 | Sàn phí tăng sau khi có báo giá nguồn | Kiểm lại giá nguồn theo sàn mới hoặc chỉ dùng sàn mới cho giá đề xuất | Dùng sàn gốc đã chốt để xác thực báo giá nguồn. Giá đề xuất và giá accept phải qua sàn mới | Hai bên có thể thương lượng giá mới khi vòng báo giá đã đóng mà vẫn giữ nguồn hợp lệ | IMPLEMENTED | T02–T03, BD-09 |
 
+| DL-10 | 2026-12-24 | Khách không phản hồi báo cáo khảo sát | Chờ vô hạn/dispute thủ công hoặc deadline | 30 phút từ lưu report hợp lệ, reminder 5 phút trước, tự hủy giữ phí snapshot; cho phép hậu khiếu nại | Phải khóa race với quyết định/dispute; chưa thực thi hủy/tiền ở T04 | APPROVED | BD-02, T04–T10 |
+
 Khi có quyết định mới, thêm một dòng với ID mới, ngày, bối cảnh, vấn đề, các phương án, phương án chọn, lý do, đánh đổi, trạng thái và tệp/service. Tham chiếu BD tương ứng cho chính sách nghiệp vụ. Ghi bằng chứng khi đổi trạng thái phê duyệt và giữ nguyên lịch sử.

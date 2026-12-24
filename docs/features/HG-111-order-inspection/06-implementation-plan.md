@@ -76,7 +76,7 @@
 
 **Files:** Sửa `backend/apps/order-service/prisma/schema.prisma`, `backend/apps/order-service/src/orders/orders.controller.ts`, `backend/apps/order-service/src/orders/orders.service.ts`, `backend/apps/order-service/src/orders/orders.module.ts`, `backend/apps/order-service/src/orders/orders.service.spec.ts`, `backend/libs/common/src/events/event-patterns.ts`. Tạo `backend/apps/order-service/src/orders/dto/submit-inspection.dto.ts`, `backend/apps/order-service/prisma/migrations/<timestamp>_add_order_inspections/migration.sql`.
 
-**Interfaces:** `submitInspection(orderId, workerUserId, dto)` và InspectionView theo 04. Kết quả giữ reportId và extraCostId nếu có đề xuất tăng.
+**Interfaces:** `submitInspection(orderId, workerUserId, dto)` và InspectionView theo 04. Kết quả giữ reportId, decisionDeadlineAt (submittedAt + 30 phút, BD-02) và extraCostId nếu có đề xuất tăng. T04 không thực thi timeout/hủy/chi tiền.
 
 - [ ] Thêm TC12–14 và replay report, receipt của người khác, ảnh không thể thay/xóa bằng endpoint work, không lấy ảnh inspection để đủ evidence finish.
 - [ ] Từ backend chạy `pnpm test apps/order-service/src/orders`. RED tại report và guard mới.
@@ -108,7 +108,7 @@
 
 - [ ] Thêm TC10–11, TC17 và conflict giữa start/cancel/dispute cùng attempt chưa rõ. Kiểm không thể complete từ dispute trước sửa, không outbox generic thiếu disposition cho enabled.
 - [ ] Từ backend chạy `pnpm test apps/order-service/src/orders apps/order-service/src/internal apps/order-service/test/order-messaging.spec.ts`. RED với confirmed dispute/disposition.
-- [ ] Mở đường dispute trước sửa, giới hạn Admin action, viết quyết định C và hủy/hoàn không phí đúng BD. Ghi cùng outbox và history trong một transaction.
+- [ ] Mở đường dispute trước sửa và hậu khiếu nại sau timeout, giới hạn Admin action, viết quyết định C và hủy/hoàn không phí đúng BD. Thêm worker timeout bền vững, dùng deadline lưu tại T04 và khóa race với phản hồi/dispute; nếu chưa phản hồi sau 30 phút thì hủy với disposition giữ snapshot. Không thực thi bút toán ở Order. Ghi cùng outbox và history trong một transaction.
 - [ ] Chạy lại command. GREEN: payload có ID/snapshot, legacy vẫn dùng disposition cũ. Ghi tracker/handoff.
 
 **Acceptance:** Mỗi đơn hủy có quyết định tài chính duy nhất và truy vết được. **Commit:** `feat(order): record inspection cancellation outcomes`.

@@ -41,6 +41,38 @@ it('requires trusted gateway authentication before acknowledging inspection term
   }
 });
 
+it('requires trusted gateway for inspection report submission and detail; rejects invalid DTO', async () => {
+  const submitInspection = vi.fn().mockResolvedValue({reportId:'r'});
+  const findById = vi.fn().mockResolvedValue({id:'o'});
+  const module = await Test.createTestingModule({
+    controllers: [OrdersController],
+    providers: [
+      { provide: OrdersService, useValue: { submitInspection, findById } },
+      { provide: ConfigService, useValue: { internalServiceSecret: 'test-internal-secret' } },
+    ],
+  }).compile();
+  const app = module.createNestApplication();
+  app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+  await app.init();
+  const orderId = randomUUID();
+  const userId = randomUUID();
+  const post = () => request(app.getHttpServer()).post(`/orders/${orderId}/inspection`).set('x-user-id',userId);
+  const get = () => request(app.getHttpServer()).get(`/orders/${orderId}`).set('x-user-id',userId);
+  const body = {clientReportId:'r1',arrivalConfirmed:true,actualCondition:'Broken',recommendation:'retain_price',photos:[{publicId:'images/pump',uploadReceipt:'a'.repeat(64)}]};
+  try {
+    await post().send(body).expect(403);
+    await get().expect(403);
+    await post().set('x-internal-secret','test-internal-secret').send({...body,photos:[]}).expect(400);
+    await post().set('x-internal-secret','test-internal-secret').send({...body,recommendation:'additional_cost'}).expect(400);
+    await post().set('x-internal-secret','test-internal-secret').send({...body,recommendation:'additional_cost',extraCost:{itemName:'Valve',amount:true,reason:'Broken'}}).expect(400);
+    await post().set('x-internal-secret','test-internal-secret').send({...body,recommendation:'additional_cost',extraCost:{itemName:'Valve',amount:10_000_000_000,reason:'Broken'}}).expect(400);
+    expect(submitInspection).not.toHaveBeenCalled();
+    await post().set('x-internal-secret','test-internal-secret').send(body).expect(200);
+    expect(submitInspection).toHaveBeenCalledWith(orderId,userId,body);
+    await get().set('x-internal-secret','test-internal-secret').expect(200);
+  } finally { await app.close(); }
+});
+
 describe('OrdersController', () => {
   let controller: OrdersController;
   let serviceMock: {

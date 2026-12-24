@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { CloudinaryModule } from '@app/cloudinary';
 import { OrdersController } from './orders.controller.js';
 import { AdminOrdersController } from './admin-orders.controller.js';
 import { OrdersService } from './orders.service.js';
@@ -9,7 +10,7 @@ import { ProposalSourceVerifierService } from '../booking-proposals/services/pro
 import { CatalogPricingModule } from '../service-requests/services/catalog-pricing.module.js';
 
 @Module({
-  imports: [CatalogPricingModule],
+  imports: [CatalogPricingModule, CloudinaryModule],
   controllers: [OrdersController, AdminOrdersController],
   providers: [OrdersService, PaymentRefundClient, ProposalSourceVerifierService, TrustedGatewayGuard, AdminGuard],
   exports: [OrdersService, ProposalSourceVerifierService],

@@ -12,6 +12,7 @@ export const EVENT_PATTERNS = {
   KYC_JOB_PROCESS: 'kyc.job.process',
 
   ORDER_CREATED: 'order.created',
+  ORDER_INSPECTION_REPORTED: 'order.inspection.reported',
   ORDER_ACCEPTED: 'order.accepted',
   ORDER_STATUS_CHANGED: 'order.status.changed',
   ORDER_COMPLETED: 'order.completed',

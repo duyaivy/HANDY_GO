@@ -1,4 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { InspectionViewDto } from './inspection-view.dto.js';
 import { OrderEvidenceResponseDto } from './order-evidence-response.dto.js';
 import { OrderExtraCostResponseDto } from './order-extra-cost-response.dto.js';
 
@@ -73,6 +74,12 @@ export class OrderResponseDto {
 
   @ApiPropertyOptional({ type: Date, nullable: true })
   inspectionAcknowledgedAt?: Date | null;
+
+  @ApiPropertyOptional({ type: InspectionViewDto, nullable: true })
+  inspection?: InspectionViewDto | null;
+
+  @ApiPropertyOptional({ description: "False until an inspection decision authorizes repair." })
+  canStartRepair?: boolean;
 
   @ApiProperty({
     description: 'Cumulative total of paid upfront extra costs (decimal string)',

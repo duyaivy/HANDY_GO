@@ -123,6 +123,8 @@ pnpm run lint
 | **`@app/redis`**<br>`libs/redis/src/` | `RedisService` | Redis cache access: `get`, `set`, `del`, `expire`. |
 | **`@app/logger`**<br>`libs/logger/src/` | `LoggerModule.forRoot(name)` | High-performance Pino structured JSON logging module. |
 | **`@app/cloudinary`**<br>`libs/cloudinary/src/` | `CloudinaryModule`<br>`CloudinaryService` | **Cloudinary Media Storage Integration.** Streaming image upload (`uploadImage`) and signed direct big-video chunk upload initialization (`createVideoUploadSignature`). |
+| `@app/cloudinary` | `CloudinaryService.verifyInspectionPhoto({publicId, ownerId, uploadReceipt})` | Verifies exact image receipt ownership then resolves the existing public provider URL; returns null for invalid or unavailable media. Used by Order T04. |
+| `@app/common` | `EVENT_PATTERNS.ORDER_INSPECTION_REPORTED` | Transactional report-submitted event carrying report ID, participant IDs and decision deadline. Use via Order outbox; no financial entitlement. |
 
 ---
 
