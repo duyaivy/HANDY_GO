@@ -128,6 +128,7 @@ export default function OrderEvidenceTab({ evidences, onPreview }: Props) {
                 <div className="flex items-center justify-between gap-2">
                   <h4 className="text-[13px] font-semibold text-slate-900">
                     {title}
+                    {evidence.isInspection && <span className="ml-2 rounded bg-amber-50 px-2 py-0.5 text-xs text-amber-800">Ảnh khảo sát</span>}
                   </h4>
 
                   {isVideo ? (

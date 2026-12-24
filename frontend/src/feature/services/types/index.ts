@@ -10,6 +10,7 @@ export interface ServiceItem {
   isActive: boolean;
   basePriceMin?: string | null;
   basePriceMax?: string | null;
+  inspectionFee?: string | null;
   suggestionGroups?: ServiceSuggestionGroup[] | null;
   category?: {
     id: string;
@@ -35,5 +36,6 @@ export interface ServiceFormData {
   isActive: boolean;
   basePriceMin?: number;
   basePriceMax?: number;
+  inspectionFee?: number;
   suggestionGroups?: ServiceSuggestionGroup[] | null;
 }

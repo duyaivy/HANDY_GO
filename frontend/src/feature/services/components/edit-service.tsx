@@ -12,12 +12,14 @@ import {
 import { useResolvedParentCategorySuggestions } from "../hooks/use-resolved-category-suggestions";
 import { useUploadImage } from "@/feature/uploads/hooks/use-upload";
 import ServicePriceFields from "./service-price-fields";
+import InspectionFeeField from "./inspection-fee-field";
 import {
   CachedImageUpload,
   ServiceFormFieldErrors,
   ServiceFormFieldName,
   extractServiceApiError,
   formatServicePriceVnd,
+  formatInspectionFee,
   hasServiceBaselineChanged,
   parseStoredPriceNumber,
   resolveCachedImageUpload,
@@ -112,6 +114,7 @@ function EditServiceForm({
   const [descriptionDraft, setDescriptionDraft] = useState<string | null>(null);
   const [basePriceMinDraft, setBasePriceMinDraft] = useState<string | null>(null);
   const [basePriceMaxDraft, setBasePriceMaxDraft] = useState<string | null>(null);
+  const [inspectionFeeDraft, setInspectionFeeDraft] = useState<string | null>(null);
   const [iconPreviewUrl, setIconPreviewUrl] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isActiveDraft, setIsActiveDraft] = useState<boolean | null>(null);
@@ -176,6 +179,7 @@ function EditServiceForm({
     basePriceMinDraft ?? toEditablePriceString(activeBaseline?.basePriceMin);
   const basePriceMax =
     basePriceMaxDraft ?? toEditablePriceString(activeBaseline?.basePriceMax);
+  const inspectionFee = inspectionFeeDraft ?? toEditablePriceString(activeBaseline?.inspectionFee);
   const iconUrl = iconPreviewUrl ?? activeBaseline?.iconUrl ?? "";
   const isActive = isActiveDraft ?? activeBaseline?.isActive ?? true;
   const baselineNormalizedGroups = normalizeStoredSuggestionGroups(
@@ -234,6 +238,7 @@ function EditServiceForm({
         isActive,
         basePriceMinInput: basePriceMin,
         basePriceMaxInput: basePriceMax,
+        inspectionFeeInput: inspectionFee,
         suggestionGroups: currentGroupsForMerge,
       },
     });
@@ -254,6 +259,8 @@ function EditServiceForm({
     setBasePriceMaxDraft(
       merged.dirtyFields.basePriceMax ? merged.nextForm.basePriceMaxInput : null,
     );
+
+    setInspectionFeeDraft(merged.dirtyFields.inspectionFee ? merged.nextForm.inspectionFeeInput ?? "" : null);
 
     if (!merged.dirtyFields.suggestionGroups && !hasUncommittedSuggestionEdits) {
       setIsInheritingDraft(null);
@@ -429,6 +436,7 @@ function EditServiceForm({
       isActive,
       basePriceMinInput: basePriceMin,
       basePriceMaxInput: basePriceMax,
+      inspectionFeeInput: inspectionFee,
       suggestionGroups: normalizedSuggestionGroups,
     });
 
@@ -630,6 +638,9 @@ function EditServiceForm({
                             conflictState.latestService.basePriceMax,
                           )}
                         </span>
+                      </p>
+                      <p>
+                        Phí khảo sát hiện tại: <span className="font-semibold">{formatInspectionFee(conflictState.latestService.inspectionFee)}</span>
                       </p>
                       <p>
                         Trạng thái hiện tại:{" "}
@@ -849,6 +860,15 @@ function EditServiceForm({
               required={requirePricePair}
               disabled={isFormDisabled}
               showEditScopeNote
+            />
+
+            <InspectionFeeField
+              idPrefix="edit"
+              value={inspectionFee}
+              onChange={(value) => { setInspectionFeeDraft(value); clearFieldError("inspectionFee"); }}
+              error={fieldErrors.inspectionFee}
+              disabled={isFormDisabled}
+              configured={activeBaseline.inspectionFee != null}
             />
 
             {/* BỘ GỢI Ý TÌNH TRẠNG DỊCH VỤ */}

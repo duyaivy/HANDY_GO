@@ -1,6 +1,7 @@
 import type {
   AdminDisputeDecisionResponse,
   DisputeAction,
+  InspectionOrderFields,
   OrderPaymentState,
   OrderStatus,
   ResolveDisputePayload,
@@ -61,7 +62,7 @@ export interface OrderListResponse {
   totalPages: number;
 }
 
-export interface OrderResponse {
+export interface OrderResponse extends InspectionOrderFields {
   id: string;
   orderCode: string;
   customerUserId: string;
@@ -106,6 +107,7 @@ export interface OrderEvidence {
   id: string;
   orderId: string;
   mediaType: "image" | "video";
+  isInspection?: boolean;
   mediaUrl: string;
   description?: string | null;
   createdAt: string;
