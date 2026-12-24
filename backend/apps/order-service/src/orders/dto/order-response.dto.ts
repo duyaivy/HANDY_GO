@@ -86,6 +86,10 @@ export class OrderResponseDto {
   inspectionAppealDeadlineAt?: Date | null;
   @ApiPropertyOptional({ type: Date, nullable: true })
   inspectionAppealResolvedAt?: Date | null;
+  @ApiPropertyOptional({ type: String, nullable: true })
+  inspectionFinancialStatus?: string | null;
+  @ApiPropertyOptional({ type: Object, nullable: true })
+  inspectionFinancialBreakdown?: Record<string, string> | null;
 
   @ApiPropertyOptional({ description: "False until an inspection decision authorizes repair." })
   canStartRepair?: boolean;

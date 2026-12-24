@@ -13,6 +13,7 @@ import { PaymentPrismaService } from '../../src/common/database/payment-prisma.s
 import { PaymentInboxService } from '../../src/common/inbound/payment-inbox.service.js';
 import { PaymentOutboxService } from '../../src/common/outbox/payment-outbox.service.js';
 import { DisputeRefundService } from '../../src/order-events/dispute-refund.service.js';
+import { InspectionResolutionService } from '../../src/order-events/inspection-resolution.service.js';
 import { OrderEventsService } from '../../src/order-events/order-events.service.js';
 import { PaymentOrdersService } from '../../src/payment-orders/payment-orders.service.js';
 import { SettlementDisbursementService } from '../../src/payment-orders/settlement-disbursement.service.js';
@@ -59,6 +60,7 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
   let paymentOrders: PaymentOrdersService;
   let paymentQuery: PaymentQueryService;
   let disbursement: SettlementDisbursementService;
+  let inspectionResolution: InspectionResolutionService;
   let paymentInbox: PaymentInboxService;
   let orderEvents: OrderEventsService;
   let refundsService: RefundsService;
@@ -150,6 +152,8 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
           await orderPaymentConsumer.handlePaymentExtraCostSucceeded(env as never);
         } else if (row.eventType === 'payment.extra_cost.failed') {
           await orderPaymentConsumer.handlePaymentExtraCostFailed(env as never);
+        } else if (row.eventType === 'payment.inspection.resolved') {
+          await orderPaymentConsumer.handleInspectionResolved(env as never);
         } else if (row.eventType === 'payment.settled') {
           await orderPaymentConsumer.handlePaymentSettled(env as never);
         } else if (row.eventType === 'payment.dispute.refund.completed') {
@@ -302,6 +306,7 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
       paymentQuery,
       refundsService,
     );
+    inspectionResolution = new InspectionResolutionService(paymentDb, orderClient, paymentOutbox);
     disbursement = new SettlementDisbursementService(
       paymentDb,
       orderClient,
@@ -313,6 +318,7 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
   afterAll(async () => {
     for (const app of apps.reverse()) await app.close();
     if (paymentDb) {
+      await paymentDb.client.paymentInspectionResolution.deleteMany({ where: { paymentId: { in: createdPaymentIds } } });
       await paymentDb.client.refund.deleteMany({ where: { paymentId: { in: createdPaymentIds } } });
       await paymentDb.client.paymentAttempt.deleteMany({
         where: { paymentId: { in: createdPaymentIds } },
@@ -339,6 +345,51 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
+  });
+
+  it('HG-111 refunds repair escrow, holds the fee until appeal expires, and credits exactly the snapshot once', async () => {
+    const customerUserId=randomUUID(),workerUserId=randomUUID(),serviceId=randomUUID(),decisionId=randomUUID();
+    await walletDb.wallet.createMany({data:[{userId:customerUserId,balance:300000n},{userId:workerUserId,balance:0n}]});
+    const req=await orderDb.serviceRequest.create({data:{requestCode:randomUUID().slice(0,20),customerUserId,serviceId}});
+    const prop=await orderDb.bookingProposal.create({data:{serviceRequestId:req.id,customerUserId,workerUserId,
+      selectionSource:'bid',agreedPrice:'300000',agreedScope:'HG-111 escrow',status:'proposed',expiresAt:new Date(Date.now()+60000)}});
+    const now=new Date(),cancelledAt=new Date(now.getTime()-3600000),deadline=new Date(cancelledAt.getTime()+86400000);
+    const order=await orderDb.order.create({data:{orderCode:randomUUID().slice(0,20),serviceRequestId:req.id,bookingProposalId:prop.id,
+      customerUserId,workerUserId,serviceId,selectionSource:'bid',agreedPrice:'300000',agreedScope:'HG-111 escrow',
+      addressText:'Test',latitude:16,longitude:108,status:'cancelled',paymentState:'paid',inspectionFeeSnapshot:50000,
+      inspectionPolicyVersion:'inspection-v1',inspectionResolutionId:decisionId,inspectionDisposition:'valid_inspection_fee',
+      inspectionCancellationReason:'timeout',cancelledAt,inspectionAppealDeadlineAt:deadline}});
+    createdOrderIds.push(order.id);
+    const payment=await paymentDb.client.payment.create({data:{orderId:order.id,customerUserId,workerUserId,
+      amount:300000n,baseAmount:300000n,commissionRuleId:ruleId,commissionRatePercent:'10.00',platformFee:30000n,
+      workerEarning:270000n,status:'succeeded',method:'point',paidAt:cancelledAt,inspectionFeeSnapshot:50000n,inspectionPolicyVersion:'inspection-v1'}});
+    createdPaymentIds.push(payment.id);
+    await walletDebitService.debit(customerUserId,{paymentId:payment.id,attemptId:randomUUID(),workerUserId,grossAmount:'300000'});
+    await paymentDb.client.paymentSettlement.create({data:{paymentId:payment.id,grossAmount:300000n,platformFee:30000n,workerEarning:270000n}});
+    const event={orderId:order.id,customerUserId,workerUserId,decisionId,inspectionDisposition:'valid_inspection_fee',inspectionFeeSnapshot:'50000'};
+    await paymentDb.client.$transaction(tx=>inspectionResolution.record(event,tx));
+    const source={orderId:order.id,customerUserId,workerUserId,decisionId,disposition:'valid_inspection_fee' as const,
+      inspectionFeeSnapshot:50000n,orderStatus:'cancelled' as const,appealDeadlineAt:deadline,appealResolvedAt:null};
+    await inspectionResolution.reserveVerified(payment.id,source,now);
+    const intent=await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({where:{paymentId:payment.id}});
+    expect(intent.refundId).not.toBeNull();
+    await refundsService.execute(intent.refundId!);
+    await syncPendingOutboxes([order.id]);
+    await inspectionResolution.reserveVerified(payment.id,source,now);
+    expect((await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({where:{paymentId:payment.id}})).state).toBe('refund_verified');
+    expect((await walletDb.wallet.findUniqueOrThrow({where:{userId:customerUserId}})).balance).toBe(250000n);
+    expect((await walletDb.wallet.findUniqueOrThrow({where:{userId:workerUserId}})).balance).toBe(0n);
+    const expired=new Date(Date.now()-1000);
+    await orderDb.order.update({where:{id:order.id},data:{cancelledAt:new Date(expired.getTime()-86400000),inspectionAppealDeadlineAt:expired}});
+    await inspectionResolution.reserveVerified(payment.id,{...source,appealDeadlineAt:expired},new Date());
+    expect((await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({where:{paymentId:payment.id}})).state).toBe('settlement_ready');
+    await disbursement.processDueSettlements();
+    await syncPendingOutboxes([order.id]);
+    await disbursement.processDueSettlements();
+    expect((await walletDb.wallet.findUniqueOrThrow({where:{userId:workerUserId}})).balance).toBe(50000n);
+    const settlement=await paymentDb.client.paymentSettlement.findUniqueOrThrow({where:{paymentId:payment.id}});
+    expect(settlement).toMatchObject({status:'settled',grossAmount:50000n,workerEarning:50000n,platformFee:0n});
+    expect((await orderDb.order.findUniqueOrThrow({where:{id:order.id}})).inspectionFinancialStatus).toBe('completed');
   });
 
   it('verifies DATABASE_CHANGES.md SQL schema checks and executes end-to-end upfront escrow + extra cost + 36h settlement on PostgreSQL', async () => {

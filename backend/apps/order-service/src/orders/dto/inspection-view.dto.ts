@@ -28,8 +28,10 @@ export class InspectionViewDto {
   decisionId: string | null;
   @ApiProperty({ type: Date, nullable: true })
   decidedAt: Date | null;
+  @ApiProperty({ type: Date, nullable: true })
+  decisionResumedAt: Date | null;
   @ApiProperty({ type: String, nullable: true })
-  financialStatus: null;
+  financialStatus: 'pending' | 'completed' | null;
   @ApiProperty({ type: Object, nullable: true })
-  breakdown: null;
+  breakdown: Record<string, string> | null;
 }

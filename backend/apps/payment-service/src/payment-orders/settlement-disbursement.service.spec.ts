@@ -8,6 +8,7 @@ const HOLD_36H_MS = 36 * 60 * 60 * 1000;
 interface TestRow {
   payment: Record<string, any>;
   settlement: Record<string, any>;
+  inspection?: Record<string, any>;
   refunds?: Array<{ amountVnd: bigint; status: string; isExtraCostCompensation?: boolean }>;
 }
 
@@ -130,6 +131,10 @@ function buildHarness(initialRows: TestRow[]) {
     $queryRaw: vi.fn().mockResolvedValue([]),
     payment: {
       findUnique: vi.fn(async ({ where }: any) => payments.get(where.id) ?? null),
+    },
+    paymentInspectionResolution: {
+      findUnique: vi.fn(async ({where}: any) => initialRows.find(row => row.payment.id === where.paymentId)?.inspection ?? null),
+      update: vi.fn(async ({where,data}: any) => Object.assign(initialRows.find(row => row.payment.id === where.paymentId)!.inspection!, data)),
     },
     paymentSettlement: {
       findUnique: vi.fn(async ({ where }: any) => {
@@ -277,6 +282,25 @@ function makeOrderRow(overrides: {
 }
 
 describe('SettlementDisbursementService', () => {
+  it('disburses inspection cancellation fee exactly once without commission and emits the dedicated event', async () => {
+    const item = makeOrderRow({payment:{inspectionPolicyVersion:'inspection-v1', inspectionFeeSnapshot:50000n,
+      status:'partially_refunded', orderCompletedAt:null}, settlement:{grossAmount:50000n,workerEarning:50000n,platformFee:0n},
+      refunds:[{amountVnd:300000n,status:'completed'}]});
+    item.inspection={decisionId:randomUUID(),state:'settlement_ready',disposition:'valid_inspection_fee',
+      feeSnapshot:50000n,paidAmount:350000n,refundTarget:300000n,priorRefundAmount:0n};
+    const h=buildHarness([item]);
+    const now=item.settlement.releaseAt;
+    h.orders.claimSettlement.mockResolvedValue({outcome:'claimed',claimId:`settlement-claim:${item.payment.id}:1`,paymentFlow:'upfront_escrow',settlementEligibleAt:now});
+    h.wallet.disburseSettlement.mockResolvedValue({outcome:'ok',status:200,data:{operationId:`settlement:${item.payment.id}:1`,transferId:randomUUID(),status:'completed',amount:'50000'}});
+    await expect(h.service.processDueSettlements(20,now)).resolves.toBe(1);
+    expect(h.orders.claimSettlement).toHaveBeenCalledWith(item.payment.orderId,expect.objectContaining({purpose:'inspection',decisionId:item.inspection.decisionId}));
+    expect(h.wallet.disburseSettlement).toHaveBeenCalledWith(expect.objectContaining({grossAmount:'50000',workerEarning:'50000',platformFee:'0'}));
+    expect(item.inspection.state).toBe('settled');
+    expect(h.outbox.enqueue).toHaveBeenCalledTimes(1);
+    expect(h.outbox.enqueue).toHaveBeenCalledWith(h.tx,expect.objectContaining({eventType:'payment.inspection.resolved'}));
+    await h.service.processDueSettlements(20,now);
+    expect(h.wallet.disburseSettlement).toHaveBeenCalledTimes(1);
+  });
   it('does not disburse at 35h59m before releaseAt, and claims + disburses workerEarning + platformFee at 36h when no dispute exists', async () => {
     const item = makeOrderRow();
     const h = buildHarness([item]);

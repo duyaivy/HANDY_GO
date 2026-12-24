@@ -2,7 +2,7 @@ import { Injectable, Logger, type OnModuleInit, type OnModuleDestroy } from '@ne
 import { PaymentPrismaService } from '../common/database/payment-prisma.service.js';
 import { OrderEligibilityClient, type InspectionResolution } from '../common/clients/order-eligibility.client.js';
 import { PermanentInboundError, RetryableInboundError, requireUuid } from '../common/inbound/inbound-event.js';
-import { type PaymentTx, paymentCancelledEvent } from '../common/outbox/payment-events.js';
+import { type PaymentTx, paymentCancelledEvent, paymentInspectionResolvedEvent } from '../common/outbox/payment-events.js';
 import { PaymentOutboxService } from '../common/outbox/payment-outbox.service.js';
 import { backgroundJobEnabled, startLoop } from '../common/runtime/background-job.js';
 
@@ -53,7 +53,7 @@ export class InspectionResolutionService implements OnModuleInit, OnModuleDestro
     const previous = await tx.paymentInspectionResolution.findUnique({ where: { paymentId: payment.id } });
     if (previous) {
       if (previous.decisionId !== decisionId || previous.feeSnapshot !== fee) throw new PermanentInboundError('Inspection resolution ID changed');
-      if (appealUpdate && previous.state !== 'settled' && previous.state !== 'no_payment' && previous.state !== 'needs_review') {
+      if (appealUpdate && !previous.appealResolvedAt && previous.state !== 'settled' && previous.state !== 'no_payment' && previous.state !== 'needs_review') {
         await tx.paymentInspectionResolution.update({ where: { paymentId: payment.id }, data: { state: 'pending_verification', nextRetryAt: new Date() } });
       }
       return;
@@ -88,7 +88,7 @@ export class InspectionResolutionService implements OnModuleInit, OnModuleDestro
       await tx.$queryRaw`SELECT id FROM payment_service.payments WHERE id = ${paymentId}::uuid FOR UPDATE`;
       const payment = await tx.payment.findUniqueOrThrow({ where: { id: paymentId } });
       const intent = await tx.paymentInspectionResolution.findUniqueOrThrow({ where: { paymentId } });
-      if (['settled','no_payment','needs_review'].includes(intent.state)) return;
+      if (['settled','no_payment','needs_review','settlement_ready'].includes(intent.state)) return;
       const set = (data: Parameters<typeof tx.paymentInspectionResolution.update>[0]['data']) =>
         tx.paymentInspectionResolution.update({ where: { paymentId }, data: { ...data, nextRetryAt: new Date(now.getTime() + 30_000) } });
       const review = (reason: string) => set({ state: 'needs_review', failureReason: reason });
@@ -110,6 +110,8 @@ export class InspectionResolutionService implements OnModuleInit, OnModuleDestro
           await tx.payment.update({ where: { id: paymentId }, data: { status: 'cancelled' } });
           await this.outbox.enqueue(tx, paymentCancelledEvent(payment));
         }
+        await this.outbox.enqueue(tx, paymentInspectionResolvedEvent(payment, { ...metadata, decisionId: intent.decisionId,
+          feeSnapshot: intent.feeSnapshot, paidAmount: 0n, priorRefundAmount: 0n, refundTarget: 0n }, now));
         return set({ ...metadata, state: 'no_payment', paidAmount: 0n, priorRefundAmount: 0n, refundTarget: 0n, failureReason: null });
       }
       if (!['succeeded','partially_refunded','refunded'].includes(payment.status) || payment.method !== 'point' || !payment.paidAt) {
@@ -137,7 +139,21 @@ export class InspectionResolutionService implements OnModuleInit, OnModuleDestro
       const prior = intent.priorRefundAmount ?? refunded;
       const amounts = { paidAmount: payment.amount, priorRefundAmount: prior, refundTarget: allocation.target };
       if (allocation.remaining === 0n) {
-        return set({ ...metadata, ...amounts, state: 'refund_verified', failureReason: null });
+        const eligibleAt = source.appealResolvedAt ?? source.appealDeadlineAt;
+        const eligible = source.orderStatus === 'cancelled' &&
+          (source.disposition === 'no_inspection_fee' || (eligibleAt != null && eligibleAt <= now));
+        if (!eligible) return set({ ...metadata, ...amounts, state: 'refund_verified', failureReason: null });
+        if (allocation.entitlement === 0n) {
+          await this.outbox.enqueue(tx, paymentInspectionResolvedEvent(payment, { ...metadata, ...amounts,
+            decisionId: intent.decisionId, feeSnapshot: intent.feeSnapshot }, now));
+          return set({ ...metadata, ...amounts, state: 'settled', failureReason: null });
+        }
+        if (settlement.status !== 'pending' || !eligibleAt) return review('Inspection payout requires a pending escrow settlement');
+        await tx.paymentSettlement.updateMany({ where: { paymentId, status: 'pending' }, data: {
+          grossAmount: allocation.entitlement, workerEarning: allocation.entitlement, platformFee: 0n,
+          releaseAt: eligibleAt, disputeFrozenAt: null, nextRetryAt: now,
+        } });
+        return set({ ...metadata, ...amounts, state: 'settlement_ready', failureReason: null });
       }
       const isAppeal = Boolean(intent.refundId);
       if (isAppeal && (intent.appealRefundId || source.disposition !== 'no_inspection_fee' || !source.appealResolvedAt)) {
