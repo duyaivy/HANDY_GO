@@ -4,6 +4,7 @@ import * as React from 'react';
 import { OrdersApi } from '../api/orders.api';
 import { extractItems, getNextPageFromResponse } from './order-pages';
 import { invalidateOrderRelatedQueries, ordersQueryKeys } from './orders-query-keys';
+import { useOrderDetailRead } from './use-order-detail-read';
 import { orderListFallback, useOrderReadAccess } from './use-order-read-access';
 
 export function useCustomerOrders(activeTab = 'Searching') {
@@ -175,62 +176,20 @@ export function useCustomerOrders(activeTab = 'Searching') {
 export function useCustomerOrderDetail(orderId?: string) {
   const queryClient = useQueryClient();
 
-  const orderQuery = useQuery({
-    queryKey: ordersQueryKeys.orderDetail(orderId ?? ''),
-    queryFn: async () => {
-      if (!orderId) {
-        throw new Error('Order ID is required');
-      }
-      const res = await OrdersApi.getOrderDetail(orderId);
-      return res.data;
-    },
-    enabled: !!orderId && orderId !== '224466' && orderId !== 'demo-001',
-    refetchInterval: (query) => {
-      const data = query.state.data;
-      if (!data) {
-        return 3000;
-      }
-      if (data.inspectionFinancialStatus === 'pending') {
-        return 5000;
-      }
-      if (data.status === 'disputed') {
-        return 8000;
-      }
-      if (!['completed', 'cancelled', 'expired'].includes(data.status)) {
-        return 3000;
-      }
-      return false;
-    },
-    refetchIntervalInBackground: false,
-  });
-
-  const historyQuery = useQuery({
-    queryKey: ordersQueryKeys.orderStatusHistory(orderId ?? ''),
-    queryFn: async () => {
-      if (!orderId) {
-        return [];
-      }
-      const res = await OrdersApi.getStatusHistory(orderId);
-      return res.data;
-    },
-    enabled: !!orderId && orderId !== '224466' && orderId !== 'demo-001',
-    refetchInterval: () => {
-      const order = orderQuery.data;
-      if (order?.status === 'disputed') {
-        return 8000;
-      }
-      if (order && !['completed', 'cancelled', 'expired'].includes(order.status)) {
-        return 3000;
-      }
-      return false;
-    },
-    refetchIntervalInBackground: false,
-  });
+  const {
+    access,
+    order,
+    orderQuery,
+    historyQuery,
+    statusHistory,
+    savedDetail,
+    savedTimeline,
+  } = useOrderDetailRead('customer', orderId ?? '', Boolean(orderId && orderId !== '224466' && orderId !== 'demo-001'));
+  const orderKey = access.key(ordersQueryKeys.orderDetail(orderId ?? ''));
 
   const workerProfileQuery = useQuery({
-    queryKey: ['order-worker-profile', orderQuery.data?.workerUserId, (orderQuery.data as any)?.selectedBidId, orderQuery.data?.serviceRequestId],
+    queryKey: access.key(['order-worker-profile', order?.workerUserId, (order as any)?.selectedBidId, order?.serviceRequestId]),
     queryFn: async () => {
-      const order = orderQuery.data;
       if (!order) {
         return null;
       }
@@ -371,7 +330,7 @@ export function useCustomerOrderDetail(orderId?: string) {
 
       return null;
     },
-    enabled: Boolean(orderQuery.data && orderId && orderId !== '224466' && orderId !== 'demo-001'),
+    enabled: access.online && access.focused && Boolean(order),
     staleTime: 60000,
   });
 
@@ -384,7 +343,7 @@ export function useCustomerOrderDetail(orderId?: string) {
       return res.data;
     },
     onSuccess: (updatedOrder) => {
-      queryClient.setQueryData(ordersQueryKeys.orderDetail(orderId!), updatedOrder);
+      queryClient.setQueryData(orderKey, updatedOrder);
       invalidateOrderRelatedQueries(queryClient);
     },
   });
@@ -398,7 +357,7 @@ export function useCustomerOrderDetail(orderId?: string) {
       return res.data;
     },
     onSuccess: (updatedOrder) => {
-      queryClient.setQueryData(ordersQueryKeys.orderDetail(orderId!), updatedOrder);
+      queryClient.setQueryData(orderKey, updatedOrder);
       invalidateOrderRelatedQueries(queryClient);
     },
   });
@@ -414,7 +373,7 @@ export function useCustomerOrderDetail(orderId?: string) {
       return res.data;
     },
     onSuccess: (updatedOrder) => {
-      queryClient.setQueryData(ordersQueryKeys.orderDetail(orderId!), updatedOrder);
+      queryClient.setQueryData(orderKey, updatedOrder);
       invalidateOrderRelatedQueries(queryClient);
     },
   });
@@ -428,21 +387,29 @@ export function useCustomerOrderDetail(orderId?: string) {
       return res.data;
     },
     onSuccess: (updatedOrder) => {
-      queryClient.setQueryData(ordersQueryKeys.orderDetail(orderId!), updatedOrder);
+      queryClient.setQueryData(orderKey, updatedOrder);
       invalidateOrderRelatedQueries(queryClient);
     },
   });
 
   return {
-    order: orderQuery.data,
-    worker: workerProfileQuery.data || (orderQuery.data as any)?.worker || null,
-    statusHistory: historyQuery.data ?? orderQuery.data?.statusHistory ?? [],
+    order,
+    savedDetail,
+    savedTimeline,
+    worker: order ? workerProfileQuery.data || (order as any).worker || null : null,
+    statusHistory,
     isLoading: orderQuery.isLoading,
     isRefetching: orderQuery.isRefetching,
     isError: orderQuery.isError,
     error: orderQuery.error,
     refetch: async () => {
-      await Promise.all([orderQuery.refetch(), historyQuery.refetch(), workerProfileQuery.refetch()]);
+      if (access.online) {
+        await Promise.all([
+          orderQuery.refetch(),
+          order ? historyQuery.refetch() : undefined,
+          order ? workerProfileQuery.refetch() : undefined,
+        ]);
+      }
     },
     confirmCompletion: confirmCompletionMutation.mutateAsync,
     isConfirming: confirmCompletionMutation.isPending,

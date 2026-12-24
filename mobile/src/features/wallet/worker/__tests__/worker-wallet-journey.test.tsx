@@ -1,6 +1,7 @@
 import type { WalletTransaction, WithdrawalRecord } from '../../types/wallet.types';
 import { useEffect, useState } from 'react';
 import { Alert } from 'react-native';
+import { setOrderTestSession } from '@/features/orders/__tests__/order-test-session';
 import { OrdersApi } from '@/features/orders/api/orders.api';
 import { WorkerJobDetailScreen } from '@/features/orders/worker/screens/worker-job-detail-screen';
 import { CustomerTransactionHistoryScreen } from '@/features/profile/customer/screens/customer-transaction-history-screen';
@@ -19,7 +20,6 @@ jest.mock('expo-router', () => ({ useRouter: () => ({ push: (path: string) => mo
 jest.mock('expo-crypto', () => ({ randomUUID: () => 'withdrawal-key' }));
 jest.mock('@shopify/flash-list', () => ({ FlashList: require('react-native').FlatList }));
 jest.mock('@shopify/flash-list/jestSetup', () => ({}));
-jest.mock('@/stores/use-auth-store', () => ({ useAuthStore: { use: { user: () => ({ id: 'worker-1' }) } } }));
 jest.mock('@/services/storage/storage-service', () => ({ StorageService: { getItem: (key: string) => mockStored.get(key) ?? null, setItem: (key: string, value: unknown) => mockStored.set(key, value), removeItem: (key: string) => mockStored.delete(key) } }));
 jest.mock('../../api/wallet.api', () => ({ WalletApi: { getMyWallet: jest.fn(), getMyTransactions: jest.fn(), getMyWithdrawals: jest.fn(), getBankAccounts: jest.fn(), createWithdrawal: jest.fn(), cancelWithdrawal: jest.fn() } }));
 jest.mock('../../api/payment.api', () => ({ PaymentApi: { getMyPayments: jest.fn(), createTopup: jest.fn(), simulateTopup: jest.fn(), getPaymentByOrder: jest.fn(), confirmCash: jest.fn() } }));
@@ -43,6 +43,7 @@ function Journey() {
   return <WorkerWalletScreen />;
 }
 it('deposits, views transactions, reserves/cancels a withdrawal and confirms cash without crediting cash to the wallet', async () => {
+  setOrderTestSession('Worker');
   mockStored.clear();
   const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   let balance = 100000n;

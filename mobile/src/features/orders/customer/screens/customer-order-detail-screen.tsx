@@ -38,6 +38,7 @@ import {
   OrderWorkerCard,
 } from '../../components';
 import { OrderInspectionPanel } from '../../components/order-inspection-panel';
+import { SavedOrderDetail, SavedOrderTimeline } from '../../components/saved-order-read';
 import { useCustomerOrderDetail } from '../../hooks/use-customer-orders';
 import { canCreateOrderReview, useOrderReview } from '../../hooks/use-order-review';
 import { getCancelErrorMessage } from '../../utils/cancel-error-message';
@@ -109,6 +110,8 @@ export function CustomerOrderDetailScreen({
   const isPlumberOrder = orderId === '224466' || orderId.toLowerCase().includes('plumber');
 
   const {
+    savedDetail,
+    savedTimeline,
     cancelOrder,
     confirmCompletion,
     isCancelling,
@@ -247,12 +250,12 @@ export function CustomerOrderDetailScreen({
     isLoading: isLoadingReview,
     refetch: refetchReview,
     review,
-  } = useOrderReview(orderId);
+  } = useOrderReview(savedDetail ? undefined : orderId);
   const canCreateReview = canCreateOrderReview(order);
   const showReviewAction = !isLoadingReview && !isReviewError && (hasReviewed || canCreateReview);
 
   // Lấy serviceRequestId từ chi tiết order (hoặc search params)
-  const serviceRequestId = order?.serviceRequestId || (searchParams?.serviceRequestId as string | undefined);
+  const serviceRequestId = savedDetail ? undefined : order?.serviceRequestId || searchParams?.serviceRequestId;
 
   // Lấy dữ liệu summary từ Tracking Service
   const {
@@ -510,6 +513,10 @@ export function CustomerOrderDetailScreen({
     [getCurrentDisputeEligibility, nowMs],
   );
 
+  if (savedDetail) {
+    return <SavedOrderDetail {...savedDetail} onBack={handleBack} refetch={refetch} />;
+  }
+
   return (
     <Screen safeArea scrollable={false} className="bg-neutral-50 dark:bg-neutral-950">
       <AppBar
@@ -533,6 +540,7 @@ export function CustomerOrderDetailScreen({
         )}
       >
         {/* Loading Indicator */}
+        {savedTimeline && <SavedOrderTimeline timeline={savedTimeline} />}
         {isLoading && !order && (
           <View className="items-center justify-center py-4">
             <ActivityIndicator size="small" color="#F5A524" />

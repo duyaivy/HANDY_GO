@@ -24,6 +24,7 @@ const statusLabels: Record<OrderReadRow['status'], string> = {
 };
 const date = (value: string | number) => new Date(value).toLocaleString('vi-VN');
 const searchText = (value: string) => value.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/g, 'd').trim();
+const currency = new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' });
 const historyTabs = [
   { id: 'all', label: 'Tất cả' },
   { id: 'completed', label: 'Hoàn tất' },
@@ -156,6 +157,59 @@ export function SavedOrderList({
             )}
           </View>
         ))}
+      </View>
+    </Screen>
+  );
+}
+
+export function SavedOrderTimeline({ timeline }: { timeline: NonNullable<OrderReadRow['timeline']> }) {
+  return (
+    <View className="gap-2">
+      <Text className="font-semibold">Tiến trình đã lưu</Text>
+      <Text className="text-xs text-neutral-500">{`Cập nhật ${date(timeline.fetchedAt)}`}</Text>
+      {timeline.events.length === 0 && <Text>Chưa có mốc trạng thái.</Text>}
+      {timeline.events.map(event => (
+        <Text key={event.id} className="text-sm">
+          {`${statusLabels[event.toStatus]} · ${date(event.createdAt)}`}
+        </Text>
+      ))}
+    </View>
+  );
+}
+
+export function SavedOrderDetail({
+  row,
+  denied,
+  onBack,
+  ...refresh
+}: RefreshProps & { row?: OrderReadRow; denied: boolean; onBack?: () => void }) {
+  return (
+    <Screen scrollable className="bg-neutral-50 dark:bg-neutral-950">
+      <AppBar mode="stack" title="Chi tiết đơn hàng" onBack={onBack} />
+      <View className="gap-4 p-4">
+        {row && (
+          <>
+            <View className="gap-2 rounded-xl border border-neutral-200 p-4 dark:border-neutral-800">
+              <Text className="text-xs font-semibold text-neutral-500">{`Bản lưu cập nhật lúc ${date(row.fetchedAt)}`}</Text>
+              <Text className="text-lg font-bold">{row.title}</Text>
+              <Text>{`#${row.code} · ${statusLabels[row.status]}`}</Text>
+              <Text className="text-sm">{`Ngày tạo ${date(row.createdAt)}`}</Text>
+              {row.scheduledAt && <Text className="text-sm">{`Lịch hẹn ${date(row.scheduledAt)}`}</Text>}
+              {row.price !== undefined && <Text className="text-sm">{`Giá đã lưu ${currency.format(row.price)}`}</Text>}
+            </View>
+            {!row.detailAt && <Text className="text-sm">Chưa tải chi tiết của đơn này.</Text>}
+            {row.timeline
+              ? <SavedOrderTimeline timeline={row.timeline} />
+              : <Text className="text-sm">Chưa tải tiến trình của đơn này.</Text>}
+            <Text className="text-sm text-neutral-500">Ảnh, chứng cứ và theo dõi trực tiếp cần kết nối mạng.</Text>
+          </>
+        )}
+        {!row && !refresh.opening && (
+          <Text className="text-sm">
+            {denied ? 'Đơn này không còn khả dụng trong vai trò hiện tại.' : 'Chưa có dữ liệu đã tải cho đơn này.'}
+          </Text>
+        )}
+        <RefreshSavedOrders {...refresh} />
       </View>
     </Screen>
   );
