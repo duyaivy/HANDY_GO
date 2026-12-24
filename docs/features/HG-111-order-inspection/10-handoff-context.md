@@ -6,19 +6,19 @@
 | --- | --- |
 | Current branch | `feature/HG-111_order_inspection`, theo dõi `origin/feature/HG-111_order_inspection`. |
 | Base commit | `ed394804b2053ccdcafcdaf179fd5dfd9046d51e` |
-| Latest relevant commit | T09 Web/Admin code `7dd8a75a` local; exact starting head `af217e7a` (T10 verified CI #496); previous T09 Mobile `eb68dece`. |
-| Current phase | Phase 5 implementation complete locally; T09 COMPLETED, T10 VERIFIED, exact new head CI pending; device E2E to T11. |
-| Completed | Phase 1; T01–T08 and T10 VERIFIED, T09 code + local suites COMPLETED. See [tracker](09-progress-tracker.md). |
-| In progress | Verify exact-head Web/Admin CI and complete T09 acceptance via real device/Cloudinary in T11. |
-| Uncommitted changes | Code committed locally; docs checkpoint next commit. Sync only feature branch to Draft PR #145, no force, no merge/deploy. |
+| Latest relevant commit | T11 test code be7453b local, from a4c948c exact prior CI #497 green. |
+| Current phase | Phase 6 T11 IN_PROGRESS; Phase 5 implementation COMPLETED and CI #497 green. |
+| Completed | Phase 1; T01–T08 and T10 VERIFIED; T09 implementation COMPLETED, CI #497 green; native T11 suite and pricing verification passed. |
+| In progress | New exact-head CI for real RabbitMQ Payment/Notification restart, required pricing, integration gates. TC01–32 matrix in [12-integration-evidence.md](12-integration-evidence.md). Device/Cloudinary and remaining stress/late-debit cases not verified. |
+| Uncommitted changes | T11 tests committed; docs checkpoint commit next. Sync only feature branch/Draft PR #145 with identical trees. Keep original commits; no force push. |
 | Pending migrations | T01–T07 verified PGlite; T07 migration Payment `20261224100000_add_inspection_financial_resolutions` deploy/status và legacy fixture đạt. T08 Order/Payment migrations `20261224103000_inspection_financial_projection` / `20261224103000_inspection_settlement_ready` deploy/status PGlite đạt. Chưa apply staging/production. |
 | API/event contracts | [04](04-api-event-contracts.md): T04 report/ảnh/deadline/outbox; T05 POST inspection/decision A/B, decision audit, Extra Cost eligibility có inspectionDecisionId và success event có attemptId; canStartRepair lấy từ quyết định đã xác minh + payment. T06 C/timeout/hủy/appeal, internal resolution, order.cancelled additive và resolution_updated. T07 durable refund intent, Order verify+reserve, appeal adjustment, RefundsService reuse; T08 inspection-purpose claim, fee-only allocation, final financial projection; T10 reminder. |
 | Approved business decisions | BD-01–09; quyền triển khai APPROVED. Xem [03](03-business-decisions.md). |
 | Unresolved decisions | Không còn BD PENDING; release vẫn cần quyền staging/production. |
-| Known bugs và conflicts | Feature off. Frontend Node 24 baseline AbortSignal mismatch; use Node 20 as CI. No new blocking code issue identified in self-review; independent CR at T13. Cloudinary and device E2E, broader concurrency/outage matrix at T11. |
-| Failed tests | Exact prior CI #496 green. Web final 327/327, 34 suites; TypeScript, lint (62 baseline warnings), build pass on Node 20. Initial RED/test selector failures resolved. |
-| Blocking issues | Await new exact-head PR CI; T11 real device/Cloudinary and broader integration gates; no release until T12–T14 and owner approval. |
-| Exact next action | Fetch latest Draft PR #145 and confirm exact-head CI, do not redo T10 or Web implementation if green. Read prompt Phase 6 and testing plan; set up isolated stack, run T11 matrix/device/Cloudinary. Keep flag OFF; do not merge/deploy/force push. |
+| Known bugs và conflicts | Feature OFF; native PostgreSQL real DB/HTTP 90/90 tests, pricing 2+1. Actual local RabbitMQ unavailable; new two tests on CI. No production access, real mobile device or Cloudinary. |
+| Failed tests | None in final native suites; lint 0 errors/10 existing warnings, typecheck pass. Exact prior CI #497 green; new PR CI pending. |
+| Blocking issues | New exact-head CI and remaining matrix limitations (real device/Cloudinary, specific stress/late-debit and underfunded ledger cases). No release before T12–14 and owner approval. |
+| Exact next action | Verify exact latest PR CI, inspect Payment RabbitMQ and Notification restart and pricing job; fix true failures within T11, update evidence. If successful, report remaining blockers; T12 only after owner direction and gate. Keep production flag OFF, no merge/deploy. |
 
 ## Lệnh kiểm trạng thái
 
@@ -52,3 +52,9 @@ Commit `eb68dece`; Mobile 41 suites 441/441, focused follow-up worker/panel 26/2
 
 - `7dd8a75a` local: service inspection fee and Admin order/dispute inspection view plus resolution dispositions. Local Linux Node 20.20.2, npm lockfile; full 327/327 (34 suites) vs baseline 302/302, typecheck/lint/build pass. No Backend or Mobile source change. [Tracker](09-progress-tracker.md) records scope, RED/GREEN and limits.
 - CI #496 already verified T10 at prior `af217e7a`; do not repeat. New Draft PR #145 checkpoint will trigger PR CI; verify latest exact SHA before continuing. Device/Cloudinary, real multi-service integration, regression, independent review and release gates remain T11–T14. Do not claim staging or production readiness.
+
+
+## T11 checkpoint — 2026-12-24
+
+- Starting head a4c948c, CI #497 green. T11 test commit be7453b; native PostgreSQL 16.14/6 databases, real HTTP + actual ledgers, 90/90 native Payment tests, 2/2 Catalog/Order pricing, 1/1 Bidding/Catalog/Order pricing SQL, typecheck/lint pass. Read [12-integration-evidence.md](12-integration-evidence.md) for evidence and remaining limitations.
+- New Payment/Notification real RabbitMQ service-stop/restart cases collected locally but not executed; CI expected to exercise them. Verify the new exact head before declaring T11 status; no release or phase advancement based on local mocks. Device/Cloudinary and specific remaining cases still open.
