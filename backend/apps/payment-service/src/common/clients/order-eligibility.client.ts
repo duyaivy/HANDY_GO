@@ -42,6 +42,18 @@ function parseOptionalIsoDate(value: unknown): { valid: boolean; date: Date | nu
   return { valid: true, date: new Date(value) };
 }
 
+export interface InspectionResolution {
+  orderId: string;
+  customerUserId: string;
+  workerUserId: string;
+  decisionId: string;
+  disposition: 'valid_inspection_fee' | 'no_inspection_fee';
+  inspectionFeeSnapshot: bigint;
+  orderStatus: 'cancelled' | 'disputed';
+  appealDeadlineAt: Date | null;
+  appealResolvedAt: Date | null;
+}
+
 export interface OrderPaymentEligibility {
   orderId: string;
   customerUserId: string;
@@ -119,6 +131,29 @@ export class OrderEligibilityClient {
   private readonly logger = new Logger(OrderEligibilityClient.name);
 
   constructor(private readonly config: ConfigService) {}
+
+  async getInspectionResolution(orderId: string): Promise<InspectionResolution> {
+    const row = await this.fetchInternalOrderData(`/internal/orders/${encodeURIComponent(orderId)}/inspection-resolution`, 'Order not found', 'Inspection resolution could not be verified');
+    const deadline = parseOptionalIsoDate(row.appealDeadlineAt);
+    const resolved = parseOptionalIsoDate(row.appealResolvedAt);
+    const cancelled = parseOptionalIsoDate(row.cancelledAt);
+    if (row.orderId !== orderId || typeof row.customerUserId !== 'string' || !isUUID(row.customerUserId) ||
+        typeof row.workerUserId !== 'string' || !isUUID(row.workerUserId) || row.workerUserId === row.customerUserId ||
+        typeof row.decisionId !== 'string' || !isUUID(row.decisionId) ||
+        (row.disposition !== 'valid_inspection_fee' && row.disposition !== 'no_inspection_fee') ||
+        (row.orderStatus !== 'cancelled' && row.orderStatus !== 'disputed') ||
+        typeof row.inspectionFeeSnapshot !== 'string' || !deadline.valid || !resolved.valid || !cancelled.date ||
+        (row.disposition === 'valid_inspection_fee' && !deadline.date) ||
+        (deadline.date && deadline.date.getTime() !== cancelled.date.getTime() + 86_400_000)) {
+      throw this.unavailable('Order inspection resolution response is invalid');
+    }
+    let amount: bigint;
+    try { amount = parseNonNegativeWholeVnd(row.inspectionFeeSnapshot); }
+    catch { throw this.unavailable('Order inspection fee snapshot is invalid'); }
+    return { orderId, customerUserId: row.customerUserId, workerUserId: row.workerUserId, decisionId: row.decisionId,
+      disposition: row.disposition, inspectionFeeSnapshot: amount, orderStatus: row.orderStatus,
+      appealDeadlineAt: deadline.date, appealResolvedAt: resolved.date };
+  }
 
   private resolveInternalRequest(path: string): { url: URL; secret: string; timeoutMs: number } {
     const secret = this.config.internalServiceSecret;
@@ -511,9 +546,9 @@ export class OrderEligibilityClient {
 
   async claimSettlement(
     orderId: string,
-    body: { paymentId: string; claimId: string },
+    body: { paymentId: string; claimId: string; purpose?: 'inspection'; decisionId?: string },
   ): Promise<SettlementClaimResult> {
-    if (!isUUID(orderId) || !isUUID(body.paymentId) || !body.claimId.trim()) {
+    if (!isUUID(orderId) || !isUUID(body.paymentId) || !body.claimId.trim() || (body.purpose === 'inspection' && (!body.decisionId || !isUUID(body.decisionId)))) {
       return { outcome: 'unknown', message: 'Invalid settlement claim request' };
     }
 

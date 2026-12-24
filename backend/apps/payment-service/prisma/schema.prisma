@@ -135,10 +135,35 @@ model Payment {
   settlement            PaymentSettlement?
   receivable            CommissionReceivable?
   refunds               Refund[]
+  inspectionResolution  PaymentInspectionResolution?
 
   @@index([customerUserId, status, createdAt])
   @@index([workerUserId, status, createdAt])
   @@map("payments")
+}
+
+model PaymentInspectionResolution {
+  paymentId String @id @map("payment_id") @db.Uuid
+  decisionId String @unique @map("decision_id") @db.Uuid
+  disposition String @db.VarChar(30)
+  feeSnapshot BigInt @map("fee_snapshot")
+  state String @default("pending_verification") @db.VarChar(30)
+  paidAmount BigInt? @map("paid_amount")
+  priorRefundAmount BigInt? @map("prior_refund_amount")
+  refundTarget BigInt? @map("refund_target")
+  refundId String? @unique @map("refund_id") @db.Uuid
+  appealRefundId String? @unique @map("appeal_refund_id") @db.Uuid
+  appealDeadlineAt DateTime? @map("appeal_deadline_at") @db.Timestamptz(6)
+  appealResolvedAt DateTime? @map("appeal_resolved_at") @db.Timestamptz(6)
+  nextRetryAt DateTime @default(now()) @map("next_retry_at") @db.Timestamptz(6)
+  failureReason String? @map("failure_reason")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  initialRefund Refund? @relation("InspectionInitialRefund", fields: [refundId], references: [id], onDelete: Restrict)
+  appealRefund Refund? @relation("InspectionAppealRefund", fields: [appealRefundId], references: [id], onDelete: Restrict)
+  @@index([state, nextRetryAt])
+  @@map("payment_inspection_resolutions")
 }
 
 model PaymentExtraCharge {
@@ -363,6 +388,8 @@ model Refund {
   refundedAt        DateTime?    @map("refunded_at") @db.Timestamptz(6)
   updatedAt         DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
   payment           Payment      @relation(fields: [paymentId], references: [id])
+  inspectionInitialResolution PaymentInspectionResolution? @relation("InspectionInitialRefund")
+  inspectionAppealResolution PaymentInspectionResolution? @relation("InspectionAppealRefund")
 
   @@index([paymentId, createdAt])
   @@index([status, createdAt])

@@ -92,6 +92,7 @@ describe('T05 decision and prestart payment', () => {
         })),
       },
       orderStatusHistory: { create: vi.fn(async ({ data }) => data) },
+      orderSettlementClaimTombstone: { findUnique: vi.fn().mockResolvedValue(null) },
     };
     // Serialize mock transactions to exercise competing decisions at the same lock boundary.
     let tail: Promise<unknown> = Promise.resolve();
@@ -109,6 +110,22 @@ describe('T05 decision and prestart payment', () => {
     consumer = new PaymentEventsConsumer(db, {
       recordEventIfNew: vi.fn().mockResolvedValue(true),
     } as any);
+  });
+  it('projects only a conserving, matching inspection outcome; replay does not overwrite it', async () => {
+    const decisionId = '66666666-6666-4666-8666-666666666666';
+    Object.assign(order,{status:'cancelled',inspectionResolutionId:decisionId,inspectionDisposition:'valid_inspection_fee',inspectionFeeSnapshot:50000});
+    const payload = { orderId, customerUserId:customer, workerUserId:worker, decisionId,
+      paymentId:'77777777-7777-4777-8777-777777777777',status:'completed',
+      breakdown:{paidAmount:'300000',priorRefundAmount:'0',refundAmount:'250000',inspectionGross:'50000',platformFee:'0',workerEarning:'50000'} };
+    await consumer.handleInspectionResolved({eventId:'wrong',payload:{...payload,breakdown:{...payload.breakdown,workerEarning:'1'}}});
+    expect(order.inspectionFinancialStatus).toBeUndefined();
+    await consumer.handleInspectionResolved({eventId:'right',payload});
+    expect(order.inspectionFinancialStatus).toBe('completed');
+    expect(order.inspectionFinancialBreakdown).toEqual(payload.breakdown);
+    const writes=tx.order.update.mock.calls.length;
+    await consumer.handleInspectionResolved({eventId:'right',payload});
+    await consumer.handleInspectionResolved({eventId:'different',payload:{...payload,breakdown:{...payload.breakdown,paidAmount:'300001',refundAmount:'250001'}}});
+    expect(tx.order.update.mock.calls.length).toBe(writes);
   });
   const increase = () => {
     report.recommendation = 'additional_cost';
@@ -372,6 +389,20 @@ describe('T05 decision and prestart payment', () => {
     await service.cancel(orderId, customer, { reason: 'Stop' });
     order.inspectionAppealDeadlineAt = new Date(Date.now() - 1);
     await expect(service.dispute(orderId, customer, { reason: 'Late appeal' })).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('inspection settlement requires exact purpose and resolution, elapsed appeal hold, and paid state', async () => {
+    order.inspectionFeeSnapshot = 50000;
+    report.decisionDeadlineAt = new Date(Date.now() - 1);
+    await service.expireInspection(orderId);
+    const claim = { paymentId: '66666666-6666-4666-8666-666666666666', claimId: 'settlement-claim:payment:1', purpose: 'inspection' as const, decisionId: order.inspectionResolutionId };
+    expect((await internal.claimSettlement(orderId, claim)).outcome).toBe('denied');
+    order.inspectionAppealDeadlineAt = new Date(Date.now()-1);
+    order.paymentState = 'partially_refunded';
+    expect((await internal.claimSettlement(orderId, {paymentId:claim.paymentId,claimId:claim.claimId})).outcome).toBe('denied');
+    expect((await internal.claimSettlement(orderId, {...claim, decisionId: 'wrong'})).outcome).toBe('denied');
+    expect((await internal.claimSettlement(orderId, claim)).outcome).toBe('claimed');
+    expect((await internal.claimSettlement(orderId, claim)).outcome).toBe('claimed');
   });
 
 });

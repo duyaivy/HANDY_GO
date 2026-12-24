@@ -205,3 +205,22 @@ export function topupSucceededEvent(topup: {
     payload: { ...business, source: PAYMENT_SOURCE, producer: PAYMENT_SOURCE, data: business },
   };
 }
+
+
+export function paymentInspectionResolvedEvent(payment: PaymentEventSubject, resolution: {
+  decisionId: string; paidAmount: bigint; priorRefundAmount: bigint; refundTarget: bigint; feeSnapshot: bigint; disposition: string;
+}, occurredAt: Date): OutboxEventInput {
+  const earning = resolution.paidAmount - resolution.refundTarget;
+  if (earning < 0n || resolution.paidAmount < 0n || resolution.priorRefundAmount < 0n ||
+      resolution.priorRefundAmount > resolution.refundTarget || !['valid_inspection_fee','no_inspection_fee'].includes(resolution.disposition) ||
+      earning !== (resolution.disposition === 'valid_inspection_fee' ? resolution.feeSnapshot : 0n)) {
+    throw new Error('Inspection financial outcome does not conserve funded escrow');
+  }
+  return {
+    aggregateType: 'payment', aggregateId: payment.id, eventType: EVENT_PATTERNS.PAYMENT_INSPECTION_RESOLVED,
+    payload: { ...paymentBase(payment), decisionId: resolution.decisionId, status: 'completed',
+      breakdown: { paidAmount: resolution.paidAmount.toString(), priorRefundAmount: resolution.priorRefundAmount.toString(),
+        refundAmount: (resolution.refundTarget - resolution.priorRefundAmount).toString(), inspectionGross: earning.toString(),
+        platformFee: '0', workerEarning: earning.toString() }, occurredAt: occurredAt.toISOString() },
+  };
+}
