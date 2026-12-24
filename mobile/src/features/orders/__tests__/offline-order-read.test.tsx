@@ -1,4 +1,4 @@
-import type { Order, ServiceRequest } from '../types/order.types';
+import type { BookingProposal, Order, ServiceRequest } from '../types/order.types';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react-native';
 import * as React from 'react';
@@ -10,6 +10,7 @@ import { SavedOrderList } from '../components/saved-order-read';
 import { useCustomerOrderHistory } from '../hooks/use-customer-order-history';
 import { useCustomerOrderDetail } from '../hooks/use-customer-orders';
 import { saveOrderDetail, saveOrderPage, setOrderReadAccount, useOrderReadStore } from '../stores/order-read-store';
+import { WorkerJobsScreen } from '../worker/screens/worker-jobs-screen';
 import { resetOrderTestSession, setOrderTestSession } from './order-test-session';
 
 jest.mock('expo-file-system', () => require('../../../../__mocks__/booking-draft-files'));
@@ -168,6 +169,47 @@ it('drops an order page response that arrives after the account changes', async 
   expect(readState().snapshot.rows).toHaveLength(0);
   unmount();
   client.clear();
+});
+
+it('keeps proposals actionable when worker orders time out and uses saved data in the orders tab', async () => {
+  setOrderTestSession('Worker');
+  await waitFor(() => expect(readState().ready).toBe(true));
+  saveOrderPage(readState().scope, signal, {
+    kind: 'order',
+    filter: 'created,confirmed,in_progress,awaiting_customer_confirmation,disputed',
+    page: 1,
+    items: [order('saved-job', 'in_progress')],
+    lastPage: true,
+  });
+  const proposal: BookingProposal = {
+    id: 'live-proposal',
+    serviceRequestId: 'req-01',
+    customerUserId: 'cust-1',
+    workerUserId: 'worker-1',
+    revisionNo: 1,
+    selectionSource: 'bid',
+    agreedPrice: '100000',
+    agreedScope: 'Lời mời sửa máy lạnh',
+    status: 'proposed',
+    createdAt: now(),
+    expiresAt: now(),
+  };
+  const getOrders = jest.spyOn(OrdersApi, 'getMyOrders').mockRejectedValue(new ApiError('TIMEOUT_ERROR', 'Timed out'));
+  jest.spyOn(OrdersApi, 'getMyWorkerProposals').mockResolvedValue(response([proposal]));
+  jest.spyOn(OrdersApi, 'getProposalDetail').mockResolvedValue(response(proposal));
+  const accept = jest.spyOn(OrdersApi, 'acceptProposal').mockResolvedValue(response(order('accepted-job', 'created')));
+
+  render(<WorkerJobsScreen />);
+  const button = await screen.findByTestId('accept-job-btn');
+  expect(getOrders).toHaveBeenCalled();
+  expect(button).toBeEnabled();
+  expect(screen.queryByText(/ORD-saved-job/)).toBeNull();
+  fireEvent.press(button);
+  await waitFor(() => expect(accept).toHaveBeenCalledWith(proposal.id));
+  fireEvent.press(screen.getByTestId('worker-jobs-tab-active'));
+  expect(await screen.findByText(/ORD-saved-job/)).toBeOnTheScreen();
+  fireEvent.press(screen.getByTestId('worker-jobs-tab-proposals'));
+  expect(screen.getByTestId('accept-job-btn')).toBeOnTheScreen();
 });
 
 it('filters saved history locally by accent-insensitive service name or order code', async () => {

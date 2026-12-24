@@ -66,7 +66,6 @@ export function useWorkerJobs() {
     return all.filter(o => o.status !== 'completed' && o.status !== 'cancelled');
   }, [ordersData]);
 
-  const isLoading = proposalsQuery.isLoading || ordersQuery.isLoading;
   const isRefetching = proposalsQuery.isRefetching || ordersQuery.isRefetching;
 
   const refetch = async () => {
@@ -74,10 +73,12 @@ export function useWorkerJobs() {
   };
 
   return {
-    savedList: orderListFallback(access, [ordersQuery, proposalsQuery], [`order:${orderStatusFilter}:1`]),
+    savedOrders: orderListFallback(access, [ordersQuery], [`order:${orderStatusFilter}:1`]),
+    isOnline: access.online,
     proposals,
     activeOrders,
-    isLoading,
+    isLoadingOrders: ordersQuery.isLoading,
+    isLoadingProposals: proposalsQuery.isLoading,
     isRefetching,
     refetch,
 

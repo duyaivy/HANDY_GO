@@ -377,7 +377,10 @@ describe('d4 — Mobile P2 và Nghiệm thu toàn luồng (MOB-01 & MOB-02)', ()
 
       const { result } = renderHook(() => useWorkerJobs(), { wrapper });
 
-      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      await waitFor(() => {
+        expect(result.current.isLoadingOrders).toBe(false);
+        expect(result.current.isLoadingProposals).toBe(false);
+      });
       expect(result.current.proposals).toHaveLength(10);
       expect(result.current.hasNextProposals).toBe(true);
       expect(OrdersApi.getMyWorkerProposals).toHaveBeenCalledWith(

@@ -57,6 +57,7 @@ type ListProps = RefreshProps & {
   role: OrderReadRole;
   snapshot?: OrderReadSnapshot;
   history?: boolean;
+  embedded?: boolean;
   activeTab?: typeof historyTabs[number]['id'];
   onTabChange?: (tab: typeof historyTabs[number]['id']) => void;
   search?: string;
@@ -67,6 +68,7 @@ export function SavedOrderList({
   role,
   snapshot,
   history,
+  embedded = false,
   activeTab = 'all',
   onTabChange,
   search,
@@ -99,68 +101,76 @@ export function SavedOrderList({
     ? history ? 'Lịch sử đơn hàng' : 'Hoạt động'
     : history ? 'Lịch sử công việc' : 'Công việc';
 
+  const content = (
+    <View className="gap-4 p-4">
+      <View accessibilityLiveRegion="polite" className="gap-1 rounded-xl border border-neutral-200 p-3 dark:border-neutral-800">
+        <Text className="font-semibold">Chỉ hiển thị đơn và yêu cầu đã tải</Text>
+        {lastUpdated && <Text className="text-sm text-neutral-500">{`Bản lưu cập nhật lúc ${date(lastUpdated)}`}</Text>}
+      </View>
+      <Button
+        label={history ? 'Xem đơn đang thực hiện' : 'Xem lịch sử'}
+        variant="outline"
+        onPress={() => history ? router.replace(listRoute) : router.push(historyRoute)}
+      />
+      {role === 'worker' && (
+        <Button label="Xem trò chuyện đã lưu" variant="outline" onPress={() => router.push(RouteNames.WORKER_CHAT)} />
+      )}
+      <TextInput
+        accessibilityLabel="Tìm trong dữ liệu đã lưu"
+        placeholder="Tìm theo mã hoặc tên dịch vụ"
+        value={search ?? localSearch}
+        onChangeText={onSearchChange ?? setLocalSearch}
+        className="rounded-xl border border-neutral-200 p-3 text-neutral-900 dark:border-neutral-800 dark:text-white"
+      />
+      {history && (
+        <View className="flex-row flex-wrap gap-2">
+          {historyTabs.map(filter => (
+            <Button
+              key={filter.id}
+              label={filter.label}
+              variant={tab === filter.id ? 'default' : 'outline'}
+              accessibilityState={{ selected: tab === filter.id }}
+              onPress={() => (onTabChange ?? setLocalTab)(filter.id)}
+            />
+          ))}
+        </View>
+      )}
+      <RefreshSavedOrders {...refresh} />
+      {!refresh.opening && matched.length === 0 && (
+        <Text className="text-sm text-neutral-500">
+          {saved.length || hasCoverage
+            ? 'Không có kết quả phù hợp trong dữ liệu đã lưu.'
+            : 'Chưa có đơn đã tải cho mục này.'}
+        </Text>
+      )}
+      {matched.map(row => (
+        <View key={`${row.kind}:${row.id}`} className="gap-1 rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
+          <Text className="font-semibold">{row.title}</Text>
+          <Text className="text-sm">{`#${row.code} · ${statusLabels[row.status]}`}</Text>
+          <Text className="text-xs text-neutral-500">{`Cập nhật ${date(row.fetchedAt)}`}</Text>
+          {row.scheduledAt && <Text className="text-sm">{`Lịch hẹn ${date(row.scheduledAt)}`}</Text>}
+          {row.kind === 'order' && (
+            <Button
+              label="Xem chi tiết"
+              variant="outline"
+              onPress={() => router.push(
+                role === 'customer' ? RouteNames.CUSTOMER_ORDER_DETAIL(row.id) : RouteNames.WORKER_JOB_DETAIL(row.id),
+              )}
+            />
+          )}
+        </View>
+      ))}
+    </View>
+  );
+
+  if (embedded) {
+    return content;
+  }
+
   return (
     <Screen scrollable className="bg-neutral-50 dark:bg-neutral-950">
       <AppBar mode="stack" title={title} />
-      <View className="gap-4 p-4">
-        <View accessibilityLiveRegion="polite" className="gap-1 rounded-xl border border-neutral-200 p-3 dark:border-neutral-800">
-          <Text className="font-semibold">Chỉ hiển thị đơn và yêu cầu đã tải</Text>
-          {lastUpdated && <Text className="text-sm text-neutral-500">{`Bản lưu cập nhật lúc ${date(lastUpdated)}`}</Text>}
-        </View>
-        <Button
-          label={history ? 'Xem đơn đang thực hiện' : 'Xem lịch sử'}
-          variant="outline"
-          onPress={() => history ? router.replace(listRoute) : router.push(historyRoute)}
-        />
-        {role === 'worker' && (
-          <Button label="Xem trò chuyện đã lưu" variant="outline" onPress={() => router.push(RouteNames.WORKER_CHAT)} />
-        )}
-        <TextInput
-          accessibilityLabel="Tìm trong dữ liệu đã lưu"
-          placeholder="Tìm theo mã hoặc tên dịch vụ"
-          value={search ?? localSearch}
-          onChangeText={onSearchChange ?? setLocalSearch}
-          className="rounded-xl border border-neutral-200 p-3 text-neutral-900 dark:border-neutral-800 dark:text-white"
-        />
-        {history && (
-          <View className="flex-row flex-wrap gap-2">
-            {historyTabs.map(filter => (
-              <Button
-                key={filter.id}
-                label={filter.label}
-                variant={tab === filter.id ? 'default' : 'outline'}
-                accessibilityState={{ selected: tab === filter.id }}
-                onPress={() => (onTabChange ?? setLocalTab)(filter.id)}
-              />
-            ))}
-          </View>
-        )}
-        <RefreshSavedOrders {...refresh} />
-        {!refresh.opening && matched.length === 0 && (
-          <Text className="text-sm text-neutral-500">
-            {saved.length || hasCoverage
-              ? 'Không có kết quả phù hợp trong dữ liệu đã lưu.'
-              : 'Chưa có đơn đã tải cho mục này.'}
-          </Text>
-        )}
-        {matched.map(row => (
-          <View key={`${row.kind}:${row.id}`} className="gap-1 rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
-            <Text className="font-semibold">{row.title}</Text>
-            <Text className="text-sm">{`#${row.code} · ${statusLabels[row.status]}`}</Text>
-            <Text className="text-xs text-neutral-500">{`Cập nhật ${date(row.fetchedAt)}`}</Text>
-            {row.scheduledAt && <Text className="text-sm">{`Lịch hẹn ${date(row.scheduledAt)}`}</Text>}
-            {row.kind === 'order' && (
-              <Button
-                label="Xem chi tiết"
-                variant="outline"
-                onPress={() => router.push(
-                  role === 'customer' ? RouteNames.CUSTOMER_ORDER_DETAIL(row.id) : RouteNames.WORKER_JOB_DETAIL(row.id),
-                )}
-              />
-            )}
-          </View>
-        ))}
-      </View>
+      {content}
     </Screen>
   );
 }
