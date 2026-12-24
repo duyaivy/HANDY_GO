@@ -97,7 +97,7 @@ it('replaces only the refreshed page and restores a bounded, role-scoped snapsho
   expect(readState().snapshot.rows).toHaveLength(0);
 });
 
-it('falls back on Wi-Fi timeout and airplane mode, and evicts a revoked order', async () => {
+it('falls back on Wi-Fi timeout and airplane mode, blocks offline cancellation, and evicts a revoked order', async () => {
   setOrderTestSession();
   useConnectivity.setState({ connected: true });
   const saved = order('one', 'confirmed');
@@ -108,6 +108,7 @@ it('falls back on Wi-Fi timeout and airplane mode, and evicts a revoked order', 
   jest.spyOn(OrdersApi, 'getWorkerProfile').mockRejectedValue(new Error('Fixture has no worker profile'));
   jest.spyOn(OrdersApi, 'getCandidates').mockResolvedValue(response({ requestId: saved.serviceRequestId, requestStatus: 'converted_to_order' }));
   jest.spyOn(OrdersApi, 'getRequestBids').mockResolvedValue(response([]));
+  const cancel = jest.spyOn(OrdersApi, 'cancelOrder');
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   const { result, unmount } = renderHook(() => useCustomerOrderDetail(saved.id), {
     wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
@@ -122,6 +123,10 @@ it('falls back on Wi-Fi timeout and airplane mode, and evicts a revoked order', 
   expect(result.current.savedDetail?.row?.status).toBe('confirmed');
 
   act(() => useConnectivity.setState({ connected: false }));
+  await act(async () => {
+    await expect(result.current.cancelOrder(undefined)).rejects.toThrow('Kết nối lại');
+  });
+  expect(cancel).not.toHaveBeenCalled();
 
   getOrderDetail.mockResolvedValue(response({ ...saved, status: 'in_progress' }));
   act(() => useConnectivity.setState({ connected: true }));

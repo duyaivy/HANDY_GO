@@ -112,6 +112,8 @@ export function CustomerOrderDetailScreen({
   const {
     savedDetail,
     savedTimeline,
+    verifyCurrentOrder,
+    assertOnline,
     cancelOrder,
     confirmCompletion,
     isCancelling,
@@ -547,7 +549,7 @@ export function CustomerOrderDetailScreen({
           </View>
         )}
 
-        {order?.inspectionPolicyVersion ? <OrderInspectionPanel key={order.id} order={order} role="customer" paymentId={payment?.id} onRefresh={refetch} onDispute={handleOpenDispute} /> : null}
+        {order?.inspectionPolicyVersion ? <OrderInspectionPanel key={order.id} order={order} role="customer" paymentId={payment?.id} onRefresh={refetch} onDispute={handleOpenDispute} verifyCurrentOrder={verifyCurrentOrder} assertOnline={assertOnline} /> : null}
         {/* 1. Hero Status Banner & Stepper */}
         <OrderStatusStepper
           status={currentStatus}
@@ -988,6 +990,8 @@ export function CustomerOrderDetailScreen({
               onInspectionTermsChanged={() => { void refetch(); }}
               needsConfirmation={currentStatus === 'awaiting_customer_confirmation'}
               onConfirmCompletion={confirmCompletion}
+              verifyCurrentOrder={verifyCurrentOrder}
+              assertOnline={assertOnline}
               onResult={handlePaymentResult}
               onClose={handleClosePaymentModal}
             />

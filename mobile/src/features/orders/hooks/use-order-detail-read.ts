@@ -1,5 +1,5 @@
 import type { OrderReadRole } from '../stores/order-read-store';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from '@/services/api/api-error';
 import { OrdersApi } from '../api/orders.api';
 import { evictOrderRead, isCurrentOrderReadRow, saveOrderDetail, saveOrderTimeline } from '../stores/order-read-store';
@@ -15,6 +15,7 @@ function polling(status?: string) {
 
 export function useOrderDetailRead(role: OrderReadRole, id: string, enabled: boolean) {
   const access = useOrderReadAccess(role);
+  const client = useQueryClient();
   const live = access.online && access.focused && enabled;
   const orderOptions = {
     queryKey: access.key(ordersQueryKeys.orderDetail(id)),
@@ -81,12 +82,25 @@ export function useOrderDetailRead(role: OrderReadRole, id: string, enabled: boo
   const order = showSaved ? undefined : orderQuery.data;
   const statusHistory = order ? historyQuery.data ?? order.statusHistory ?? [] : [];
 
+  async function verifyCurrentOrder() {
+    access.assertOnline();
+    if (!order || denied) {
+      throw new Error('Tải lại đơn trước khi thực hiện thao tác.');
+    }
+    const current = await client.fetchQuery(orderOptions);
+    access.assertOnline();
+    if (current.status !== order.status || current.paymentState !== order.paymentState || current.updatedAt !== order.updatedAt) {
+      throw new Error('Đơn đã thay đổi. Vui lòng kiểm tra và xác nhận lại.');
+    }
+  }
+
   return {
     access,
     order,
     orderQuery,
     historyQuery,
     statusHistory,
+    verifyCurrentOrder,
     savedDetail: showSaved
       ? {
           row,

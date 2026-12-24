@@ -168,6 +168,12 @@ export const OrdersApi = {
     );
   },
 
+  getProposalDetail: async (id: string) => {
+    return ApiClient.get<{ statusCode: number; message: string; data: BookingProposal }>(
+      `/booking-proposals/${encodeURIComponent(id)}`,
+    );
+  },
+
   acceptProposal: async (id: string) => {
     return ApiClient.post<{ statusCode: number; message: string; data: Order }>(
       `/booking-proposals/${id}/accept`,

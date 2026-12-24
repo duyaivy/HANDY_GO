@@ -23,6 +23,8 @@ type Props = {
   inspectionTerms?: InspectionTerms;
   onInspectionTermsChanged?: () => void;
   onConfirmCompletion: () => Promise<unknown>;
+  verifyCurrentOrder?: () => Promise<void>;
+  assertOnline?: () => void;
   onResult: (payment: OrderPaymentRecord) => void;
   onClose: () => void;
 };
@@ -40,12 +42,14 @@ export function OrderPaymentModal({
   inspectionTerms,
   onInspectionTermsChanged,
   onConfirmCompletion,
+  verifyCurrentOrder,
+  assertOnline,
   onResult,
   onClose,
 }: Props) {
   const walletState = useWallet();
   const preference = usePreferredPaymentMethod();
-  const { processPayment, isPaying } = useOrderPayment(orderId);
+  const { processPayment, isPaying } = useOrderPayment(orderId, assertOnline);
   const [selectedMethod, setMethod] = useState<PaymentMethod>(
     allowCash ? (initialMethod ?? preference.method) : 'point',
   );
@@ -75,6 +79,8 @@ export function OrderPaymentModal({
     setError(null);
     try {
       if (inspectionTerms) {
+        await verifyCurrentOrder?.();
+        assertOnline?.();
         try {
           await OrdersApi.acknowledgeInspection(orderId, inspectionTerms);
         }
@@ -92,6 +98,10 @@ export function OrderPaymentModal({
         await onConfirmCompletion();
         confirmed.current = true;
       }
+      else if (!inspectionTerms) {
+        await verifyCurrentOrder?.();
+      }
+      assertOnline?.();
       const payment = await processPayment(method, total.toString(), { isUpfront: !needsConfirmation && !allowCash });
       if (payment.status === 'failed' || payment.status === 'cancelled') {
         setError('Thanh toán chưa thành công. Vui lòng kiểm tra và thử lại.');
