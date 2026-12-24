@@ -3,7 +3,7 @@ import * as React from 'react';
 import { Alert, Linking } from 'react-native';
 import { CatalogApi } from '@/features/catalog/api/catalog.api';
 import { ChatApi } from '@/features/chat/chat-api';
-import { setOrderTestSession } from '@/features/orders/__tests__/order-test-session';
+import { resetOrderTestSession, setOrderTestSession } from '@/features/orders/__tests__/order-test-session';
 import { PaymentApi } from '@/features/wallet/api/payment.api';
 import { WalletApi } from '@/features/wallet/api/wallet.api';
 import { queryClient } from '@/lib/api/query-client';
@@ -66,11 +66,11 @@ beforeEach(() => {
   jest.spyOn(ReviewsApi, 'getOrderReview').mockResolvedValue(null);
 });
 
-afterEach(() => {
-  jest.useRealTimers();
+afterEach(async () => {
   cleanup();
   queryClient.clear();
-  useAuthStore.setState(initialAuthState, true);
+  jest.useRealTimers();
+  await resetOrderTestSession();
   jest.restoreAllMocks();
   jest.clearAllMocks();
 });
@@ -1240,12 +1240,13 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
     });
 
     it('P2-03: hides warranty dispute button automatically when clock crosses 168h boundary', async () => {
-      jest.useFakeTimers();
+      // Use the real notification clock; switching timer implementations can strand
+      // pending React Query notifications in the following tests.
       const completedOrder = {
         ...baseOrder,
         status: 'completed',
         paymentState: 'paid',
-        completedAt: new Date(Date.now() - (7 * 24 * 60 * 60 * 1000 - 800)).toISOString(),
+        completedAt: new Date(Date.now() - (7 * 24 * 60 * 60 * 1000 - 4000)).toISOString(),
       };
 
       jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
@@ -1256,17 +1257,13 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
 
       render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
 
-      expect(await screen.findByTestId('customer-open-dispute-btn')).toBeOnTheScreen();
-
-      await act(async () => {
-        jest.advanceTimersByTime(801);
-      });
+      expect(await screen.findByTestId('customer-open-dispute-btn', {}, { timeout: 3000 })).toBeOnTheScreen();
 
       await waitFor(() => {
         expect(screen.queryByTestId('customer-open-dispute-btn')).toBeNull();
         expect(screen.getByTestId('customer-dispute-expired-note')).toBeOnTheScreen();
-      }, { timeout: 3000 });
-    });
+      }, { timeout: 6000 });
+    }, 12000);
 
     it('P2-05 & P2-06: does not let stale succeeded payment override refunded order, refetches payment on refresh, and separates non-dispute refund from dispute card', async () => {
       const completedYesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
