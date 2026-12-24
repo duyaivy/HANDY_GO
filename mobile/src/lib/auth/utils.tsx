@@ -64,10 +64,14 @@ export async function removeToken(): Promise<void> {
  * Hydrates tokens from SecureStore on application startup.
  */
 export async function hydrateTokens(): Promise<TokenType | null> {
+  const version = sessionVersion;
   try {
     const isAvailable = await isSecureStoreAvailable();
     if (isAvailable) {
       const stored = await SecureStore.getItemAsync(AUTH_TOKENS_KEY);
+      if (version !== sessionVersion) {
+        return memoryTokens;
+      }
       if (stored) {
         const parsed = JSON.parse(stored) as TokenType;
         if (parsed?.access && parsed?.refresh) {
@@ -81,6 +85,8 @@ export async function hydrateTokens(): Promise<TokenType | null> {
     Logger.error('SECURE_STORE_READ_ERROR', 'Failed to read auth tokens from secure storage', error);
   }
 
-  memoryTokens = null;
-  return null;
+  if (version === sessionVersion) {
+    memoryTokens = null;
+  }
+  return memoryTokens;
 }

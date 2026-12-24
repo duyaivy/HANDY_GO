@@ -2,12 +2,12 @@ import type { AuthSessionData, AuthUser, LoginPayload, VerifyOtpPayload } from '
 import { create } from 'zustand';
 import { StorageKeys } from '@/constants/storage-keys';
 import { chatSocket } from '@/features/chat/chat-socket';
-import { walletQueryKeys } from '@/features/wallet/hooks/wallet-query-keys';
 import { queryClient } from '@/lib/api/query-client';
 import { getToken, hydrateTokens, removeToken, setToken } from '@/lib/auth/utils';
 import { storage } from '@/lib/storage';
 import { createSelectors } from '@/lib/utils';
 import { setOnUnauthorizedCallback } from '@/services/api/api-client';
+import { ApiError } from '@/services/api/api-error';
 import { AuthApi } from '@/services/auth/auth-api';
 import { cleanupNotificationsBeforeLogout } from '@/services/notifications/logout-hook';
 
@@ -116,13 +116,35 @@ type AuthState = {
   login: (payload: LoginPayload) => Promise<AuthSessionData>;
   verifyOtp: (payload: VerifyOtpPayload) => Promise<AuthSessionData>;
   logout: () => Promise<void>;
-  hydrate: () => Promise<void>;
+  hydrate: (isOffline?: boolean) => Promise<void>;
   clearError: () => void;
   setUser: (user: AuthUser | null) => void;
   setActiveMode: (mode: AppMode) => void;
   setGuestRole: (role: AppMode | null) => void;
   switchRole: () => void;
 };
+
+let authAttempt = 0;
+let hydration: Promise<void> | undefined;
+
+const privateQueries = { predicate: ({ queryKey }: { queryKey: readonly unknown[] }) => queryKey[0] !== 'catalog' };
+
+function clearPrivateSession() {
+  chatSocket.clear();
+  void queryClient.cancelQueries(privateQueries);
+  queryClient.removeQueries(privateQueries);
+  setStoredGuestRole(null);
+  return {
+    user: null,
+    activeMode: null,
+    guestRole: null,
+    isAuthenticated: false,
+    isHydrated: true,
+    isLoading: false,
+    error: null,
+    hydrationError: null,
+  };
+}
 
 const _useAuthStore = create<AuthState>((set, get) => ({
   user: null,
@@ -181,6 +203,7 @@ const _useAuthStore = create<AuthState>((set, get) => ({
   },
 
   login: async (payload: LoginPayload) => {
+    authAttempt++;
     set({ isLoading: true, error: null });
     try {
       const response = await AuthApi.login(payload);
@@ -201,6 +224,7 @@ const _useAuthStore = create<AuthState>((set, get) => ({
         user: session.user,
         activeMode,
         isAuthenticated: true,
+        isHydrated: true,
         isLoading: false,
         error: null,
         hydrationError: null,
@@ -225,6 +249,7 @@ const _useAuthStore = create<AuthState>((set, get) => ({
   },
 
   verifyOtp: async (payload: VerifyOtpPayload) => {
+    authAttempt++;
     set({ isLoading: true, error: null });
     try {
       const response = await AuthApi.verifyOtp(payload);
@@ -245,6 +270,7 @@ const _useAuthStore = create<AuthState>((set, get) => ({
         user: session.user,
         activeMode,
         isAuthenticated: true,
+        isHydrated: true,
         isLoading: false,
         error: null,
         hydrationError: null,
@@ -269,6 +295,7 @@ const _useAuthStore = create<AuthState>((set, get) => ({
   },
 
   logout: async () => {
+    authAttempt++;
     chatSocket.clear();
     set({ isLoading: true });
     try {
@@ -279,159 +306,73 @@ const _useAuthStore = create<AuthState>((set, get) => ({
       }
     }
     finally {
-      await queryClient.cancelQueries({ queryKey: ['chat'] });
-      queryClient.removeQueries({ queryKey: ['chat'] });
-      await queryClient.cancelQueries({ queryKey: ['notifications'] });
-      queryClient.removeQueries({ queryKey: ['notifications'] });
-      queryClient.removeQueries({ queryKey: ['user-profile'] });
-      await queryClient.cancelQueries({ queryKey: walletQueryKeys.all });
-      queryClient.removeQueries({ queryKey: walletQueryKeys.all });
-      await queryClient.cancelQueries({ queryKey: ['worker-my-service-registrations'] });
-      queryClient.removeQueries({ queryKey: ['worker-my-service-registrations'] });
-      await queryClient.cancelQueries({ queryKey: ['worker-skills-orders'] });
-      queryClient.removeQueries({ queryKey: ['worker-skills-orders'] });
-      await queryClient.cancelQueries({ queryKey: ['worker-public-profile'] });
-      queryClient.removeQueries({ queryKey: ['worker-public-profile'] });
-      await queryClient.cancelQueries({ queryKey: ['worker-public-profile-services'] });
-      queryClient.removeQueries({ queryKey: ['worker-public-profile-services'] });
       await removeToken();
-      setStoredGuestRole(null);
-      set({
-        user: null,
-        activeMode: null,
-        guestRole: null,
-        isAuthenticated: false,
-        isLoading: false,
-        error: null,
-        hydrationError: null,
-      });
+      set(clearPrivateSession());
     }
   },
 
-  hydrate: async () => {
-    const guestRole = getStoredGuestRole();
-    try {
-      const tokens = await hydrateTokens();
-      if (!tokens) {
-        set({ isHydrated: true, isAuthenticated: false, user: null, activeMode: null, guestRole, hydrationError: null });
+  hydrate: (isOffline = false) => {
+    if (hydration) {
+      return hydration;
+    }
+    const attempt = authAttempt;
+    hydration = (async () => {
+      const tokens = getToken() ?? await hydrateTokens();
+      if (attempt !== authAttempt) {
+        return;
+      }
+      if (!tokens || isOffline) {
+        set({
+          isHydrated: true,
+          isAuthenticated: false,
+          user: null,
+          activeMode: null,
+          hydrationError: tokens ? 'NETWORK_ERROR' : null,
+        });
         return;
       }
 
-      // Fetch user profile; api-client will automatically refresh access token if needed
       try {
-        const meResponse = await AuthApi.getMe();
-        const activeMode = resolveActiveMode(meResponse.data);
+        // The API client refreshes an expired access token on a 401.
+        const { data: user } = await AuthApi.getMe();
+        if (attempt !== authAttempt) {
+          return;
+        }
+        const activeMode = resolveActiveMode(user);
         if (activeMode) {
-          setStoredActiveMode(meResponse.data.id, activeMode);
+          setStoredActiveMode(user.id, activeMode);
+        }
+        set({ user, activeMode, isAuthenticated: true, isHydrated: true, hydrationError: null });
+      }
+      catch (error) {
+        if (attempt !== authAttempt) {
+          return;
+        }
+        if (error instanceof ApiError && (error.statusCode === 401 || error.statusCode === 403)) {
+          // removeToken clears the in-memory credentials before its first await.
+          const removal = removeToken();
+          set(clearPrivateSession());
+          await removal;
+          return;
         }
         set({
-          user: meResponse.data,
-          activeMode,
-          isAuthenticated: true,
+          user: null,
+          activeMode: null,
+          isAuthenticated: false,
           isHydrated: true,
-          hydrationError: null,
+          hydrationError: 'NETWORK_ERROR',
         });
       }
-      catch (apiErr: any) {
-        const latestTokens = getToken() || tokens;
-        if (latestTokens?.refresh) {
-          try {
-            const refreshRes = await AuthApi.refresh(latestTokens.refresh);
-            const newTokens = refreshRes.data;
-            await setToken({
-              access: newTokens.accessToken,
-              refresh: newTokens.refreshToken,
-            });
-
-            const retryMeResponse = await AuthApi.getMe();
-            const activeMode = resolveActiveMode(retryMeResponse.data);
-            if (activeMode) {
-              setStoredActiveMode(retryMeResponse.data.id, activeMode);
-            }
-            set({
-              user: retryMeResponse.data,
-              activeMode,
-              isAuthenticated: true,
-              isHydrated: true,
-              hydrationError: null,
-            });
-            return;
-          }
-          catch (refreshErr: any) {
-            const isAuthRejection
-              = refreshErr?.statusCode === 400
-                || refreshErr?.statusCode === 401
-                || refreshErr?.statusCode === 403
-                || refreshErr?.statusCode === 422
-                || refreshErr?.code === 'INVALID_REFRESH_TOKEN'
-                || refreshErr?.code === 'VALIDATION_ERROR'
-                || refreshErr?.message?.includes('Unauthorized')
-                || refreshErr?.message?.includes('Refresh failed');
-
-            if (isAuthRejection) {
-              await removeToken();
-              set({
-                user: null,
-                activeMode: null,
-                isAuthenticated: false,
-                isHydrated: true,
-                hydrationError: null,
-              });
-              return;
-            }
-          }
-        }
-
-        const isAuthError
-          = apiErr?.statusCode === 400
-            || apiErr?.statusCode === 401
-            || apiErr?.statusCode === 403
-            || apiErr?.statusCode === 422
-            || apiErr?.code === 'INVALID_REFRESH_TOKEN'
-            || apiErr?.code === 'VALIDATION_ERROR'
-            || apiErr?.message?.includes('Unauthorized');
-
-        if (isAuthError) {
-          await removeToken();
-          set({
-            user: null,
-            activeMode: null,
-            isAuthenticated: false,
-            isHydrated: true,
-            hydrationError: null,
-          });
-        }
-        else {
-          // Network error or server downtime: preserve tokens and record hydrationError
-          set({
-            user: null,
-            activeMode: null,
-            isAuthenticated: false,
-            isHydrated: true,
-            hydrationError: 'NETWORK_ERROR',
-          });
-        }
-      }
-    }
-    catch {
-      await removeToken();
-      set({
-        user: null,
-        activeMode: null,
-        isAuthenticated: false,
-        isHydrated: true,
-        hydrationError: null,
-      });
-    }
+    })().finally(() => {
+      hydration = undefined;
+    });
+    return hydration;
   },
 }));
 
 setOnUnauthorizedCallback(() => {
-  _useAuthStore.setState({
-    user: null,
-    activeMode: null,
-    isAuthenticated: false,
-  });
+  authAttempt++;
+  _useAuthStore.setState(clearPrivateSession());
 });
 
 export const useAuthStore = createSelectors(_useAuthStore);
