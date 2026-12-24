@@ -5,7 +5,7 @@ import { queryClient } from '@/lib/api/query-client';
 import { cleanup, render, screen } from '@/lib/test-utils';
 import { ApiError } from '@/services/api/api-error';
 import { AuthApi } from '@/services/auth/auth-api';
-import { useAuthStore } from '@/stores/use-auth-store';
+import { expireOfflineBookingAccess, useAuthStore } from '@/stores/use-auth-store';
 import { RoleGuard } from '../role-guard';
 import { getToken, removeToken, setToken } from '../utils';
 
@@ -33,6 +33,7 @@ afterEach(async () => {
     isAuthenticated: false,
     isHydrated: false,
     hydrationError: null,
+    offlineCustomerId: null,
   });
 });
 
@@ -79,6 +80,32 @@ describe('secure Token Storage & Auth Store', () => {
     expect(useAuthStore.getState().hydrationError).toBeNull();
     expect(getToken()).toBeNull();
     expect(queryClient.getQueryData(walletQueryKeys.me())).toBeUndefined();
+  });
+
+  it('grants offline booking access for 24 hours only in Customer mode', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+    try {
+      await setToken({ access: 'booking-access', refresh: 'booking-refresh' });
+      jest.spyOn(AuthApi, 'getMe').mockResolvedValue({
+        statusCode: 200,
+        message: 'OK',
+        data: { id: 'booking-customer', phone: '', email: '', roles: ['Customer', 'Worker'], permissions: [] },
+      });
+      await useAuthStore.getState().hydrate();
+      await useAuthStore.getState().hydrate(true);
+      expect(useAuthStore.getState().offlineCustomerId).toBe('booking-customer');
+      expect(useAuthStore.getState().isAuthenticated).toBe(false);
+      now.mockReturnValue(1_800_000_000_000 + 24 * 60 * 60 * 1000);
+      expireOfflineBookingAccess();
+      expect(useAuthStore.getState().offlineCustomerId).toBeNull();
+      await useAuthStore.getState().hydrate();
+      useAuthStore.getState().setActiveMode('Worker');
+      await useAuthStore.getState().hydrate(true);
+      expect(useAuthStore.getState().offlineCustomerId).toBeNull();
+    }
+    finally {
+      now.mockRestore();
+    }
   });
 
   it('keeps the token on a timeout and verifies it once the server is reachable', async () => {

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Alert } from 'react-native';
 import { useCatalog } from '@/features/catalog/hooks/use-catalog';
-import { useBookingDraftStore } from '@/features/orders/stores/use-booking-draft-store';
+import { setBookingDraftAccount, useBookingDraftStore } from '@/features/orders/stores/use-booking-draft-store';
 import { cleanup, fireEvent, render, screen, waitFor } from '@/lib/test-utils';
 import { useAuthStore } from '@/stores/use-auth-store';
 
@@ -41,12 +41,20 @@ jest.mock('expo-router', () => ({
   useLocalSearchParams: jest.fn(() => mockParams),
 }));
 
+jest.mock('expo-file-system', () => require('../../../../__mocks__/booking-draft-files'));
 jest.mock('@/features/catalog/hooks/use-catalog');
+jest.mock('@/stores/use-auth-store', () => ({
+  ...jest.requireActual('@/stores/use-auth-store'),
+  verifyBookingCustomer: jest.fn().mockResolvedValue(true),
+}));
+jest.mock('@/features/catalog/api/catalog.api', () => ({
+  CatalogApi: { getServiceById: jest.fn(async id => ({ data: { id, isActive: true } })) },
+}));
 
 jest.mock('@/features/orders/api/orders.api', () => ({
   OrdersApi: {
-    createRequest: jest.fn().mockResolvedValue({ data: { id: 'req-001' } }),
-    publishRequest: jest.fn().mockResolvedValue({ success: true }),
+    createRequest: jest.fn().mockResolvedValue({ data: { id: 'req-001', aiRefPriceMin: 150000, aiRefPriceMax: 350000 } }),
+    publishRequest: jest.fn().mockResolvedValue({ data: { id: 'req-001', status: 'open_for_bidding' } }),
     getMyRequests: jest.fn().mockResolvedValue({ data: [] }),
     createProposal: jest.fn().mockResolvedValue({ success: true }),
   },
@@ -59,8 +67,9 @@ beforeEach(() => {
   useBookingDraftStore.getState().resetDraft();
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  await setBookingDraftAccount(null, 'customer-flow-test');
   useAuthStore.setState(initialAuthState, true);
   useBookingDraftStore.getState().resetDraft();
   jest.restoreAllMocks();
@@ -173,6 +182,7 @@ describe('customer Skeleton & Route Flow', () => {
 
   describe('customerBookingScreen (booking/index)', () => {
     it('renders booking placeholder frame with service id parameter and development notice', () => {
+      useAuthStore.setState({ isAuthenticated: true });
       mockParams = { serviceId: 'srv-01' };
       render(<CustomerBookingScreen />);
 
@@ -200,6 +210,7 @@ describe('customer Skeleton & Route Flow', () => {
 
     it('navigates to select address when pressing Next button as authenticated user', () => {
       useAuthStore.setState({ isAuthenticated: true });
+      mockParams = { serviceId: 'srv-01' };
       render(<CustomerBookingScreen />);
 
       const nextBtn = screen.getByTestId('booking-next-btn');
@@ -265,7 +276,13 @@ describe('customer Skeleton & Route Flow', () => {
 
   describe('customerBookingSummaryScreen (booking/summary)', () => {
     it('renders booking summary skeleton and navigates to radar on start finding', async () => {
-      useBookingDraftStore.getState().setService('b1026b8e-dd6c-478b-aeab-1afb582bcfd0', 'Sửa ống nước');
+      useAuthStore.setState({ isAuthenticated: true });
+      setBookingDraftAccount('customer-flow-test');
+      await waitFor(() => expect(useBookingDraftStore.getState().storageStatus).toBe('ready'));
+      const draft = useBookingDraftStore.getState();
+      draft.setService('b1026b8e-dd6c-478b-aeab-1afb582bcfd0', 'Sửa ống nước');
+      draft.setAddress('Địa chỉ đã xác minh', 16.0748, 108.1499);
+      draft.setScheduledAt('2099-12-25T09:00:00.000Z');
       render(<CustomerBookingSummaryScreen />);
 
       expect(screen.getByText('Tóm tắt đơn đặt việc')).toBeOnTheScreen();

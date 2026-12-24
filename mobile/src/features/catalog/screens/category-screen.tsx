@@ -32,7 +32,7 @@ type CategoryWithServices = {
 
 export function CategoryScreen({ readOnly = false }: { readOnly?: boolean }) {
   const router = useRouter();
-  const searchParams = useLocalSearchParams<{ q?: string }>();
+  const searchParams = useLocalSearchParams<{ q?: string; replaceBookingService?: string }>();
   const initialQuery = typeof searchParams.q === 'string' ? searchParams.q : '';
 
   const [searchQuery, setSearchQuery] = React.useState(initialQuery);
@@ -59,8 +59,9 @@ export function CategoryScreen({ readOnly = false }: { readOnly?: boolean }) {
   }, [searchQuery]);
 
   const isAuthenticated = useAuthStore.use.isAuthenticated();
+  const offlineCustomerId = useAuthStore.use.offlineCustomerId?.();
   const catalog = useCatalog();
-  const canBook = !readOnly && isAuthenticated;
+  const canBook = !readOnly && (isAuthenticated || Boolean(offlineCustomerId));
   const categories = catalog.data?.categories ?? EMPTY_CATEGORIES;
   const allServices = catalog.data?.services ?? EMPTY_SERVICES;
 
@@ -121,8 +122,8 @@ export function CategoryScreen({ readOnly = false }: { readOnly?: boolean }) {
 
   const handleServiceSelect = React.useCallback((_: string, service: ServiceResponseDto) => {
     const category = categories.find(category => category.id === service.categoryId);
-    router.push(startCatalogBooking(service, category));
-  }, [categories, router]);
+    startCatalogBooking(router, service, { category, replaceService: searchParams.replaceBookingService === '1' });
+  }, [categories, router, searchParams.replaceBookingService]);
 
   const renderItem = React.useCallback(
     ({ item }: { item: CategoryWithServices }) => (

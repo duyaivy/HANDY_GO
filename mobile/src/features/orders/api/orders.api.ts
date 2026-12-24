@@ -21,11 +21,11 @@ import { ApiClient } from '@/services/api/api-client';
 
 function createFormImageFile(uri: string, name: string): Blob {
   const extension = uri.match(/\.([a-z0-9]+)(?:[?#]|$)/i)?.[1]?.toLowerCase();
-  const isPng = extension === 'png';
+  const format = extension === 'png' || extension === 'webp' ? extension : 'jpeg';
   return {
     uri,
-    name: `${name}.${isPng ? 'png' : 'jpg'}`,
-    type: isPng ? 'image/png' : 'image/jpeg',
+    name: `${name}.${format === 'jpeg' ? 'jpg' : format}`,
+    type: `image/${format}`,
   } as unknown as Blob;
 }
 
@@ -44,23 +44,27 @@ export const OrdersApi = {
     );
   },
 
-  createRequest: async (payload: CreateServiceRequestPayload) => {
+  createRequest: async (payload: CreateServiceRequestPayload, signal?: AbortSignal) => {
     return ApiClient.post<{ statusCode: number; message: string; data: ServiceRequest }>(
       '/service-requests',
       payload,
+      signal ? { signal } : undefined,
     );
   },
 
-  updateRequest: async (id: string, payload: UpdateServiceRequestPayload) => {
+  updateRequest: async (id: string, payload: UpdateServiceRequestPayload, signal?: AbortSignal) => {
     return ApiClient.patch<{ statusCode: number; message: string; data: ServiceRequest }>(
       `/service-requests/${id}`,
       payload,
+      signal ? { signal } : undefined,
     );
   },
 
-  publishRequest: async (id: string) => {
+  publishRequest: async (id: string, signal?: AbortSignal) => {
     return ApiClient.post<{ statusCode: number; message: string; data: ServiceRequest }>(
       `/service-requests/${id}/publish`,
+      undefined,
+      signal ? { signal } : undefined,
     );
   },
 
