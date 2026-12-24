@@ -70,6 +70,9 @@ export type ServiceRequest = {
   aiRefPriceMin?: number | string | null;
   aiRefPriceMax?: number | string | null;
   minimumBidPriceSnapshot?: number | string | null;
+  inspectionPolicyVersion?: string | null;
+  inspectionFee?: string | null;
+  minimumAllowedPrice?: string | null;
   addressText?: string | null;
   latitude?: number | null;
   longitude?: number | null;
@@ -128,6 +131,48 @@ export type OrderStatusHistoryItem = {
   createdAt: string;
 };
 
+export type InspectionDecision = 'accept_original' | 'accept_extra_cost' | 'reject_repair';
+export type InspectionPhoto = { publicId: string; uploadReceipt: string };
+export type InspectionBreakdown = {
+  paidAmount: string;
+  priorRefundAmount: string;
+  refundAmount: string;
+  inspectionGross: string;
+  platformFee: string;
+  workerEarning: string;
+};
+export type InspectionReport = {
+  reportId: string;
+  submittedAt: string;
+  decisionDeadlineAt: string;
+  actualCondition: string;
+  recommendation: 'retain_price' | 'additional_cost';
+  extraCostId: string | null;
+  photos: { id: string; mediaUrl: string }[];
+  decision: InspectionDecision | null;
+  decisionId: string | null;
+  decidedAt: string | null;
+  decisionResumedAt?: string | null;
+};
+export type InspectionTerms = {
+  inspectionFeeSnapshot: string;
+  policyVersion: string;
+};
+export type SubmitInspectionPayload = {
+  clientReportId: string;
+  actualCondition: string;
+  arrivalConfirmed: true;
+  photos: InspectionPhoto[];
+  recommendation: InspectionReport['recommendation'];
+  extraCost?: { itemName: string; amount: number; reason: string };
+};
+export type DecideInspectionPayload = {
+  reportId: string;
+  requestId: string;
+  decision: InspectionDecision;
+  inspectionPerformed?: true;
+};
+
 export type Order = {
   id: string;
   orderCode: string;
@@ -137,6 +182,18 @@ export type Order = {
   workerUserId: string;
   serviceId?: string | null;
   agreedPrice: number | string;
+  inspectionFeeSnapshot?: string | null;
+  inspectionPolicyVersion?: string | null;
+  inspectionAcknowledgedAt?: string | null;
+  inspection?: InspectionReport | null;
+  extraCosts?: { id: string; itemName: string; reason: string; amount: string; status: string; paymentState: PaymentState }[];
+  canStartRepair?: boolean;
+  inspectionResolutionId?: string | null;
+  inspectionDisposition?: 'valid_inspection_fee' | 'no_inspection_fee' | null;
+  inspectionAppealDeadlineAt?: string | null;
+  inspectionAppealResolvedAt?: string | null;
+  inspectionFinancialStatus?: 'pending' | 'completed' | null;
+  inspectionFinancialBreakdown?: InspectionBreakdown | null;
   agreedScope: string;
   addressText: string;
   latitude?: number | null;

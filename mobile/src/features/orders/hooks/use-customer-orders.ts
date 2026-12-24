@@ -222,6 +222,9 @@ export function useCustomerOrderDetail(orderId?: string) {
       if (!data) {
         return 3000;
       }
+      if (data.inspectionFinancialStatus === 'pending') {
+        return 5000;
+      }
       if (data.status === 'disputed') {
         return 8000;
       }

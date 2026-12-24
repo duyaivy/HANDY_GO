@@ -8,6 +8,7 @@ export function RequestPricingStatus({ pricing }: { pricing: ReturnType<typeof u
   return (
     <View>
       {pricing.minimum !== null && <Text>{`Giá báo tối thiểu ${formatPointsToVND(pricing.minimum)}`}</Text>}
+      {pricing.inspectionFee != null ? <Text>{`Phí khảo sát đã gồm trong giá báo: ${formatPointsToVND(pricing.inspectionFee)}`}</Text> : null}
       {!pricing.canSubmit && (
         pricing.status === 'loading'
           ? <Text>Đang kiểm tra giá của yêu cầu…</Text>

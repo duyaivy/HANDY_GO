@@ -36,6 +36,7 @@ import {
   OrderStatusStepper,
   OrderWorkerCard,
 } from '../../components';
+import { OrderInspectionPanel } from '../../components/order-inspection-panel';
 import { useCustomerOrderDetail } from '../../hooks/use-customer-orders';
 import { canCreateOrderReview, useOrderReview } from '../../hooks/use-order-review';
 import { getCancelErrorMessage } from '../../utils/cancel-error-message';
@@ -531,6 +532,7 @@ export function CustomerOrderDetailScreen({
           </View>
         )}
 
+        {order?.inspectionPolicyVersion ? <OrderInspectionPanel key={order.id} order={order} role="customer" paymentId={payment?.id} onRefresh={refetch} onDispute={handleOpenDispute} /> : null}
         {/* 1. Hero Status Banner & Stepper */}
         <OrderStatusStepper
           status={currentStatus}
@@ -962,6 +964,13 @@ export function CustomerOrderDetailScreen({
                   ? 'Thanh toán trước bằng Ví HandyGo. Số tiền sẽ được giữ an toàn cho đến khi bạn nghiệm thu.'
                   : undefined
               }
+              inspectionTerms={isUpfrontPayableStatus && order.inspectionFeeSnapshot != null && order.inspectionPolicyVersion
+                ? {
+                    inspectionFeeSnapshot: order.inspectionFeeSnapshot,
+                    policyVersion: order.inspectionPolicyVersion,
+                  }
+                : undefined}
+              onInspectionTermsChanged={() => { void refetch(); }}
               needsConfirmation={currentStatus === 'awaiting_customer_confirmation'}
               onConfirmCompletion={confirmCompletion}
               onResult={handlePaymentResult}
