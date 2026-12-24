@@ -115,6 +115,7 @@ export function CustomerGuestOverview({ publicOnly = false }: { publicOnly?: boo
           <>
             <ContinueBooking />
             <Button label="Xem đơn đã lưu" onPress={() => router.push(RouteNames.CUSTOMER_ORDERS as any)} />
+            <Button label="Xem trò chuyện đã lưu" onPress={() => router.push(RouteNames.CUSTOMER_CHAT)} />
           </>
         )}
         {!publicOnly && !offlineCustomerId && (

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Text } from 'react-native';
+import { useChatReadStore } from '@/features/chat/chat-read-store';
 import { walletQueryKeys } from '@/features/wallet/hooks/wallet-query-keys';
 import { queryClient } from '@/lib/api/query-client';
 import { cleanup, render, screen } from '@/lib/test-utils';
@@ -96,16 +97,19 @@ describe('secure Token Storage & Auth Store', () => {
       await useAuthStore.getState().hydrate(true);
       expect(useAuthStore.getState().offlineCustomerId).toBe('booking-customer');
       expect(useAuthStore.getState().isAuthenticated).toBe(false);
+      expect(useChatReadStore.getState().scope?.userId).toBe('booking-customer');
       now.mockReturnValue(1_800_000_000_000 + 24 * 60 * 60 * 1000);
       expireOfflineReadAccess();
       expect(useAuthStore.getState().offlineCustomerId).toBeNull();
+      expect(useChatReadStore.getState().scope).toBeNull();
       await useAuthStore.getState().hydrate();
       useAuthStore.getState().setActiveMode('Worker');
       await useAuthStore.getState().hydrate(true);
       expect(useAuthStore.getState().offlineCustomerId).toBeNull();
       expect(useAuthStore.getState().offlineWorkerId).toBe('booking-customer');
+      expect(useChatReadStore.getState().scope?.userId).toBe('booking-customer');
       render(
-        <RoleGuard allowedRoles={['Worker']} offlineOrderRole="Worker">
+        <RoleGuard allowedRoles={['Worker']} offlineReadRole="Worker">
           <Text>Đơn đã lưu của thợ</Text>
         </RoleGuard>,
       );
@@ -144,6 +148,7 @@ describe('secure Token Storage & Auth Store', () => {
     await setToken({ access: 'access', refresh: 'refresh' });
     useAuthStore.setState({
       isAuthenticated: true,
+      isHydrated: true,
       user: {
         id: 'u1',
         phone: '0912345678',
@@ -162,6 +167,7 @@ describe('secure Token Storage & Auth Store', () => {
 
     expect(useAuthStore.getState().isAuthenticated).toBe(false);
     expect(useAuthStore.getState().user).toBeNull();
+    expect(useChatReadStore.getState().scope).toBeNull();
     expect(getToken()).toBeNull();
     expect(queryClient.getQueryData(walletQueryKeys.me())).toBeUndefined();
     expect(queryClient.getQueryData(walletQueryKeys.topupDetail('topup-1'))).toBeUndefined();

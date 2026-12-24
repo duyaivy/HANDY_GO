@@ -10,16 +10,16 @@ const secureStoreOptions = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_
 const pendingRemoval = new Map<string, Promise<void>>();
 const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 
-async function accountKey(namespace: string, userId: string) {
+export async function privateAccountKey(namespace: string, userId: string) {
   const scope = `${resolveApiBaseUrl().replace(/\/+$/, '')}\n${userId}`;
   return `${namespace}.${await digestStringAsync(CryptoDigestAlgorithm.SHA256, scope)}`;
 }
 
-function accountDirectory(key: string) {
+export function privateAccountDirectory(key: string) {
   return new Directory(Paths.document, 'booking-drafts', key);
 }
 
-function prepareRoot() {
+export function preparePrivateAccountRoot() {
   const module = requireOptionalNativeModule<{ prepareDirectory: () => void }>('BookingDraftFiles');
   if (!module) {
     throw new Error('Private account file protection is unavailable.');
@@ -28,13 +28,13 @@ function prepareRoot() {
 }
 
 export async function openPrivateAccountStorage(namespace: 'booking' | 'orders', userId: string, isCurrent: () => boolean) {
-  const key = await accountKey(namespace, userId);
+  const key = await privateAccountKey(namespace, userId);
   await pendingRemoval.get(`${namespace}:${userId}`);
   if (!isCurrent()) {
     return;
   }
-  prepareRoot();
-  const directory = accountDirectory(key);
+  preparePrivateAccountRoot();
+  const directory = privateAccountDirectory(key);
   const metadata = new Directory(directory, 'metadata');
   const stored = SecureStore.getItem(key, secureStoreOptions);
   const credentials = stored
@@ -66,9 +66,9 @@ export function removePrivateAccountStorage(namespace: 'booking' | 'orders', use
     return pending;
   }
   const removal = (async () => {
-    const key = await accountKey(namespace, userId);
+    const key = await privateAccountKey(namespace, userId);
     try {
-      const directory = accountDirectory(key);
+      const directory = privateAccountDirectory(key);
       if (directory.exists) {
         directory.delete();
       }

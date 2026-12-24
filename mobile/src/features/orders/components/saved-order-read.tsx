@@ -112,6 +112,9 @@ export function SavedOrderList({
           variant="outline"
           onPress={() => history ? router.replace(listRoute) : router.push(historyRoute)}
         />
+        {role === 'worker' && (
+          <Button label="Xem trò chuyện đã lưu" variant="outline" onPress={() => router.push(RouteNames.WORKER_CHAT)} />
+        )}
         <TextInput
           accessibilityLabel="Tìm trong dữ liệu đã lưu"
           placeholder="Tìm theo mã hoặc tên dịch vụ"
