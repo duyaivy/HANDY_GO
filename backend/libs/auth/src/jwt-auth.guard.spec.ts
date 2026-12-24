@@ -54,7 +54,7 @@ describe('JwtAuthGuard Session Revocation Enforcement (HG-100 Task 3)', () => {
     const checker: SessionStatusChecker = {
       isSessionActive: vi
         .fn()
-        .mockResolvedValue({ active: true, source: 'redis_cache' }),
+        .mockResolvedValue({ active: true, source: 'authority' }),
     };
 
     const guard = new JwtAuthGuard(reflector, verifier, checker);

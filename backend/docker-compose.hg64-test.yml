@@ -131,6 +131,16 @@ services:
       redis: { condition: service_healthy }
     healthcheck: *http-health
 
+  auth-session-stub:
+    <<: *app
+    command: [node, apps/tracking-service/test/hg64-auth-session-stub.mjs]
+    environment:
+      <<: *app-env
+      PORT: '3001'
+    depends_on:
+      redis: { condition: service_healthy }
+    healthcheck: *http-health
+
   api-gateway:
     <<: *app
     command: [node, dist/apps/api-gateway/main.js]
@@ -138,7 +148,7 @@ services:
       <<: *app-env
       PORT: '3000'
       JWT_PUBLIC_KEY_PATH: /run/keys/jwt-public.pem
-      AUTH_SERVICE_URL: http://order-service:3004
+      AUTH_SERVICE_URL: http://auth-session-stub:3001
       USER_TRUST_SERVICE_URL: http://order-service:3004
       CATALOG_SERVICE_URL: http://catalog-service:3003
       ORDER_SERVICE_URL: http://order-service:3004
@@ -154,6 +164,7 @@ services:
     ports: ['3300:3000']
     depends_on:
       redis: { condition: service_healthy }
+      auth-session-stub: { condition: service_healthy }
       order-service: { condition: service_healthy }
       tracking-service: { condition: service_healthy }
     healthcheck: *http-health

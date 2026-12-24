@@ -66,7 +66,7 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
     const accountId = randomUUID();
     const sid = randomUUID();
     await redis.set(
-      `auth:session:active:${sid}`,
+      `hg64:test:session:${sid}`,
       JSON.stringify({
         accountId,
         userId,

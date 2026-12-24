@@ -69,69 +69,84 @@ interface StoredSession {
   };
 }
 
-function createSharedMemoryRedis() {
+function createSharedMemoryRedisHub() {
   const store = new Map<string, { value: unknown; expiresAtMs?: number }>();
-  const reconnectListeners = new Set<
-    (info?: { isInitialConnect?: boolean }) => void
-  >();
-  let failAll = false;
 
-  const cache: SessionCacheStore & {
-    store: typeof store;
-    setFailAll: (fail: boolean) => void;
-    emitReconnect: (info?: { isInitialConnect?: boolean }) => void;
-  } = {
+  function createClient() {
+    const reconnectListeners = new Set<
+      (info?: { isInitialConnect?: boolean }) => void
+    >();
+    let fail = false;
+
+    const client: SessionCacheStore & {
+      setFail: (shouldFail: boolean) => void;
+      emitReconnect: (info?: { isInitialConnect?: boolean }) => void;
+    } = {
+      setFail(shouldFail: boolean) {
+        fail = shouldFail;
+      },
+      emitReconnect(info?: { isInitialConnect?: boolean }) {
+        for (const listener of reconnectListeners) {
+          listener(info);
+        }
+      },
+      onReconnect(listener: (info?: { isInitialConnect?: boolean }) => void) {
+        reconnectListeners.add(listener);
+        return () => {
+          reconnectListeners.delete(listener);
+        };
+      },
+      get: vi.fn(async <T>(key: string): Promise<T | null> => {
+        if (fail) throw new Error('ECONNREFUSED');
+        const entry = store.get(key);
+        if (!entry) return null;
+        if (entry.expiresAtMs !== undefined && entry.expiresAtMs <= Date.now()) {
+          store.delete(key);
+          return null;
+        }
+        return entry.value as T;
+      }),
+      set: vi.fn(async (key: string, value: unknown, ttlSeconds?: number) => {
+        if (fail) throw new Error('ECONNREFUSED');
+        store.set(key, {
+          value,
+          expiresAtMs:
+            ttlSeconds && ttlSeconds > 0
+              ? Date.now() + ttlSeconds * 1000
+              : undefined,
+        });
+      }),
+      del: vi.fn(async (key: string | string[]) => {
+        if (fail) throw new Error('ECONNREFUSED');
+        for (const k of Array.isArray(key) ? key : [key]) {
+          store.delete(k);
+        }
+      }),
+    };
+
+    return client;
+  }
+
+  const authWriter = createClient();
+  const gatewayReader = createClient();
+  const downstreamReader = createClient();
+
+  return {
     store,
-    setFailAll(fail: boolean) {
-      failAll = fail;
+    authWriter,
+    gatewayReader,
+    downstreamReader,
+    setFailAll(shouldFail: boolean) {
+      authWriter.setFail(shouldFail);
+      gatewayReader.setFail(shouldFail);
+      downstreamReader.setFail(shouldFail);
     },
-    emitReconnect(info?: { isInitialConnect?: boolean }) {
-      for (const listener of reconnectListeners) {
-        listener(info);
-      }
+    emitReconnectAll(info?: { isInitialConnect?: boolean }) {
+      authWriter.emitReconnect(info);
+      gatewayReader.emitReconnect(info);
+      downstreamReader.emitReconnect(info);
     },
-    onReconnect(listener: (info?: { isInitialConnect?: boolean }) => void) {
-      reconnectListeners.add(listener);
-      return () => {
-        reconnectListeners.delete(listener);
-      };
-    },
-    get: vi.fn(async <T>(key: string): Promise<T | null> => {
-      if (failAll) throw new Error('ECONNREFUSED');
-      const entry = store.get(key);
-      if (!entry) return null;
-      if (entry.expiresAtMs !== undefined && entry.expiresAtMs <= Date.now()) {
-        store.delete(key);
-        return null;
-      }
-      return entry.value as T;
-    }),
-    set: vi.fn(async (key: string, value: unknown, ttlSeconds?: number) => {
-      if (failAll) throw new Error('ECONNREFUSED');
-      store.set(key, {
-        value,
-        expiresAtMs:
-          ttlSeconds && ttlSeconds > 0
-            ? Date.now() + ttlSeconds * 1000
-            : undefined,
-      });
-    }),
-    del: vi.fn(async (key: string | string[]) => {
-      if (failAll) throw new Error('ECONNREFUSED');
-      for (const k of Array.isArray(key) ? key : [key]) {
-        store.delete(k);
-      }
-    }),
-    incrStrict: vi.fn(async (key: string) => {
-      if (failAll) throw new Error('ECONNREFUSED');
-      const entry = store.get(key);
-      const next = (typeof entry?.value === 'number' ? entry.value : 0) + 1;
-      store.set(key, { value: next });
-      return next;
-    }),
   };
-
-  return cache;
 }
 
 @Controller()
@@ -202,7 +217,7 @@ describe('HG-100 Acceptance Suite (Real HTTP Auth -> Gateway & JwtAuthGuard + Sh
   let downstreamApp: INestApplication;
   let authBaseUrl: string;
 
-  let sharedRedis: ReturnType<typeof createSharedMemoryRedis>;
+  let sharedRedis: ReturnType<typeof createSharedMemoryRedisHub>;
   let dbSessions: Map<string, StoredSession>;
   let sessionService: SessionService;
   let authRevocation: SessionRevocationService;
@@ -215,7 +230,7 @@ describe('HG-100 Acceptance Suite (Real HTTP Auth -> Gateway & JwtAuthGuard + Sh
   let mockAccount: any;
 
   beforeAll(async () => {
-    sharedRedis = createSharedMemoryRedis();
+    sharedRedis = createSharedMemoryRedisHub();
     dbSessions = new Map();
     const initialPasswordHash = await bcrypt.hash(OLD_PASSWORD, 4);
 
@@ -344,7 +359,7 @@ describe('HG-100 Acceptance Suite (Real HTTP Auth -> Gateway & JwtAuthGuard + Sh
           provide: UserTrustClient,
           useValue: { confirmUserStatus: vi.fn().mockResolvedValue(undefined) },
         },
-        { provide: SESSION_CACHE_STORE, useValue: sharedRedis },
+        { provide: SESSION_CACHE_STORE, useValue: sharedRedis.authWriter },
         SessionRevocationService,
         SessionService,
       ],
@@ -376,7 +391,7 @@ describe('HG-100 Acceptance Suite (Real HTTP Auth -> Gateway & JwtAuthGuard + Sh
         JwtModule.register({}),
         SessionRevocationModule.forRootAsync({
           useFactory: () => ({
-            cache: sharedRedis,
+            cache: sharedRedis.gatewayReader,
             authority: new HttpSessionStatusAuthority({
               authServiceUrl: authBaseUrl,
               internalSecret: INTERNAL_SECRET,
@@ -416,7 +431,7 @@ describe('HG-100 Acceptance Suite (Real HTTP Auth -> Gateway & JwtAuthGuard + Sh
         JwtModule.register({}),
         SessionRevocationModule.forRootAsync({
           useFactory: () => ({
-            cache: sharedRedis,
+            cache: sharedRedis.downstreamReader,
             authority: new HttpSessionStatusAuthority({
               authServiceUrl: authBaseUrl,
               internalSecret: INTERNAL_SECRET,
@@ -436,9 +451,6 @@ describe('HG-100 Acceptance Suite (Real HTTP Auth -> Gateway & JwtAuthGuard + Sh
   function resetRevocationStateForTestIsolation(svc: SessionRevocationService) {
     (svc as any).pendingSessionInvalidations.clear();
     (svc as any).pendingAccountInvalidations.clear();
-    (svc as any).pendingActiveClears.clear();
-    (svc as any).pendingSyncBarrier = false;
-    (svc as any).localCacheUntrustedUntilMs = 0;
     (svc as any).clearRetryTimer();
   }
 
@@ -467,10 +479,10 @@ describe('HG-100 Acceptance Suite (Real HTTP Auth -> Gateway & JwtAuthGuard + Sh
     '/api/v1/wallets/me',
   ] as const;
 
-  it('TC-01 & TC-06 (cache hit): accepts active session across Admin, KYC, Payment, Wallet and serves repeat requests from Redis cache', async () => {
+  it('TC-01 & TC-06 (authoritative allow + Redis negative tombstone fast-reject): accepts active session across Admin, KYC, Payment, Wallet via authority and fast-rejects revoked sessions from Redis with 0 DB calls', async () => {
     const sessionA = await sessionService.createSession(mockAccount, '127.0.0.1');
 
-    // First call -> cache miss -> real HTTP POST /api/v1/internal/auth/session-status
+    // Active requests are verified authoritatively via real HTTP POST /api/v1/internal/auth/session-status
     const first = await request(gatewayApp.getHttpServer())
       .get('/api/v1/admin/kyc-cases')
       .set('Authorization', `Bearer ${sessionA.accessToken}`);
@@ -478,7 +490,6 @@ describe('HG-100 Acceptance Suite (Real HTTP Auth -> Gateway & JwtAuthGuard + Sh
     expect(first.body.userId).toBe(USER_ID);
     expect(inspectAccessSpy).toHaveBeenCalledTimes(1);
 
-    // Subsequent calls across KYC, Payment, Wallet and direct JwtAuthGuard hit shared Redis cache (0 additional DB calls!)
     for (const path of p1Routes) {
       const res = await request(gatewayApp.getHttpServer())
         .get(path)
@@ -489,8 +500,23 @@ describe('HG-100 Acceptance Suite (Real HTTP Auth -> Gateway & JwtAuthGuard + Sh
       .get('/api/v1/direct/payments/me')
       .set('Authorization', `Bearer ${sessionA.accessToken}`);
     expect(directRes.status).toBe(200);
+    expect(inspectAccessSpy).toHaveBeenCalledTimes(1 + p1Routes.length + 1);
 
-    expect(inspectAccessSpy).toHaveBeenCalledTimes(1);
+    // After logout, Redis tombstone fast-rejects all 4 P1 routes + downstream JwtAuthGuard with 0 additional DB calls
+    await loginFlow.logout({ refreshToken: sessionA.refreshToken });
+    const callsAfterLogout = inspectAccessSpy.mock.calls.length;
+
+    for (const path of p1Routes) {
+      const res = await request(gatewayApp.getHttpServer())
+        .get(path)
+        .set('Authorization', `Bearer ${sessionA.accessToken}`);
+      expect(res.status).toBe(401);
+    }
+    const directAfterLogout = await request(downstreamApp.getHttpServer())
+      .get('/api/v1/direct/payments/me')
+      .set('Authorization', `Bearer ${sessionA.accessToken}`);
+    expect(directAfterLogout.status).toBe(401);
+    expect(inspectAccessSpy).toHaveBeenCalledTimes(callsAfterLogout);
   });
 
   it('TC-02 & TC-06 (logout invalidation): after logout, old access token immediately returns 401 across Admin, KYC, Payment, Wallet & JwtAuthGuard while Device B remains active', async () => {
@@ -673,76 +699,180 @@ describe('HG-100 Acceptance Suite (Real HTTP Auth -> Gateway & JwtAuthGuard + Sh
     expect(failClosedDirect.status).toBe(503);
   });
 
-  it('Revocation is NOT lost when Redis fails during logout and recovers while stale active cache still exists', async () => {
-    const session = await sessionService.createSession(mockAccount, '127.0.0.1');
-    const payload = JSON.parse(
-      Buffer.from(session.accessToken.split('.')[1], 'base64url').toString(),
-    );
-
-    // 1. Warm Redis active cache via Gateway
-    const warmRes = await request(gatewayApp.getHttpServer())
-      .get('/api/v1/wallets/me')
-      .set('Authorization', `Bearer ${session.accessToken}`);
-    expect(warmRes.status).toBe(200);
-    expect(sharedRedis.store.has(`auth:session:active:${payload.sid}`)).toBe(true);
-
-    // 2. Redis goes down during logout (stale active key remains in Redis memory)
-    sharedRedis.setFailAll(true);
-    await loginFlow.logout({ refreshToken: session.refreshToken });
-    expect(sharedRedis.store.has(`auth:session:active:${payload.sid}`)).toBe(true);
-
-    // 3. Redis recovers and emits reconnect -> auth-service replays pending invalidation + sync barrier
-    sharedRedis.setFailAll(false);
-    sharedRedis.emitReconnect({ isInitialConnect: false });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    // 4. Both Gateway and direct downstream JwtAuthGuard reject the revoked session with 401
-    const gwAfterRecovery = await request(gatewayApp.getHttpServer())
-      .get('/api/v1/wallets/me')
-      .set('Authorization', `Bearer ${session.accessToken}`);
-    expect(gwAfterRecovery.status).toBe(401);
-
-    const directAfterRecovery = await request(downstreamApp.getHttpServer())
-      .get('/api/v1/direct/payments/me')
-      .set('Authorization', `Bearer ${session.accessToken}`);
-    expect(directAfterRecovery.status).toBe(401);
-  });
-
-  it('Recovery race: Gateway rejects revoked session with 401 immediately after Redis recovers even BEFORE auth-service finishes replaying', async () => {
-    const sessionA = await sessionService.createSession(mockAccount, '127.0.0.1');
-    const sessionB = await sessionService.createSession(mockAccount, '127.0.0.1');
+  it('Asymmetric writer-only Redis failure (logout): healthy Gateway & JwtAuthGuard reject revoked session with 401 immediately BEFORE replay, while Device B remains active, and fast-reject via Redis AFTER replay', async () => {
+    const deviceA = await sessionService.createSession(mockAccount, '127.0.0.1', 'Device-A');
+    const deviceB = await sessionService.createSession(mockAccount, '127.0.0.1', 'Device-B');
     const payloadA = JSON.parse(
-      Buffer.from(sessionA.accessToken.split('.')[1], 'base64url').toString(),
+      Buffer.from(deviceA.accessToken.split('.')[1], 'base64url').toString(),
     );
 
-    // 1. Warm Redis active cache for sessionA via Gateway
-    const warmRes = await request(gatewayApp.getHttpServer())
-      .get('/api/v1/wallets/me')
-      .set('Authorization', `Bearer ${sessionA.accessToken}`);
-    expect(warmRes.status).toBe(200);
-    expect(sharedRedis.store.has(`auth:session:active:${payloadA.sid}`)).toBe(true);
+    // Seed a legacy stale active key in Redis to verify readers NEVER trust positive cache
+    sharedRedis.store.set(`auth:session:active:${payloadA.sid}`, {
+      value: {
+        accountId: payloadA.sub,
+        userId: payloadA.userId,
+        createdAtMs: Date.now() - 5_000,
+        expiresAtMs: Date.now() + 300_000,
+      },
+    });
 
-    // 2. Redis fails: Gateway observes a read failure on sessionB while sessionA logs out on auth-service
-    sharedRedis.setFailAll(true);
+    // 1. Both devices active before logout
     expect(
       (
         await request(gatewayApp.getHttpServer())
           .get('/api/v1/wallets/me')
-          .set('Authorization', `Bearer ${sessionB.accessToken}`)
+          .set('Authorization', `Bearer ${deviceA.accessToken}`)
       ).status,
     ).toBe(200);
-    await loginFlow.logout({ refreshToken: sessionA.refreshToken });
+    expect(
+      (
+        await request(gatewayApp.getHttpServer())
+          .get('/api/v1/wallets/me')
+          .set('Authorization', `Bearer ${deviceB.accessToken}`)
+      ).status,
+    ).toBe(200);
 
-    // 3. Redis recovers immediately WITHOUT calling emitReconnect() / WITHOUT waiting for auth-service replay!
-    sharedRedis.setFailAll(false);
-    expect(sharedRedis.store.has(`auth:session:active:${payloadA.sid}`)).toBe(true);
+    // 2. ONLY auth-service -> Redis fails; gateway & downstream Redis connections remain 100% healthy!
+    sharedRedis.authWriter.setFail(true);
+    await loginFlow.logout({ refreshToken: deviceA.refreshToken });
+    expect(authRevocation.hasPendingInvalidations()).toBe(true);
     expect(sharedRedis.store.has(`auth:session:revoked:${payloadA.sid}`)).toBe(false);
+    expect(sharedRedis.store.has(`auth:session:active:${payloadA.sid}`)).toBe(true);
 
-    // 4. Gateway MUST NOT serve stale active:{sidA} -> consults Auth Service over HTTP and returns 401!
-    const gwRaceRes = await request(gatewayApp.getHttpServer())
-      .get('/api/v1/wallets/me')
-      .set('Authorization', `Bearer ${sessionA.accessToken}`);
-    expect(gwRaceRes.status).toBe(401);
+    // 3. BEFORE replay completes: healthy Gateway (all P1 routes) & JwtAuthGuard MUST reject Device A with 401!
+    for (const path of p1Routes) {
+      const res = await request(gatewayApp.getHttpServer())
+        .get(path)
+        .set('Authorization', `Bearer ${deviceA.accessToken}`);
+      expect(res.status).toBe(401);
+      expect(res.body.code).toBe('UNAUTHORIZED');
+    }
+    const directBeforeReplay = await request(downstreamApp.getHttpServer())
+      .get('/api/v1/direct/payments/me')
+      .set('Authorization', `Bearer ${deviceA.accessToken}`);
+    expect(directBeforeReplay.status).toBe(401);
+
+    // Device B remains active
+    expect(
+      (
+        await request(gatewayApp.getHttpServer())
+          .get('/api/v1/wallets/me')
+          .set('Authorization', `Bearer ${deviceB.accessToken}`)
+      ).status,
+    ).toBe(200);
+
+    // 4. Writer Redis recovers and replays pending tombstone -> Gateway & JwtAuthGuard fast-reject with 0 DB calls
+    sharedRedis.authWriter.setFail(false);
+    sharedRedis.authWriter.emitReconnect({ isInitialConnect: false });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(authRevocation.hasPendingInvalidations()).toBe(false);
+    expect(sharedRedis.store.has(`auth:session:revoked:${payloadA.sid}`)).toBe(true);
+    expect(sharedRedis.store.has(`auth:session:active:${payloadA.sid}`)).toBe(false);
+
+    const callsAfterReplay = inspectAccessSpy.mock.calls.length;
+    expect(
+      (
+        await request(gatewayApp.getHttpServer())
+          .get('/api/v1/wallets/me')
+          .set('Authorization', `Bearer ${deviceA.accessToken}`)
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await request(downstreamApp.getHttpServer())
+          .get('/api/v1/direct/payments/me')
+          .set('Authorization', `Bearer ${deviceA.accessToken}`)
+      ).status,
+    ).toBe(401);
+    expect(inspectAccessSpy).toHaveBeenCalledTimes(callsAfterReplay);
+  });
+
+  it('Asymmetric writer-only Redis failure (changePassword): healthy Gateway & JwtAuthGuard reject ALL devices with 401 immediately BEFORE replay, allow fresh re-login, and fast-reject via Redis AFTER replay', async () => {
+    const deviceA = await sessionService.createSession(mockAccount, '127.0.0.1', 'Device-A');
+    const deviceB = await sessionService.createSession(mockAccount, '127.0.0.1', 'Device-B');
+    const payloadA = JSON.parse(
+      Buffer.from(deviceA.accessToken.split('.')[1], 'base64url').toString(),
+    );
+    const payloadB = JSON.parse(
+      Buffer.from(deviceB.accessToken.split('.')[1], 'base64url').toString(),
+    );
+
+    // Seed legacy positive keys to verify readers never trust them
+    for (const payload of [payloadA, payloadB]) {
+      sharedRedis.store.set(`auth:session:active:${payload.sid}`, {
+        value: {
+          accountId: payload.sub,
+          userId: payload.userId,
+          createdAtMs: Date.now() - 5_000,
+          expiresAtMs: Date.now() + 300_000,
+        },
+      });
+    }
+
+    // 1. ONLY auth-service -> Redis fails during changePassword; gateway & downstream Redis stay 100% healthy
+    sharedRedis.authWriter.setFail(true);
+    await loginFlow.changePassword(ACCOUNT_ID, {
+      oldPassword: OLD_PASSWORD,
+      newPassword: 'AsymmetricNewPassword456!',
+    });
+    expect(authRevocation.hasPendingInvalidations()).toBe(true);
+    expect(sharedRedis.store.has(`auth:session:revoked:${payloadA.sid}`)).toBe(false);
+    expect(sharedRedis.store.has(`auth:session:revoked:${payloadB.sid}`)).toBe(false);
+
+    // 2. BEFORE replay: healthy Gateway & JwtAuthGuard immediately reject BOTH devices with 401
+    for (const token of [deviceA.accessToken, deviceB.accessToken]) {
+      expect(
+        (
+          await request(gatewayApp.getHttpServer())
+            .get('/api/v1/payments/me')
+            .set('Authorization', `Bearer ${token}`)
+        ).status,
+      ).toBe(401);
+      expect(
+        (
+          await request(downstreamApp.getHttpServer())
+            .get('/api/v1/direct/payments/me')
+            .set('Authorization', `Bearer ${token}`)
+        ).status,
+      ).toBe(401);
+    }
+
+    // 3. Fresh re-login while writer Redis is still failing -> accepted immediately
+    const deviceC = await sessionService.createSession(mockAccount, '127.0.0.1', 'Device-C');
+    expect(
+      (
+        await request(gatewayApp.getHttpServer())
+          .get('/api/v1/wallets/me')
+          .set('Authorization', `Bearer ${deviceC.accessToken}`)
+      ).status,
+    ).toBe(200);
+
+    // 4. Writer Redis recovers and replays -> old devices fast-rejected via Redis (0 DB calls), Device C stays 200
+    sharedRedis.authWriter.setFail(false);
+    sharedRedis.authWriter.emitReconnect({ isInitialConnect: false });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(authRevocation.hasPendingInvalidations()).toBe(false);
+
+    const callsAfterReplay = inspectAccessSpy.mock.calls.length;
+    for (const token of [deviceA.accessToken, deviceB.accessToken]) {
+      expect(
+        (
+          await request(gatewayApp.getHttpServer())
+            .get('/api/v1/payments/me')
+            .set('Authorization', `Bearer ${token}`)
+        ).status,
+      ).toBe(401);
+    }
+    expect(inspectAccessSpy).toHaveBeenCalledTimes(callsAfterReplay);
+
+    expect(
+      (
+        await request(gatewayApp.getHttpServer())
+          .get('/api/v1/wallets/me')
+          .set('Authorization', `Bearer ${deviceC.accessToken}`)
+      ).status,
+    ).toBe(200);
   });
 
   it('Logout with a rotated refresh token revokes DB and Redis consistently across Gateway, JwtAuthGuard, chat-session, and Redis-down fallback', async () => {

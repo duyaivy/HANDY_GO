@@ -610,9 +610,9 @@ export class SessionService {
 
   /**
    * Revokes all active refresh sessions for an account.
-   * When executed inside a Prisma transaction (`client !== this.db`), evicts active cache keys
-   * safely and returns a handle so the caller writes revocation tombstones right after commit
-   * via `finalizeAccountSessionsInvalidation`.
+   * When executed inside a Prisma transaction (`client !== this.db`), defers Redis negative
+   * tombstone writes until after commit via `finalizeAccountSessionsInvalidation` so a rollback
+   * never leaves spurious revocation tombstones in Redis.
    */
   async revokeAllSessions(
     accountId: string,
@@ -635,7 +635,6 @@ export class SessionService {
 
     const isExternalTransaction = client !== this.db;
     if (isExternalTransaction) {
-      await this.sessionRevocation?.clearActiveSessions(sessionIds);
       return {
         accountId,
         sessionIds,

@@ -1,4 +1,4 @@
-import { Global, Module, type OnModuleInit } from '@nestjs/common';
+import { Global, Module } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { ClientsModule, Transport } from '@nestjs/microservices';
@@ -122,12 +122,4 @@ import {
     PASSWORD_HASHER,
   ],
 })
-export class AuthCommonModule implements OnModuleInit {
-  constructor(private readonly sessionRevocation: SessionRevocationService) {}
-
-  onModuleInit(): void {
-    // Publish a sync barrier on auth-service startup (retried automatically on Redis ready)
-    // so pre-restart cached active sessions cannot mask revocations lost across a crash/restart.
-    void this.sessionRevocation.markCacheSyncBarrier();
-  }
-}
+export class AuthCommonModule {}

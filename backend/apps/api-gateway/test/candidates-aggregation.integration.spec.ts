@@ -60,7 +60,7 @@ describe('Candidates Aggregation API Integration', () => {
       .useValue({
         isSessionActive: vi
           .fn()
-          .mockResolvedValue({ active: true, source: 'redis_cache' }),
+          .mockResolvedValue({ active: true, source: 'authority' }),
       })
       .overrideProvider(OrderClient)
       .useValue(mockOrderClient)

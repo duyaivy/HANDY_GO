@@ -168,18 +168,14 @@ describe('SessionService + SessionRevocationService Redis invalidation (HG-100 T
     const refreshA = await seedActiveSession(SID_A);
     await seedActiveSession(SID_B);
 
-    // Warm Redis cache for both sessions
+    // Both sessions verified via DB authority (no positive active cache written)
     expect(
       await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
     ).toEqual({ active: true, source: 'authority' });
     expect(
       await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
     ).toEqual({ active: true, source: 'authority' });
-
-    // Confirm both are cached
-    expect(
-      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
-    ).toEqual({ active: true, source: 'redis_cache' });
+    expect(redis.map.has(`auth:session:active:${SID_A}`)).toBe(false);
 
     // Logout Device A using its refreshToken
     await sessionService.revokeSession(refreshA);
@@ -192,7 +188,7 @@ describe('SessionService + SessionRevocationService Redis invalidation (HG-100 T
     // Device B remains active
     expect(
       await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
-    ).toEqual({ active: true, source: 'redis_cache' });
+    ).toEqual({ active: true, source: 'authority' });
   });
 
   it('changePassword inside external Prisma transaction only writes revocation tombstones after commit and rejects all devices', async () => {
@@ -287,7 +283,7 @@ describe('SessionService + SessionRevocationService Redis invalidation (HG-100 T
       }),
     ).rejects.toThrow('DB commit failed');
 
-    // Active cache was evicted (harmless miss), NOT tombstoned, so DB truth still accepts SID_A!
+    // Transaction rolled back -> no revocation tombstone written to Redis, so DB truth still accepts SID_A!
     expect(
       await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
     ).toEqual({ active: true, source: 'authority' });
@@ -494,13 +490,13 @@ describe('SessionService + SessionRevocationService Redis invalidation (HG-100 T
     await expect(sessionService.rotateSession(rotated.refreshToken)).rejects.toThrow(
       'Refresh token không hợp lệ hoặc đã hết hạn',
     );
-    // Device B (SID_B) remains completely unaffected in DB & Redis (still hits redis_cache before outage)
+    // Device B (SID_B) remains completely unaffected in DB & Redis
     expect(dbSessions.get(SID_B)!.revokedAt).toBeNull();
     expect(
       await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
-    ).toEqual({ active: true, source: 'redis_cache' });
+    ).toEqual({ active: true, source: 'authority' });
 
-    // Redis unavailable fallback ALSO agrees SID_A is inactive, and after recovery SID_B is verified fail-closed via authority
+    // Redis unavailable fallback ALSO agrees SID_A is inactive, and after recovery SID_B remains active via authority
     const origGet = redis.get.getMockImplementation()!;
     redis.get.mockImplementation(async () => {
       throw new Error('ECONNREFUSED');
@@ -552,7 +548,7 @@ describe('SessionService + SessionRevocationService Redis invalidation (HG-100 T
     ).resolves.toBeUndefined();
     expect(
       await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
-    ).toEqual({ active: true, source: 'redis_cache' });
+    ).toEqual({ active: true, source: 'authority' });
   });
 
   it('handles concurrent rotateSession + revokeSession races (both interleavings) and Redis unavailability consistently', async () => {
@@ -642,13 +638,18 @@ describe('SessionService + SessionRevocationService Redis invalidation (HG-100 T
     (dbSessions.get(sidC)!.account as any).roles = accountRecord.roles;
     const rotatedC = await sessionService.rotateSession(refreshC1);
 
-    // Warm Redis active cache for sidC
+    // Verify sidC is active before logout
     expect(
       await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: sidC }),
     ).toEqual({ active: true, source: 'authority' });
-    expect(
-      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: sidC }),
-    ).toEqual({ active: true, source: 'redis_cache' });
+
+    // Seed legacy positive key to confirm it is never trusted
+    redis.map.set(`auth:session:active:${sidC}`, {
+      accountId: ACCOUNT_ID,
+      userId: USER_ID,
+      createdAtMs: Date.now() - 5_000,
+      expiresAtMs: Date.now() + 300_000,
+    });
 
     // Redis goes down during logout with rotated refreshC1
     const origGet = redis.get.getMockImplementation()!;
@@ -690,54 +691,81 @@ describe('SessionService + SessionRevocationService Redis invalidation (HG-100 T
     revocationService.onModuleDestroy();
   });
 
-  it('logout, changePassword, and resetPassword do not lose revocation state when Redis write/del fails and Redis later recovers with warm cache', async () => {
+  it('asymmetric writer-only Redis failure: healthy reader rejects revoked sessions immediately BEFORE replay for logout, changePassword, and resetPassword, and fast-rejects via Redis AFTER replay', async () => {
     const refreshA = await seedActiveSession(SID_A);
     await seedActiveSession(SID_B);
 
-    // Warm Redis cache for both sessions
-    expect(
-      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
-    ).toEqual({ active: true, source: 'authority' });
-    expect(
-      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
-    ).toEqual({ active: true, source: 'redis_cache' });
-    expect(
-      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
-    ).toEqual({ active: true, source: 'authority' });
-    expect(
-      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
-    ).toEqual({ active: true, source: 'redis_cache' });
+    // Independent reader instance connected to the SAME underlying Redis store, NEVER failing
+    const healthyReaderStore: SessionCacheStore = {
+      get: vi.fn(async <T>(key: string) => (redis.map.has(key) ? (redis.map.get(key) as T) : null)),
+      set: vi.fn(async (key: string, value: unknown) => {
+        redis.map.set(key, value);
+      }),
+      del: vi.fn(async (key: string | string[]) => {
+        for (const k of Array.isArray(key) ? key : [key]) {
+          redis.map.delete(k);
+        }
+      }),
+    };
+    const healthyReader = new SessionRevocationService(healthyReaderStore, {
+      inspectSession: (input) => sessionService.inspectAccessSession(input),
+    });
 
-    // Simulate Redis failing del/set during logout of SID_A while warm active:{SID_A} stays in Redis
+    // Seed legacy positive keys to verify healthyReader never serves stale positive cache
+    for (const sid of [SID_A, SID_B]) {
+      redis.map.set(`auth:session:active:${sid}`, {
+        accountId: ACCOUNT_ID,
+        userId: USER_ID,
+        createdAtMs: Date.now() - 5_000,
+        expiresAtMs: Date.now() + 300_000,
+      });
+    }
+
+    expect(
+      await healthyReader.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
+    ).toEqual({ active: true, source: 'authority' });
+    expect(
+      await healthyReader.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
+    ).toEqual({ active: true, source: 'authority' });
+
+    // 1. Logout: ONLY writer Redis fails; healthyReader stays 100% healthy
     const origSet = redis.set.getMockImplementation()!;
     const origDel = redis.del.getMockImplementation()!;
     redis.set.mockImplementation(async () => {
-      throw new Error('Redis is not connected');
+      throw new Error('Writer Redis disconnected');
     });
     redis.del.mockImplementation(async () => {
-      throw new Error('Redis is not connected');
+      throw new Error('Writer Redis disconnected');
     });
 
     await sessionService.revokeSession(refreshA);
     expect(revocationService.hasPendingInvalidations()).toBe(true);
+    expect(redis.map.has(`auth:session:revoked:${SID_A}`)).toBe(false);
     expect(redis.map.has(`auth:session:active:${SID_A}`)).toBe(true);
 
-    // Redis recovers (stale active:{SID_A} still in map!)
+    // BEFORE replay completes: healthyReader IMMEDIATELY rejects SID_A via DB authority, SID_B stays active
+    expect(
+      await healthyReader.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
+    ).toEqual({ active: false, reason: 'SESSION_INACTIVE', source: 'authority' });
+    expect(
+      await healthyReader.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
+    ).toEqual({ active: true, source: 'authority' });
+
+    // Writer recovers and replays -> healthyReader now fast-rejects SID_A via Redis tombstone
     redis.set.mockImplementation(origSet);
     redis.del.mockImplementation(origDel);
-
-    // SID_A MUST remain rejected (never served from stale active cache)
-    expect(
-      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
-    ).toEqual({ active: false, reason: 'SESSION_REVOKED', source: 'redis_revoked' });
+    expect(await revocationService.flushPendingInvalidations()).toBe(true);
     expect(redis.map.has(`auth:session:active:${SID_A}`)).toBe(false);
+    expect(
+      await healthyReader.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_A }),
+    ).toEqual({ active: false, reason: 'SESSION_REVOKED', source: 'redis_revoked' });
 
-    // Now test changePassword failing Redis write/del and recovering
+    // 2. changePassword: ONLY writer Redis fails; healthyReader stays 100% healthy
     redis.set.mockImplementation(async () => {
-      throw new Error('Redis write timeout');
+      throw new Error('Writer Redis write timeout');
     });
     redis.del.mockImplementation(async () => {
-      throw new Error('Redis del timeout');
+      throw new Error('Writer Redis del timeout');
     });
 
     const oldPassword = 'OldPassword123!';
@@ -771,32 +799,39 @@ describe('SessionService + SessionRevocationService Redis invalidation (HG-100 T
       newPassword: 'NewPassword456!',
     });
     expect(revocationService.hasPendingInvalidations()).toBe(true);
+    expect(redis.map.has(`auth:session:revoked:${SID_B}`)).toBe(false);
 
-    // Recover Redis -> SID_B must be rejected immediately, never accepted from stale cache
+    // BEFORE replay: healthyReader IMMEDIATELY rejects SID_B via DB authority
+    expect(
+      await healthyReader.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
+    ).toEqual({ active: false, reason: 'SESSION_INACTIVE', source: 'authority' });
+
+    // Writer recovers and replays -> healthyReader fast-rejects SID_B via Redis tombstone
     redis.set.mockImplementation(origSet);
     redis.del.mockImplementation(origDel);
-
+    expect(await revocationService.flushPendingInvalidations()).toBe(true);
     expect(
-      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
+      await healthyReader.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: SID_B }),
     ).toEqual({ active: false, reason: 'SESSION_REVOKED', source: 'redis_revoked' });
-    expect(revocationService.hasPendingInvalidations()).toBe(false);
 
-    // Now test resetPassword with warm active cache, Redis write/del failure, and Redis recovery
+    // 3. resetPassword: ONLY writer Redis fails; healthyReader stays 100% healthy
     const sidC = '55555555-5555-4555-8555-555555555555';
     await seedActiveSession(sidC, new Date(Date.now() + 1_000));
+    redis.map.set(`auth:session:active:${sidC}`, {
+      accountId: ACCOUNT_ID,
+      userId: USER_ID,
+      createdAtMs: Date.now() + 1_000,
+      expiresAtMs: Date.now() + 300_000,
+    });
     expect(
-      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: sidC }),
+      await healthyReader.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: sidC }),
     ).toEqual({ active: true, source: 'authority' });
-    expect(
-      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: sidC }),
-    ).toEqual({ active: true, source: 'redis_cache' });
-    expect(redis.map.has(`auth:session:active:${sidC}`)).toBe(true);
 
     redis.set.mockImplementation(async () => {
-      throw new Error('Redis write failed during resetPassword');
+      throw new Error('Writer Redis failed during resetPassword');
     });
     redis.del.mockImplementation(async () => {
-      throw new Error('Redis del failed during resetPassword');
+      throw new Error('Writer Redis del failed during resetPassword');
     });
 
     const grant = {
@@ -828,17 +863,23 @@ describe('SessionService + SessionRevocationService Redis invalidation (HG-100 T
       newPassword: 'ResetPassword999!',
     });
     expect(revocationService.hasPendingInvalidations()).toBe(true);
-    expect(redis.map.has(`auth:session:active:${sidC}`)).toBe(true);
+    expect(redis.map.has(`auth:session:revoked:${sidC}`)).toBe(false);
 
-    // Recover Redis while stale active:{sidC} is still in Redis memory -> MUST reject immediately
+    // BEFORE replay: healthyReader IMMEDIATELY rejects sidC via DB authority
+    expect(
+      await healthyReader.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: sidC }),
+    ).toEqual({ active: false, reason: 'SESSION_INACTIVE', source: 'authority' });
+
+    // Writer recovers and replays -> healthyReader fast-rejects sidC via Redis tombstone
     redis.set.mockImplementation(origSet);
     redis.del.mockImplementation(origDel);
-
-    expect(
-      await revocationService.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: sidC }),
-    ).toEqual({ active: false, reason: 'SESSION_REVOKED', source: 'redis_revoked' });
+    expect(await revocationService.flushPendingInvalidations()).toBe(true);
     expect(redis.map.has(`auth:session:active:${sidC}`)).toBe(false);
-    expect(revocationService.hasPendingInvalidations()).toBe(false);
+    expect(
+      await healthyReader.isSessionActive({ accountId: ACCOUNT_ID, userId: USER_ID, sid: sidC }),
+    ).toEqual({ active: false, reason: 'SESSION_REVOKED', source: 'redis_revoked' });
+
     revocationService.onModuleDestroy();
+    healthyReader.onModuleDestroy();
   });
 });

@@ -77,7 +77,7 @@ class ImportedMediaModule {}
       useValue: {
         isSessionActive: vi
           .fn()
-          .mockResolvedValue({ active: true, source: 'redis_cache' }),
+          .mockResolvedValue({ active: true, source: 'authority' }),
       },
     },
     { provide: CloudinaryService, useValue: media },
