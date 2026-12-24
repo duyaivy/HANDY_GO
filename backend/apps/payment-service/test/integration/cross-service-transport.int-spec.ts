@@ -69,6 +69,7 @@ import { WorkerCommissionService } from '../../../wallet-service/src/worker-comm
 import { WorkerCommissionController } from '../../../wallet-service/src/worker-commission/worker-commission.controller.js';
 import { PrismaService as OrderDb } from '../../../order-service/src/prisma/prisma.service.js';
 import { InternalOrderService } from '../../../order-service/src/internal/internal-order.service.js';
+import { CatalogPricingClient } from '../../../order-service/src/service-requests/services/catalog-pricing.client.js';
 import { InternalOrderController } from '../../../order-service/src/internal/internal-order.controller.js';
 import { InternalSecretGuard } from '../../../order-service/src/internal/guards/internal-secret.guard.js';
 import { PaymentEventsConsumer } from '../../../order-service/src/consumers/payment-events.consumer.js';
@@ -313,6 +314,7 @@ beforeAll(async () => {
       { provide: OrderDb, useValue: orderDb },
       InternalSecretGuard,
       InternalOrderService,
+      CatalogPricingClient,
       ConsumedEventRepository,
       { provide: OrderOutboxRepository, useValue: new OrderOutboxRepository(orderDb) },
     ],
