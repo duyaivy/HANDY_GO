@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { ServiceUnavailableException } from '@nestjs/common';
+import { type INestApplication, ServiceUnavailableException } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { ConfigService } from '@app/config';
+import { PrismaClient as CatalogDb } from '@prisma/catalog-client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '@prisma/order-client';
 import { expect, it, vi } from 'vitest';
@@ -9,7 +12,10 @@ import { OrderOutboxRepository } from '../src/common/outbox/order-outbox.reposit
 import { OrdersService } from '../src/orders/orders.service.js';
 import type { PrismaService } from '../src/prisma/prisma.service.js';
 import { ServiceRequestsService } from '../src/service-requests/service-requests.service.js';
-import type { CatalogPricingClient } from '../src/service-requests/services/catalog-pricing.client.js';
+import { CatalogPricingClient } from '../src/service-requests/services/catalog-pricing.client.js';
+import { ServicesService as CatalogServices } from '../../catalog-service/src/services/services.service.js';
+import { DashboardServicesController } from '../../catalog-service/src/services/dashboard-services.controller.js';
+import { InternalServiceGuard } from '../../catalog-service/src/services/internal-service.guard.js';
 
 const connectionString = process.env.PRICING_TEST_DATABASE_URL?.trim();
 const required = process.env.PRICING_TEST_REQUIRED === '1';
@@ -224,4 +230,94 @@ runPricingTest(
       }
     }
   },
+);
+
+
+// The explicit pricing integration CI step supplies both owner DB URLs. The ordinary unit
+// step only supplies the Order DB and therefore does not execute this cross-owner case.
+const catalogConnectionString = process.env.PRICING_TEST_CATALOG_URL?.trim();
+it.skipIf(!connectionString || !catalogConnectionString)(
+  'HG-111 TC07/19: real Catalog HTTP and separate PostgreSQL snapshot rejects newly raised floor then freezes accepted fee',
+  async () => {
+    for (const value of [connectionString!, catalogConnectionString!]) {
+      const url = new URL(value);
+      expect(url.hostname).toBe('127.0.0.1');
+      expect(url.pathname).toMatch(/_test$/);
+    }
+    expect(new URL(connectionString!).pathname).not.toBe(new URL(catalogConnectionString!).pathname);
+    const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: connectionString! }, { schema: 'order_service' }) }) as PrismaService;
+    const catalogDb = new CatalogDb({ adapter: new PrismaPg({ connectionString: catalogConnectionString! }, { schema: 'catalog_service' }) });
+    // External Redis/publisher and Bidding source-verification are intentionally mocked.
+    // Catalog's DB write/read and actual HTTP controller + guard, Order locking and snapshots are real.
+    const catalogService = new CatalogServices(catalogDb as never,
+      { triggerPublish: vi.fn().mockResolvedValue(undefined) } as never,
+      { delByPattern: vi.fn().mockResolvedValue(undefined) } as never);
+    const customer = randomUUID(), worker = randomUUID(), categoryId = randomUUID(), serviceId = randomUUID(), requestId = randomUUID();
+    const secret = 'hg111-local-pricing-test-secret';
+    let catalogApp: INestApplication | undefined;
+    try {
+      await catalogDb.category.create({ data: { id: categoryId, name: 'HG111 integration ' + categoryId } });
+      await catalogDb.service.create({ data: { id: serviceId, categoryId, name: 'Inspection fixture', basePriceMin: 30000, basePriceMax: 500000, inspectionFee: 50000 } });
+      const module = await Test.createTestingModule({
+        controllers: [DashboardServicesController],
+        providers: [InternalServiceGuard,
+          { provide: CatalogServices, useValue: catalogService },
+          { provide: ConfigService, useValue: { internalServiceSecret: secret } },
+        ],
+      }).compile();
+      catalogApp = module.createNestApplication();
+      catalogApp.setGlobalPrefix('api/v1');
+      await catalogApp.listen(0, '127.0.0.1');
+      const origin = await catalogApp.getUrl();
+      const config = { internalServiceSecret: secret, get: (key: string) => key === 'ORDER_INSPECTION_ENABLED' ? 'true' : key === 'CATALOG_SERVICE_URL' ? origin : undefined } as never;
+      const catalog = new CatalogPricingClient(config);
+      const outbox = new OrderOutboxRepository(prisma);
+      const verifier = { verifyProposalSource: vi.fn().mockResolvedValue(undefined) } as unknown as ProposalSourceVerifierService;
+      const requests = new ServiceRequestsService(prisma, outbox, undefined, catalog, config);
+      const proposals = new BookingProposalsService(prisma, verifier, outbox, catalog);
+      const orders = new OrdersService(prisma, outbox, undefined, verifier, catalog);
+      expect((await fetch(`${origin}/api/v1/internal/services/${serviceId}/pricing`)).status).toBe(403);
+      await prisma.serviceRequest.create({ data: { id: requestId, requestCode: 'HG111-' + requestId.slice(0, 12),
+        customerUserId: customer, serviceId, description: 'Inspection fee change', addressText: 'Test address',
+        latitude: 16, longitude: 108, scheduledAt: new Date(Date.now() + 3600000),
+        aiRefPriceMin: 50000, aiRefPriceMax: 300000 } });
+      await requests.publish(requestId, customer);
+      expect(await prisma.serviceRequest.findUniqueOrThrow({ where: { id: requestId } })).toMatchObject({ inspectionPolicyVersion: 'inspection-v1' });
+      const terms = { serviceRequestId: requestId, workerUserId: worker, selectionSource: 'bid' as const,
+        sourceBidId: randomUUID(), agreedScope: 'Test scope', agreedPrice: 60000 };
+      await expect(proposals.create(customer, { ...terms, agreedPrice: 49999 })).rejects.toMatchObject({ response: { code: 'PROPOSAL_PRICE_BELOW_MINIMUM' } });
+      const proposal = await proposals.create(customer, terms);
+      await catalogService.update(serviceId, { inspectionFee: 70000 });
+      expect(await catalog.getServicePricing(serviceId)).toMatchObject({ inspectionFee: 70000 });
+      await expect(orders.acceptProposal(proposal.id, worker)).rejects.toMatchObject({ response: { code: 'PROPOSAL_PRICE_BELOW_MINIMUM' } });
+      expect(await prisma.order.count({ where: { serviceRequestId: requestId } })).toBe(0);
+      await catalogService.update(serviceId, { inspectionFee: 50000 });
+      const order = await orders.acceptProposal(proposal.id, worker);
+      expect(order.inspectionFeeSnapshot).toBe('50000');
+      await catalogService.update(serviceId, { inspectionFee: 70000 });
+      expect(await catalog.getServicePricing(serviceId)).toMatchObject({ inspectionFee: 70000 });
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).inspectionFeeSnapshot?.toString()).toBe('50000');
+      const created = await prisma.outboxEvent.findFirstOrThrow({ where: { aggregateId: order.id, eventType: 'order.created' } });
+      expect(created.payload).toMatchObject({ agreedPrice: '60000', inspectionFeeSnapshot: '50000', inspectionPolicyVersion: 'inspection-v1' });
+      await expect(orders.acknowledgeInspection(order.id, customer, { inspectionFeeSnapshot: '70000', policyVersion: 'inspection-v1' })).rejects.toMatchObject({ response: { code: 'INSPECTION_TERMS_CHANGED' } });
+      expect(await orders.acknowledgeInspection(order.id, customer, { inspectionFeeSnapshot: '50000', policyVersion: 'inspection-v1' })).toMatchObject({ inspectionFeeSnapshot: '50000' });
+    } finally {
+      try {
+        const orderRows = await prisma.order.findMany({ where: { serviceRequestId: requestId }, select: { id: true } });
+        const proposalRows = await prisma.bookingProposal.findMany({ where: { serviceRequestId: requestId }, select: { id: true } });
+        await prisma.outboxEvent.deleteMany({ where: { aggregateId: { in: [requestId, ...orderRows.map(row => row.id), ...proposalRows.map(row => row.id)] } } });
+        await prisma.orderStatusHistory.deleteMany({ where: { orderId: { in: orderRows.map(row => row.id) } } });
+        await prisma.order.deleteMany({ where: { serviceRequestId: requestId } });
+        await prisma.bookingProposal.deleteMany({ where: { serviceRequestId: requestId } });
+        await prisma.serviceRequest.deleteMany({ where: { id: requestId } });
+        await catalogDb.outboxEvent.deleteMany({ where: { payload: { path: ['id'], equals: serviceId } } });
+        await catalogDb.service.deleteMany({ where: { id: serviceId } });
+        await catalogDb.category.deleteMany({ where: { id: categoryId } });
+      } finally {
+        await catalogApp?.close();
+        await Promise.all([prisma.$disconnect(), catalogDb.$disconnect()]);
+      }
+    }
+  },
+  30000,
 );

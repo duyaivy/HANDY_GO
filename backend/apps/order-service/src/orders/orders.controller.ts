@@ -293,6 +293,7 @@ export class OrdersController {
   }
 
   @Post(':id/cancel')
+  @UseGuards(TrustedGatewayGuard)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Cancel order (ORD-08)',

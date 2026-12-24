@@ -167,6 +167,7 @@ services:
       DATABASE_URL_ORDER: ${DATABASE_URL_ORDER:-}
       PORT: '3004'
       ORDER_ENABLE_MOCK_VERIFIER: ${ORDER_ENABLE_MOCK_VERIFIER:-true}
+      ORDER_INSPECTION_ENABLED: ${ORDER_INSPECTION_ENABLED:-false}
       BIDDING_SERVICE_URL: http://bidding-service:3005
       MATCHING_SERVICE_URL: http://matching-service:3006
       AUTH_SERVICE_URL: http://auth-service:3001

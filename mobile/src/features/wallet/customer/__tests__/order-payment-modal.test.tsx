@@ -1,5 +1,6 @@
 import type { OrderPaymentRecord, TopupRecord } from '../../types/payment.types';
 import type { WalletData } from '../../types/wallet.types';
+import { OrdersApi } from '@/features/orders/api/orders.api';
 import { fireEvent, render, screen, waitFor } from '@/lib/test-utils';
 import { ApiError } from '@/services/api/api-error';
 import { PaymentApi } from '../../api/payment.api';
@@ -233,4 +234,33 @@ it('shows an upfront-specific message when payment is not ready yet before worke
   );
   expect(confirm).not.toHaveBeenCalled();
   expect(PaymentApi.payWithPoints).not.toHaveBeenCalled();
+});
+
+it('requires explicit acknowledgement even when inspection costs zero, before opening upfront payment', async () => {
+  const terms = { inspectionFeeSnapshot: '0', policyVersion: 'inspection-v1' };
+  const ack = jest.spyOn(OrdersApi, 'acknowledgeInspection').mockResolvedValue(response({ ...terms, acknowledgedAt: '2026-12-24' }));
+  render(<OrderPaymentModal orderId="order-1" amount="200000" serviceName="Sửa máy lạnh" workerName="Thợ A" needsConfirmation={false} allowCash={false} inspectionTerms={terms} onConfirmCompletion={confirm} onResult={onResult} onClose={jest.fn()} />);
+  await screen.findByText('Số dư sau thanh toán: 300.000 đ');
+  fireEvent.press(screen.getByTestId('order-payment-confirm-btn'));
+  expect(PaymentApi.openPayment).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByTestId('inspection-acknowledgement'));
+  fireEvent.press(screen.getByTestId('order-payment-confirm-btn'));
+  await waitFor(() => expect(onResult).toHaveBeenCalled());
+  expect(ack).toHaveBeenCalledWith('order-1', terms);
+  expect(ack.mock.invocationCallOrder[0]).toBeLessThan(jest.mocked(PaymentApi.openPayment).mock.invocationCallOrder[0]);
+  ack.mockRestore();
+});
+
+it('does not open a payment if acknowledgement conflicts, refreshes and requires reopening', async () => {
+  const terms = { inspectionFeeSnapshot: '50000', policyVersion: 'inspection-v1' };
+  const ack = jest.spyOn(OrdersApi, 'acknowledgeInspection').mockRejectedValue(new ApiError('VALIDATION_ERROR', 'Conflict', { statusCode: 409 }));
+  const refresh = jest.fn();
+  render(<OrderPaymentModal orderId="order-1" amount="200000" serviceName="Sửa máy lạnh" workerName="Thợ A" needsConfirmation={false} allowCash={false} inspectionTerms={terms} onInspectionTermsChanged={refresh} onConfirmCompletion={confirm} onResult={onResult} onClose={jest.fn()} />);
+  await screen.findByText('Số dư sau thanh toán: 300.000 đ');
+  fireEvent.press(screen.getByTestId('inspection-acknowledgement'));
+  fireEvent.press(screen.getByTestId('order-payment-confirm-btn'));
+  await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+  expect(PaymentApi.openPayment).not.toHaveBeenCalled();
+  expect(screen.getByTestId('order-payment-confirm-btn')).toBeDisabled();
+  ack.mockRestore();
 });

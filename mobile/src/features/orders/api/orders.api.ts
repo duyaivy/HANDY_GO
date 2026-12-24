@@ -2,14 +2,18 @@ import type {
   BookingProposal,
   CreateBookingProposalPayload,
   CreateServiceRequestPayload,
+  DecideInspectionPayload,
   EstimatePricePayload,
   EstimatePriceResponse,
+  InspectionReport,
+  InspectionTerms,
   OpenDisputePayload,
   Order,
   OrderEvidence,
   OrderStatusHistoryItem,
   PaginatedList,
   ServiceRequest,
+  SubmitInspectionPayload,
   UpdateServiceRequestPayload,
   UploadEvidencePayload,
 } from '../types/order.types';
@@ -224,6 +228,27 @@ export const OrdersApi = {
     );
   },
 
+  acknowledgeInspection: async (id: string, payload: InspectionTerms) => {
+    return ApiClient.post<{ statusCode: number; message: string; data: InspectionTerms & { acknowledgedAt: string } }>(
+      `/orders/${id}/inspection-acknowledgement`,
+      payload,
+    );
+  },
+
+  submitInspection: async (id: string, payload: SubmitInspectionPayload) => {
+    return ApiClient.post<{ statusCode: number; message: string; data: InspectionReport }>(
+      `/orders/${id}/inspection`,
+      payload,
+    );
+  },
+
+  decideInspection: async (id: string, payload: DecideInspectionPayload) => {
+    return ApiClient.post<{ statusCode: number; message: string; data: InspectionReport }>(
+      `/orders/${id}/inspection/decision`,
+      payload,
+    );
+  },
+
   confirmReadiness: async (id: string) => {
     return ApiClient.post<{ statusCode: number; message: string; data: Order }>(
       `/orders/${id}/confirm-readiness`,
@@ -268,10 +293,10 @@ export const OrdersApi = {
     );
   },
 
-  cancelOrder: async (id: string, cancelReason?: string) => {
+  cancelOrder: async (id: string, reason?: string, inspectionReportId?: string) => {
     return ApiClient.post<{ statusCode: number; message: string; data: Order }>(
       `/orders/${id}/cancel`,
-      { cancelReason },
+      { reason, ...(inspectionReportId ? { inspectionReportId } : {}) },
     );
   },
 

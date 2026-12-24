@@ -84,6 +84,7 @@ export function paymentCancelledEvent(payment: PaymentEventSubject): OutboxEvent
 export function paymentRefundedEvent(
   payment: PaymentEventSubject,
   refund: { id: string; amountVnd: bigint; disputeResolutionId?: string | null },
+  inspectionDecisionId?: string,
 ): OutboxEventInput {
   return {
     aggregateType: 'refund',
@@ -96,6 +97,7 @@ export function paymentRefundedEvent(
       refundAmount: refund.amountVnd.toString(),
       ...(payment.status ? { paymentStatus: payment.status } : {}),
       ...(refund.disputeResolutionId ? { resolutionId: refund.disputeResolutionId } : {}),
+      ...(inspectionDecisionId ? { purpose: 'inspection', decisionId: inspectionDecisionId } : {}),
     },
   };
 }

@@ -1,5 +1,6 @@
 import { isolatedPaymentTestDatabase } from './isolated-payment-test-database.js';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { connect } from 'amqplib';
 import {
   Body,
   Controller,
@@ -31,6 +32,9 @@ import { AdminAuditService } from '../../src/common/audit/admin-audit.service.js
 import { RefundsService } from '../../src/refunds/refunds.service.js';
 import { DisputeRefundService } from '../../src/order-events/dispute-refund.service.js';
 import { OrderEventsConsumer } from '../../src/order-events/order-events.consumer.js';
+import { OrderEventsService } from '../../src/order-events/order-events.service.js';
+import { InspectionResolutionService } from '../../src/order-events/inspection-resolution.service.js';
+import { CommissionRuleService } from '../../src/commission-rules/commission-rule.service.js';
 import { RefundsController } from '../../src/refunds/refunds.controller.js';
 import { PaymentOutboxRepository } from '../../src/common/outbox/payment-outbox.repository.js';
 import { PaymentInboxService } from '../../src/common/inbound/payment-inbox.service.js';
@@ -571,6 +575,89 @@ describe('Gateway + real HTTP + RabbitMQ + isolated service schemas', () => {
       apps.splice(apps.indexOf(hg82PaymentApp), 1);
     }
   });
+
+  it('HG-111 TC23: committed cancellation survives offline Payment consumer and is processed once after RabbitMQ restart', async () => {
+    const payment = await orderPayment('point');
+    await orderDb.order.update({ where: { id: payment.orderId }, data: { inspectionFeeSnapshot: '50', inspectionPolicyVersion: 'inspection-v1' } });
+    await paymentDb.client.payment.update({ where: { id: payment.id }, data: { inspectionFeeSnapshot: 50n, inspectionPolicyVersion: 'inspection-v1' } });
+    const orderOutbox = new OrderOutboxRepository(orderDb);
+    const orderService = new OrdersService(orderDb, orderOutbox);
+    await orderService.acknowledgeInspection(payment.orderId, customer, { inspectionFeeSnapshot: '50', policyVersion: 'inspection-v1' });
+    const before = (await walletDb.wallet.findUniqueOrThrow({ where: { userId: customer } })).balance;
+    await call('/payments', { orderId: payment.orderId, method: 'point' });
+    await call(`/payments/${payment.id}/pay-with-points`, { confirm: true });
+    for (let i = 0; i < 3; i++) await paymentPublisher.publishPendingEvents();
+    await eventually(async () => (await orderDb.order.findUniqueOrThrow({ where: { id: payment.orderId } })).paymentState === 'paid');
+    await orderService.confirmReadiness(payment.orderId, worker);
+    const orderPublisher = new OrderOutboxPublisherService(orderOutbox, rabbit);
+    const queue = `payment-hg111-${randomUUID()}`;
+    const outbox = new PaymentOutboxService(paymentDb);
+    const orderClient = new OrderEligibilityClient(config as never);
+    const refunds = new RefundsService(paymentDb, new AdminAuditService(paymentDb), new WalletClient(config as never), outbox);
+    const inspection = new InspectionResolutionService(paymentDb, orderClient, outbox);
+    async function startConsumer() {
+      const inbox = new PaymentInboxService(paymentDb, new RabbitMQContextService());
+      const service = new OrderEventsService(inbox, new CommissionRuleService(), outbox, paymentDb, refunds, inspection);
+      service.onModuleInit();
+      return appFor([OrderEventsConsumer], [
+        { provide: PaymentInboxService, useValue: inbox },
+        { provide: OrderEventsService, useValue: service },
+      ], queue);
+    }
+    // Nest RMQ's listen callback can precede consume-ok. Wait for the broker
+    // to confirm a registered consumer before closing, otherwise the pending
+    // consume RPC rejects when its channel closes (unhandled rejection).
+    const broker = await connect(process.env.RABBITMQ_URL!);
+    const observer = await broker.createChannel();
+    try {
+      const first = await startConsumer();
+      await eventually(async () => (await observer.checkQueue(queue)).consumerCount === 1);
+      await first.close();
+      apps.splice(apps.indexOf(first), 1);
+      await eventually(async () => (await observer.checkQueue(queue)).consumerCount === 0);
+      const result = await orderService.cancel(payment.orderId, customer, { reason: 'Cancel before valid inspection' });
+      expect(result).toMatchObject({ status: 'cancelled', inspectionDisposition: 'no_inspection_fee' });
+      const event = await orderDb.outboxEvent.findFirstOrThrow({ where: { aggregateId: payment.orderId, eventType: 'order.cancelled' } });
+      expect(event.status).toBe('pending');
+      expect(await paymentDb.client.paymentInspectionResolution.count({ where: { paymentId: payment.id } })).toBe(0);
+      for (let i = 0; i < 10; i++) {
+        await orderPublisher.publishPendingEvents();
+        if ((await orderDb.outboxEvent.findUniqueOrThrow({ where: { id: event.id } })).status === 'published') break;
+      }
+      expect((await orderDb.outboxEvent.findUniqueOrThrow({ where: { id: event.id } })).status).toBe('published');
+      expect(await paymentDb.client.paymentInspectionResolution.count({ where: { paymentId: payment.id } })).toBe(0);
+      expect((await observer.checkQueue(queue)).messageCount).toBeGreaterThan(0);
+      const restarted = await startConsumer();
+      try {
+        await eventually(async () => (await observer.checkQueue(queue)).consumerCount === 1);
+        await eventually(async () => (await paymentDb.client.paymentInspectionResolution.count({ where: { paymentId: payment.id } })) === 1);
+        await rabbit.emit(event.eventType, { eventId: event.id, eventType: event.eventType, eventVersion: event.eventVersion, data: event.payload, payload: event.payload });
+        const replayId = randomUUID();
+        await rabbit.emit(event.eventType, { eventId: replayId, eventType: event.eventType, eventVersion: event.eventVersion, data: event.payload, payload: event.payload });
+        await eventually(async () => (await paymentDb.client.consumedEvent.count({ where: { eventId: replayId } })) === 1);
+        const sweepAt = new Date(Date.now() + 1000);
+        await inspection.processDue(sweepAt);
+        const intent = await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({ where: { paymentId: payment.id } });
+        expect(intent.refundId).toBeTruthy();
+        await refunds.execute(intent.refundId!);
+        await inspection.processDue(new Date(sweepAt.getTime() + 31000));
+        for (let i = 0; i < 4; i++) await paymentPublisher.publishPendingEvents();
+        await eventually(async () => (await orderDb.order.findUniqueOrThrow({ where: { id: payment.orderId } })).inspectionFinancialStatus === 'completed');
+        expect(await paymentDb.client.paymentInspectionResolution.count({ where: { paymentId: payment.id } })).toBe(1);
+        expect(await paymentDb.client.refund.count({ where: { paymentId: payment.id } })).toBe(1);
+        expect(await walletDb.walletTransfer.count({ where: { operationId: `${payment.id}:refund:${intent.refundId}` } })).toBe(1);
+        expect((await walletDb.wallet.findUniqueOrThrow({ where: { userId: customer } })).balance).toBe(before);
+      } finally {
+        await restarted.close();
+        apps.splice(apps.indexOf(restarted), 1);
+        // Parent cleanup does not know about HG-111 intent and refund FK.
+        await paymentDb.client.paymentInspectionResolution.deleteMany({ where: { paymentId: payment.id } });
+      }
+    } finally {
+      await observer.close();
+      await broker.close();
+    }
+  }, 30000);
 
   it('mock failure never credits; simulation requires owner JWT and is disabled in production', async () => {
     const topup = await call('/payments/topups', {

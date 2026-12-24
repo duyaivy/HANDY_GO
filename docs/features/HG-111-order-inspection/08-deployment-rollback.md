@@ -26,3 +26,26 @@ Nếu cần quay binary, chỉ chọn bản đã xác minh đọc được dữ 
 4. Tạo đơn legacy hoặc chọn fixture phù hợp để minh họa kết quả trước/sau. Thử phát lại một event tài chính trên staging và kiểm không credit trùng.
 
 Report cuối ghi SHA/release, migration status, trạng thái activation, bằng chứng 32 TC, số lỗi review theo mức, ảnh hưởng API/Mobile cũ, các hạn chế còn lại và người duyệt. Mức độ phục hồi chỉ công bố tới phạm vi đã thử.
+
+### T10 additive migration
+
+Order migration `20261224150000_inspection_reminder_outbox` adds nullable `reminder_enqueued_at` (no historical rewrite). Apply before running new scanner; do not remove the column in rollback of application binaries. Verified on disposable PostgreSQL 16: deploy twice, second no pending. Notification receives new event types after rollout; existing policies/transport remain compatible, feature stays OFF. No staging/production apply.
+
+### HG-111 activation and recovery switches
+
+- `ORDER_INSPECTION_ENABLED=false` (missing also false; only literal `true` creates new inspection-enabled requests). Dev Compose forwards it with false default. Production shared.env reaches the Order service through existing isolated env rendering. Change only after owner approval and staging compatibility gate. Disabling stops new publish markers only; already marked requests and immutable Order snapshots continue their original lifecycle.
+- `PAYMENT_INSPECTION_RESOLUTION_ENABLED` defaults enabled outside test; do not set false while inspection refunds/settlements need recovery. Do not disable the deadline scheduler, Payment inbox retry/reconciler or Notification consumers for rollback. Inspect pending intents, refund IDs, settlement claims and DLQ before any binary rollback.
+- All HG-111 migrations are additive in Catalog (1), Order (7) and Payment (3). Apply validated migration inventory before starting binaries. Retain old rows/nullable fields; no down migration, no production secret changes. Application rollback to code unaware of inspection snapshots is unsafe once requests are enabled. Keep compatible consumers until in-flight requests/orders and money recovery are drained and audited.
+
+
+### T14 release candidate checklist (local + CI, not release authorization)
+
+- [x] BD-01–09 approved; no default fee; flag default-off in dev and production sample.
+- [x] 11 additive migrations inventory verified by CI #499 on isolated PostgreSQL; local production contract and rollback tests (283 run, 2 skip) passed. Compose validator passed in CI; unavailable locally without Docker.
+- [x] CI #499 green including recovery and tracking; final cancellation safety patch requires new exact-head CI.
+- [ ] Before activation, prove oldest supported app can still complete legacy postpaid/upfront orders, install new Mobile app and test all four roles. Old app cannot acknowledge new inspection contract; do not enable if users cannot update.
+- [ ] On authorized staging/Cloudinary sandbox, execute demo cases with real user/app upload + report, fee 0, fee 50k/300k after Catalog update 70k, A/B and C (paid linked extra), timeout, appeal and admin no-fee, verify ledger operation/transfer IDs. Simulate deadlines in test only.
+- [ ] Real staged RabbitMQ/Wallet recovery, staging rollback drill and backup/PITR confirmation; never manipulate production ledger or run down migrations.
+- [ ] Independent review of latest head, resolve P1/P2, owner approve release; no merge/deploy or activation here.
+
+Activation rollback: set only the publication switch false and refresh Order after explicit approval. Do not stop workers or remove schema while pending inspection orders/appeals/refunds/settlements exist. Before any binary rollback, use read-only service/DB audit in authorized staging, verify all inspection liabilities and reconciler health. If a compatible rollback image is unavailable, fix forward with publication off. Leave existing production configuration untouched.

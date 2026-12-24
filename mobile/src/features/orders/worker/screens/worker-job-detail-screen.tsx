@@ -21,6 +21,7 @@ import {
 } from '@/features/tracking';
 import { WorkerCashPaymentCard } from '@/features/wallet/worker/components/worker-cash-payment-card';
 import { OrderDisputeModal, OrderEvidenceGallery } from '../../components';
+import { OrderInspectionPanel } from '../../components/order-inspection-panel';
 import { useWorkerJobDetail } from '../../hooks/use-worker-jobs';
 import { getDisputeCategoryLabel } from '../../utils/dispute-utils';
 
@@ -222,7 +223,10 @@ export function WorkerJobDetailScreen({
     }
   };
 
+  const inspectionBlocked = Boolean(order?.inspectionPolicyVersion && order.canStartRepair !== true);
   const handleStartOrder = async () => {
+    if (inspectionBlocked)
+      return;
     try {
       if (jobId === 'JOB-1020') {
         setDemoStatus('in_progress');
@@ -252,6 +256,7 @@ export function WorkerJobDetailScreen({
 
       <ScrollView testID="worker-job-detail-screen" className="flex-1 p-4">
         {order?.id && jobId !== 'JOB-1020' ? <WorkerCashPaymentCard key={order.id} orderId={order.id} completed={order.status === 'completed'} /> : null}
+        {order?.inspectionPolicyVersion ? <OrderInspectionPanel key={order.id} order={order} role="worker" onRefresh={refetch} onDispute={() => setIsDisputeOpen(true)} /> : null}
         {isLoading && (
           <View className="items-center justify-center py-4">
             <ActivityIndicator size="small" color={PRIMARY_COLOR} />
@@ -386,12 +391,14 @@ export function WorkerJobDetailScreen({
                 label={
                   isStartingOrder
                     ? 'Đang bắt đầu...'
-                    : isTooEarly
-                      ? 'Chưa tới giờ (Mở trước 30 phút)'
-                      : '2. Bắt Đầu Thi Công (ORD-07)'
+                    : inspectionBlocked
+                      ? 'Chờ hoàn tất khảo sát'
+                      : isTooEarly
+                        ? 'Chưa tới giờ (Mở trước 30 phút)'
+                        : '2. Bắt Đầu Thi Công (ORD-07)'
                 }
                 variant="default"
-                disabled={isStartingOrder || isTooEarly}
+                disabled={isStartingOrder || isTooEarly || inspectionBlocked}
                 className={`h-12 w-full rounded-2xl ${isTooEarly ? 'bg-neutral-400' : 'bg-blue-600'}`}
                 textClassName="text-sm font-bold text-white"
                 onPress={handleStartOrder}

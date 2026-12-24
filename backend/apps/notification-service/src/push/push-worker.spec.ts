@@ -128,6 +128,21 @@ describe('PushWorkerService', () => {
     expect(provider.sendEach).not.toHaveBeenCalled();
   });
 
+  it('does not deliver stale inspection reminder retries', async () => {
+    const job: PushJobWithRelations = {
+      id: 'job-expired', notificationId: 'notif-expired', deviceTokenId: 'dev-expired',
+      attemptNo: 2, deliveryAttemptKey: 'push:notif-expired:dev-expired',
+      status: 'processing', attemptedAt: null,
+      notification: { id: 'notif-expired', recipientUserId: 'user-1', title: 'Nhắc khảo sát', body: 'Kiểm tra đơn hàng',
+        eventType: 'order.inspection.reminder', category: 'order', sourceEntityId: 'order-1', serviceRequestId: null,
+        payload: { decisionDeadlineAt: '2020-01-01T00:00:00Z' } },
+      deviceToken: { id: 'dev-expired', userId: 'user-1', pushToken: 'valid-fcm-token', isActive: true },
+    };
+    await worker.processJobs([job]);
+    expect(provider.sendEach).not.toHaveBeenCalled();
+    expect(pushJobs.markJobFailed).toHaveBeenCalledWith('job-expired', expect.objectContaining({ isTransient: false, errorMessage: expect.stringContaining('deadline') }), null);
+  });
+
   it('processes valid jobs, sends to provider, and marks success', async () => {
     const validJob: PushJobWithRelations = {
       id: 'job-2',

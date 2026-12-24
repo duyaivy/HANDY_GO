@@ -505,6 +505,26 @@ describe('WorkerJobDetailScreen Tracking & Realtime Event Integration', () => {
     expect(screen.queryByTestId('worker-complete-job-nav-btn')).toBeNull();
   });
 
+  it('blocks starting inspection orders until Order authorizes repair', () => {
+    const startOrder = jest.fn();
+    (useWorkerJobDetail as jest.Mock).mockReturnValue({
+      ...defaultWorkerJobMock,
+      order: {
+        ...mockJobOrderBase,
+        status: 'confirmed',
+        paymentState: 'paid',
+        inspectionPolicyVersion: 'inspection-v1',
+        inspectionFeeSnapshot: '50000',
+        canStartRepair: false,
+      },
+      startOrder,
+    });
+    render(<WorkerJobDetailScreen jobId="job-123" />);
+    expect(screen.getByTestId('worker-start-order-btn')).toBeDisabled();
+    fireEvent.press(screen.getByTestId('worker-start-order-btn'));
+    expect(startOrder).not.toHaveBeenCalled();
+  });
+
   it('ignores events for another order', () => {
     render(<WorkerJobDetailScreen jobId="job-123" />);
     act(() => capturedEventHandler?.({

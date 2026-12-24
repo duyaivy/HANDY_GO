@@ -764,6 +764,19 @@ describe('ServiceRequestsService', () => {
       },
     );
 
+    it.each([undefined, 'false', 'TRUE'])('does not activate inspection during mixed-version rollout with flag %s', async (flag) => {
+      prismaMock.serviceRequest.findUnique.mockResolvedValue(oldDraft);
+      // An old Catalog response has no inspectionFee. The legacy branch must
+      // still publish with its original minimum and no inspection marker.
+      const config = { get: (key: string) => key === 'ORDER_INSPECTION_ENABLED' ? flag : undefined };
+      const rolling = new ServiceRequestsService(prismaMock, outboxRepoMock, pricingEstimatorMock, catalogPricingMock, config as never);
+      await expect(rolling.publish(mockRequestId, mockUserId)).resolves.toMatchObject({
+        inspectionPolicyVersion: null, minimumBidPriceSnapshot: 150000,
+      });
+      expect(catalogPricingMock.getMinimumPrice).toHaveBeenCalledWith(oldDraft.serviceId);
+      expect(catalogPricingMock.getServicePricing).not.toHaveBeenCalled();
+    });
+
     it('rejects an old draft whose price range cannot reach the new floor', async () => {
       prismaMock.serviceRequest.findUnique.mockResolvedValue(oldDraft);
       catalogPricingMock.getServicePricing.mockResolvedValue({

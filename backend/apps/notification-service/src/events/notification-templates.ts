@@ -1,4 +1,4 @@
-import type { NotificationEventType } from './event-contracts.js';
+import type { NotificationEvent, NotificationEventType } from './event-contracts.js';
 
 export type RecipientRole =
   'customer' | 'worker' | 'payer' | 'recipient' | 'owner';
@@ -45,6 +45,12 @@ const templates = {
     'Đơn hàng đã được xác nhận',
     '{{audience}} đã được tạo thành công.',
   ],
+  'order.inspection.reported': ['Có báo cáo khảo sát', 'Thợ đã gửi báo cáo khảo sát. Vui lòng xem chi tiết đơn hàng và phản hồi.'],
+  'order.inspection.reminder': ['Sắp hết hạn phản hồi khảo sát', 'Kiểm tra đơn hàng và phản hồi nếu bạn chưa quyết định.'],
+  'order.inspection.decided': ['Khách đã phản hồi khảo sát', 'Vui lòng mở đơn hàng để kiểm tra quyết định và điều kiện thi công.'],
+  'order.inspection.resolution_updated': ['Khiếu nại khảo sát đã có kết quả', 'Admin đã cập nhật kết luận. Hãy kiểm tra chi tiết và trạng thái xử lý tiền trong đơn hàng.'],
+  'order.extra_cost.approved': ['Cần thanh toán chi phí phát sinh', 'Vui lòng thanh toán khoản phát sinh đã đồng ý trước khi thi công.'],
+  'payment.inspection.resolved': ['Đã xử lý tài chính khảo sát', 'Kết quả hoàn tiền và phí khảo sát đã được xác minh. Xem chi tiết trong đơn hàng.'],
   'order.status.changed': [
     'Đơn hàng có cập nhật',
     '{{audience}} vừa có cập nhật trạng thái.',
@@ -86,7 +92,19 @@ export function renderNotificationTemplate(
   type: NotificationEventType,
   role: RecipientRole,
   transitionTemplate?: NotificationTemplate,
+  event?: NotificationEvent,
 ) {
+  if (event?.eventType === 'order.inspection.decided') {
+    const body = event.data.decision === 'accept_original'
+      ? 'Khách đã đồng ý giá ban đầu. Kiểm tra điều kiện bắt đầu thi công.'
+      : event.data.decision === 'accept_extra_cost'
+        ? 'Khách đã đồng ý phát sinh. Chờ xác minh thanh toán trước khi thi công.'
+        : 'Khách đã từ chối sửa chữa. Xem trạng thái hủy và phí khảo sát trong đơn hàng.';
+    return { title: 'Khách đã phản hồi khảo sát', body };
+  }
+  if (event?.eventType === 'order.cancelled' && event.data.inspectionDisposition) {
+    return { title: 'Đơn khảo sát đã hủy', body: 'Đơn hàng đã hủy. Xem chính sách hoàn tiền, phí khảo sát và trạng thái xử lý trong chi tiết đơn hàng.' };
+  }
   const [title, template] =
     type === 'order.status.changed' && transitionTemplate
       ? [transitionTemplate.title, transitionTemplate.body]

@@ -334,6 +334,33 @@ describe('T05 decision and prestart payment', () => {
     expect(report.decision).toBe('accept_extra_cost'); // prior approval preserved
   });
 
+  it('persists one reminder in the outbox during the last 5 minutes only', async () => {
+    const now = new Date();
+    report.decisionDeadlineAt = new Date(now.getTime() + 300_001);
+    expect(await service.remindInspection(orderId, now)).toBe(false);
+    report.decisionDeadlineAt = new Date(now.getTime() + 300_000);
+    expect(await service.remindInspection(orderId, now)).toBe(true);
+    expect(await service.remindInspection(orderId, now)).toBe(false);
+    expect(outbox.createEvent.mock.calls.map(([e]: any[]) => e).filter((e: any) => e.eventType === 'order.inspection.reminder')).toEqual([
+      expect.objectContaining({ payload: expect.objectContaining({ orderId, reportId: report.id, customerUserId: customer, workerUserId: worker }) }),
+    ]);
+  });
+
+  it('never reminds an expired, decided, disputed or resumed inspection', async () => {
+    const now = new Date();
+    report.decisionDeadlineAt = now;
+    expect(await service.remindInspection(orderId, now)).toBe(false);
+    report.decisionDeadlineAt = new Date(now.getTime() + 1000);
+    report.decisionId = 'decided';
+    expect(await service.remindInspection(orderId, now)).toBe(false);
+    report.decisionId = null;
+    order.status = 'disputed';
+    expect(await service.remindInspection(orderId, now)).toBe(false);
+    order.status = 'confirmed';
+    report.decisionResumedAt = now;
+    expect(await service.remindInspection(orderId, now)).toBe(false);
+  });
+
   it('expires only a report with no response; repeated scans are no-ops', async () => {
     report.decisionDeadlineAt = new Date(Date.now() - 1);
     expect(await service.expireInspection(orderId)).toBe(true);
@@ -378,7 +405,13 @@ describe('T05 decision and prestart payment', () => {
   it('customer cancellation with existing report retains its snapshot, worker cannot use same route', async () => {
     order.inspectionFeeSnapshot = 50000;
     await expect(service.cancel(orderId, worker, { reason: 'cannot repair' })).rejects.toMatchObject({ status: 409 });
-    await service.cancel(orderId, customer, { reason: 'No longer required' });
+    // A stale client (including one opened before the report arrived) cannot
+    // silently accept a fee-bearing cancellation.
+    await expect(service.cancel(orderId, customer, { reason: 'No longer required' })).rejects.toMatchObject({ status: 409, response: { code: 'INSPECTION_CANCEL_TERMS_REQUIRED' } });
+    await expect(service.cancel(orderId, customer, { reason: 'No longer required', inspectionReportId: extraId })).rejects.toMatchObject({ status: 409 });
+    expect(order.status).toBe('confirmed');
+    expect(outbox.createEvent).not.toHaveBeenCalled();
+    await service.cancel(orderId, customer, { reason: 'No longer required', inspectionReportId: reportId });
     expect(await internal.getInspectionResolution(orderId)).toMatchObject({ orderStatus: 'cancelled', disposition: 'valid_inspection_fee', inspectionFeeSnapshot: '50000' });
   });
 
@@ -386,7 +419,7 @@ describe('T05 decision and prestart payment', () => {
     await service.decideInspection(orderId, customer, request);
     report.decisionDeadlineAt = new Date(Date.now() - 1);
     expect(await service.expireInspection(orderId)).toBe(false);
-    await service.cancel(orderId, customer, { reason: 'Stop' });
+    await service.cancel(orderId, customer, { reason: 'Stop', inspectionReportId: reportId });
     order.inspectionAppealDeadlineAt = new Date(Date.now() - 1);
     await expect(service.dispute(orderId, customer, { reason: 'Late appeal' })).rejects.toMatchObject({ status: 409 });
   });

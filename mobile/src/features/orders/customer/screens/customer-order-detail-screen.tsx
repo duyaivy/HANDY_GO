@@ -27,6 +27,7 @@ import {
 import { PaymentApi } from '@/features/wallet/api/payment.api';
 import { OrderPaymentModal } from '@/features/wallet/customer/components/order-payment-modal';
 import { walletQueryKeys } from '@/features/wallet/hooks/wallet-query-keys';
+import { formatPointsToVND } from '@/features/wallet/utils/formatters';
 import {
   OrderDisputeModal,
   OrderEvidenceGallery,
@@ -36,6 +37,7 @@ import {
   OrderStatusStepper,
   OrderWorkerCard,
 } from '../../components';
+import { OrderInspectionPanel } from '../../components/order-inspection-panel';
 import { useCustomerOrderDetail } from '../../hooks/use-customer-orders';
 import { canCreateOrderReview, useOrderReview } from '../../hooks/use-order-review';
 import { getCancelErrorMessage } from '../../utils/cancel-error-message';
@@ -358,9 +360,13 @@ export function CustomerOrderDetailScreen({
     || (isPlumberOrder ? 'Sửa chữa rò rỉ đường ống nước bồn rửa chén và thay van xả nước' : undefined);
 
   const handleCancelOrder = () => {
+    const inspectionReportId = order?.inspectionPolicyVersion ? order.inspection?.reportId : undefined;
+    const cancellationMessage = inspectionReportId && order?.inspectionFeeSnapshot != null
+      ? `Hủy sau khảo sát sẽ giữ phí ${formatPointsToVND(order.inspectionFeeSnapshot)}. Phần còn lại được hoàn theo chính sách; có thể khiếu nại trong 24 giờ. Bạn có chắc chắn muốn hủy?`
+      : 'Bạn có chắc chắn muốn hủy đơn hàng này không?';
     Alert.alert(
       'Hủy đơn hàng',
-      'Bạn có chắc chắn muốn hủy đơn hàng này không?',
+      cancellationMessage,
       [
         { text: 'Không', style: 'cancel' },
         {
@@ -369,7 +375,8 @@ export function CustomerOrderDetailScreen({
           onPress: async () => {
             try {
               if (orderId && !orderId.startsWith('demo-')) {
-                await cancelOrder('Khách hàng yêu cầu hủy đơn');
+                const reason = 'Khách hàng yêu cầu hủy đơn';
+                await cancelOrder(inspectionReportId ? { reason, inspectionReportId } : reason);
               }
               Alert.alert('Thành công', 'Đơn hàng đã được hủy thành công.', [
                 {
@@ -383,6 +390,7 @@ export function CustomerOrderDetailScreen({
             }
             catch (err) {
               const msg = getCancelErrorMessage(err);
+              void refetch();
               Alert.alert('Không thể hủy đơn', msg);
             }
           },
@@ -531,6 +539,7 @@ export function CustomerOrderDetailScreen({
           </View>
         )}
 
+        {order?.inspectionPolicyVersion ? <OrderInspectionPanel key={order.id} order={order} role="customer" paymentId={payment?.id} onRefresh={refetch} onDispute={handleOpenDispute} /> : null}
         {/* 1. Hero Status Banner & Stepper */}
         <OrderStatusStepper
           status={currentStatus}
@@ -962,6 +971,13 @@ export function CustomerOrderDetailScreen({
                   ? 'Thanh toán trước bằng Ví HandyGo. Số tiền sẽ được giữ an toàn cho đến khi bạn nghiệm thu.'
                   : undefined
               }
+              inspectionTerms={isUpfrontPayableStatus && order.inspectionFeeSnapshot != null && order.inspectionPolicyVersion
+                ? {
+                    inspectionFeeSnapshot: order.inspectionFeeSnapshot,
+                    policyVersion: order.inspectionPolicyVersion,
+                  }
+                : undefined}
+              onInspectionTermsChanged={() => { void refetch(); }}
               needsConfirmation={currentStatus === 'awaiting_customer_confirmation'}
               onConfirmCompletion={confirmCompletion}
               onResult={handlePaymentResult}

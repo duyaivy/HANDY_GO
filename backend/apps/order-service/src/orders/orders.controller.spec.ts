@@ -98,6 +98,34 @@ it('requires gateway trust and validates inspection decision body', async () => 
   } finally { await app.close(); }
 });
 
+it('accepts legacy and canonical cancellation payloads only from trusted gateway and validates report ID', async () => {
+  const cancel = vi.fn().mockResolvedValue({ status: 'cancelled' });
+  const module = await Test.createTestingModule({
+    controllers: [OrdersController],
+    providers: [
+      { provide: OrdersService, useValue: { cancel } },
+      { provide: ConfigService, useValue: { internalServiceSecret: 'test-internal-secret' } },
+    ],
+  }).compile();
+  const app = module.createNestApplication();
+  app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }));
+  await app.init();
+  const orderId = randomUUID(), userId = randomUUID(), reportId = randomUUID();
+  const post = () => request(app.getHttpServer()).post(`/orders/${orderId}/cancel`).set('x-user-id', userId);
+  const trusted = () => post().set('x-internal-secret', 'test-internal-secret');
+  try {
+    await post().send({ reason: 'Changed plan' }).expect(403);
+    await trusted().send({ reason: 'Changed plan', inspectionReportId: 'invalid' }).expect(400);
+    expect(cancel).not.toHaveBeenCalled();
+    await trusted().send({ cancelReason: 'Changed plan' }).expect(200);
+    await trusted().send({ reason: 'Changed plan', inspectionReportId: reportId }).expect(200);
+    expect(cancel.mock.calls[0][2]).toMatchObject({ reason: 'Changed plan' });
+    expect(cancel.mock.calls[1][2]).toMatchObject({ reason: 'Changed plan', inspectionReportId: reportId });
+  } finally {
+    await app.close();
+  }
+});
+
 describe('OrdersController', () => {
   let controller: OrdersController;
   let serviceMock: {

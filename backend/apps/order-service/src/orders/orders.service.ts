@@ -1062,6 +1062,9 @@ export class OrdersService {
         if (report && order.customerUserId !== userId) {
           throw new ConflictException({ code: 'INSPECTION_RESOLUTION_REQUIRED', message: 'Open a dispute to cancel after inspection as a worker or administrator.' });
         }
+        if ((report && dto.inspectionReportId !== report.id) || (!report && dto.inspectionReportId)) {
+          throw new ConflictException({ code: 'INSPECTION_CANCEL_TERMS_REQUIRED', message: 'Reload the order and confirm the current inspection report and fee before cancelling.' });
+        }
         return this.cancelInspectionTx(tx, order, {
           disposition: report ? 'valid_inspection_fee' : 'no_inspection_fee',
           cause: report ? 'customer_cancel' : 'before_report',
@@ -1201,6 +1204,25 @@ export class OrdersService {
       },
     }, tx);
     return this.formatOrderResponse({ ...cancelledOrder, statusHistory: [history] });
+  }
+
+  /** Queue the five-minute reminder under the same Order lock as decision and expiry. */
+  async remindInspection(orderId: string, now = new Date()): Promise<boolean> {
+    return this.prisma.$transaction(async tx => {
+      const order = await this.lockAndGetOrderOrThrow(orderId, tx);
+      if (!order.inspectionPolicyVersion || order.status !== 'confirmed' || order.paymentState !== 'paid' || order.inspectionResolutionId) return false;
+      const report = await tx.orderInspection.findUnique({ where: { orderId } });
+      if (!report || report.decisionId || report.decisionResumedAt || report.reminderEnqueuedAt ||
+          report.decisionDeadlineAt <= now || report.decisionDeadlineAt.getTime() > now.getTime() + 300_000) return false;
+      await tx.orderInspection.update({ where: { orderId }, data: { reminderEnqueuedAt: now } });
+      await this.outboxRepo.createEvent({
+        aggregateType: ORDER_CONSTANTS.AGGREGATE_ORDER, aggregateId: order.id,
+        eventType: EVENT_PATTERNS.ORDER_INSPECTION_REMINDER, eventVersion: 1,
+        payload: { orderId, reportId: report.id, customerUserId: order.customerUserId, workerUserId: order.workerUserId,
+          recommendation: report.recommendation, occurredAt: now.toISOString(), decisionDeadlineAt: report.decisionDeadlineAt.toISOString() },
+      }, tx);
+      return true;
+    });
   }
 
   /** DB-backed polling rechecks the same Order row lock used by decision/dispute/start. */
@@ -2930,7 +2952,7 @@ export class OrdersService {
           inspectionFeeSnapshot: order.inspectionFeeSnapshot!.toString(), occurredAt: now.toISOString() },
       }, tx);
     }
-    await this.emitOrderStatusChangedEvent(tx, order, 'disputed', status, { reason: dto.resolutionNote, resolution: dto.action, resolvedAt: now.toISOString() });
+    await this.emitOrderStatusChangedEvent(tx, order, 'disputed', status, { reason: dto.resolutionNote, resolution: dto.action, resolvedAt: now.toISOString(), ...(isAppeal && { resolutionId: order.inspectionResolutionId }) });
     const resolved = await tx.order.findUniqueOrThrow({ where: { id: order.id } });
     return this.formatOrderResponse({ ...resolved, statusHistory: [history] });
   }
