@@ -21,6 +21,7 @@ HANDY_GO bổ sung bước kiểm tra trước khi sửa để xác nhận tình
 | [10 · Handoff context](10-handoff-context.md) | Điểm tiếp tục và lệnh xác minh |
 | [11 · Decision log](11-decision-log.md) | Quyết định thiết kế và lịch sử thay đổi |
 | [12 · Integration evidence](12-integration-evidence.md) | Ma trận TC01–TC32, bằng chứng T11 và các blocker |
+| [13 · Self-review and handoff](13-review-and-handoff.md) | Findings, regression, release gates và bàn giao |
 
 ## Thứ tự thực hiện
 

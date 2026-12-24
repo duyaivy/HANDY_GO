@@ -28,16 +28,16 @@
 | 13 | Native empty photos and unverified receipt rejected, no report persisted. T04 unit invalid description/reason. | Real Cloudinary/device upload pending. |
 | 14 | Native wrong worker denied submit. | Real Gateway JWT/device not repeated. |
 | 15 | Native wrong customer denied decision. | Real Gateway JWT/device not repeated. |
-| 16 | Native duplicate report/decision same ID, one report/event. | Broker duplicate staged separately. |
+| 16 | Native duplicate report/decision same ID, one report/event. | CI #499 TC23 confirmed broker duplicate/restart. |
 | 17 | Native actual PostgreSQL row lock: accept-original vs deadline worker exactly one outcome/event. | T05 unit different decisions; no claim all interleavings exhausted. |
 | 18 | Native HG99 legacy upfront repair; CI #497 existing legacy cash/pricing tests. | Older app compatibility remains T12/device. |
 | 19 | Native fee increased before accept prevents stale quote; no Order written, later acceptance freezes fee. | Bidding source verifier mocked. |
 | 20 | Native missing/stale ack denied, zero attempts/Wallet unchanged; exact ack proceeds. | Device UI pending. |
-| 21 | Native same event/new event ID and concurrent refund retries yield one refund/transfer. | New broker outage test pending. |
-| 22 | Native one worker credit after appeal window and no credit for zero fee; actual payout recovery. | Broker exact-head result pending. |
-| 23 | New test: stop durable Payment RabbitMQ consumer, actual Order cancellation/outbox commit, publish while down, restart and verify one refund/final projection. | NOT VERIFIED locally: broker unavailable; exact-head required Payment CI pending. |
+| 21 | Native same event/new event ID and concurrent refund retries yield one refund/transfer. | CI #499 TC23 pass. |
+| 22 | Native one worker credit after appeal window and no credit for zero fee; actual payout recovery. | CI #499 Payment transport pass. |
+| 23 | New test: stop durable Payment RabbitMQ consumer, actual Order cancellation/outbox commit, publish while down, restart and verify one refund/final projection. | CI #499 Payment integration 103/103, TC23 passed. Local broker unavailable. |
 | 24 | Native actual Wallet HTTP stopped during refund and during fee-only settlement; restart reconciles, no early pay. | No production experiment. |
-| 25 | Prior CI #497 real RabbitMQ Notification dedup/retry; new test closes Notification app while broker queues inspection report, recreates app and expects one intended delivery. | New restart test NOT VERIFIED locally; CI pending, no FCM/device receipt. |
+| 25 | Prior CI #497 real RabbitMQ Notification dedup/retry; new test closes Notification app while broker queues inspection report, recreates app and expects one intended delivery. | CI #499 Notification integration 262/262 including restart; no FCM/device receipt. |
 | 26 | Native cancellation before order.created durable retry then no debit; stale failed/success events cannot downgrade paid or resurrect refunded. | Not exhaustive network interleavings. |
 | 27 | Native concurrent duplicate refund, frozen settlement while held, real Wallet advisory-lock fence regression; T07/T08 generic refund/claim unit. | Distinct generic refund versus inspection payout under load remains follow-up. |
 | 28 | Native unique refund/settlement operation, verified transfer and financial breakdown/balance. | Stage demo evidence still needed. |
@@ -48,8 +48,13 @@
 
 ## Required next
 
-Await exact-head CI, specifically both new RabbitMQ restart tests (Payment and Notification) and required pricing job. No CI result for this checkpoint yet. Real device and Cloudinary require authorized sandbox/device credentials; do not use production. T11 is in progress pending this gate. Regression T12, independent review T13 and release preparation T14 remain separate.
+CI #499 confirmed both RabbitMQ outage/restart integration suites and required pricing. T11 matrix is complete with explicit limitations. Real device and Cloudinary require authorized sandbox/device credentials; do not use production. T12 regression and T13 self-review follow; staging/release remain separate gates.
 
 ### CI #498 result and retry gate
 
 Exact head `27b8d43c47ee4fbdd6b1d25ea7a24741c75ce201`: [Backend CI](https://github.com/duyaivy/HANDY_GO/actions/runs/51597118216/job/159476604410) unit 3010 passed / 166 skipped, required pricing 2/2 + SQL 1/1. Payment/Wallet/Order 103/103 assertions passed including TC23, but Vitest reported an unhandled AMQP "Channel ended, no reply will be forthcoming" error. This is a **failed** required integration job, not a green gate. Notification restart and Backend build skipped. Frontend, Mobile and HG64 Tracking succeeded. The retry fixture waits for broker-confirmed consumer registration before close, asserts zero consumers during outage and backlog after publish, and checks a registered consumer after restart. No production logic changed, no error suppressed; exact new CI is required.
+
+
+### CI #499 — confirmed on head `24088821c4557ff0bda805ac0231351d0e198f13`
+
+[CI #499](https://github.com/duyaivy/HANDY_GO/actions/runs/51598388866) passed all applicable jobs. [Backend](https://github.com/duyaivy/HANDY_GO/actions/runs/51598388866/job/159480886392): 3013 pass / 166 skip in ordinary suite, required pricing 2/2 + SQL 1/1, Payment/Wallet/Order **103/103** (10 suites, TC23 explicitly passed; no unhandled close error), Notification **262/262** (26 suites including new TC25), migration validators, rollback, lint, typecheck, build pass. Mobile 1291/1291, Web 327/327, real HG64 Tracking 3/3 + Mobile contracts 20/20. CI Gate passed, AI skipped (outside scope). This is isolated CI, not developer device, Cloudinary or production verification. T11 acceptance matrix covers 32 cases with evidence or specific remaining blockers.

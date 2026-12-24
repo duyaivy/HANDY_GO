@@ -19,10 +19,10 @@
 | 3 · Order Inspection | VERIFIED | T03–T06 | T03–T06 VERIFIED trong phạm vi local; concurrency PostgreSQL thực ở T11. |
 | 4 · Payment và Wallet | VERIFIED | T07–T08 | CI #494 Payment integration 88/88; native 76/76 strengthened; T11 remaining full matrix. |
 | 5 · Mobile, Admin, Notification | COMPLETED | T09–T10 | Web/Mobile/Notification implementation local and exact PR CI #497 green. Real-device/Cloudinary acceptance pending. |
-| 6 · Integration Testing | IN_PROGRESS | T11 | Native PostgreSQL/HTTP 90/90, pricing 2+1 pass; RabbitMQ restart tests await exact new PR CI. Matrix 12 records remaining cases. |
-| 7 · Regression Testing | NOT_STARTED | T12 | Sau T11. |
-| 8 · Code Review | NOT_STARTED | T13 | Sau T11–T12. |
-| 9 · Release Preparation | NOT_STARTED | T14 | Sau review, staging và quyền phát hành. |
+| 6 · Integration Testing | COMPLETED | T11 | CI #499 103/103 Payment and 262/262 Notification; native 90/90, pricing 2+1; matrix records device/external blockers. |
+| 7 · Regression Testing | COMPLETED | T12 | CI #499 full regression; final cancellation patch retest/new exact CI required. |
+| 8 · Code Review | COMPLETED | T13 | Self-review findings fixed and local verification passed; final CI and independent review remain. |
+| 9 · Release Preparation | BLOCKED | T14 | Runbook and demo checklist prepared; independent review, staged/device acceptance and owner release approval required. |
 
 ## Theo task
 
@@ -40,10 +40,10 @@ Ký hiệu `—` là chưa có dữ liệu. Nhánh `HG-111 local` dưới đây 
 | T08 | VERIFIED | T07, BD-01/06 APPROVED | Codex | HG-111 local + remote | `bed7cd60` local / `b874b393` remote | #145 | Order/Payment unit, focused, Prisma deploy/status, payment integration | Native PostgreSQL 16.14 76/76; CI #494 real Payment/Wallet/Order 88/88, 10 suites; unit 2995 pass, 155 skip, 0 fail; migration/rollback/build GREEN. | T11 full scenario matrix and review. | T09 Mobile | 2026-12-24 |
 | T09 | COMPLETED | T01–T06, T08, BD-02/04/05/08/09 | Codex + Dot | HG-111 | 468d9e3 remote / a4c948c checkpoint | #145 | Mobile and Web CI #497 + local test | Mobile, Backend, Frontend, Tracking, CI Gate green; Web local 327/327 | Device/Cloudinary E2E remains | T11 | 2026-12-24 |
 | T10 | VERIFIED | T04–T08 | Codex | HG-111 local + Draft PR | `c07225a4` local / `af217e7a` remote | #145 | Real isolated Notification PostgreSQL/RabbitMQ, Order/Payment regression, native PG16, TypeScript/lint | CI #496 Notification 261/261, Payment/Wallet/Order 89/89, native 77/77 | T11 outage matrix; no production FCM | No redo; continue integration after T09 CI | 2026-12-24 |
-| T11 | IN_PROGRESS | T01–T10 | Dot | HG-111 local | be7453b | #145 | Real Payment integration excluding broker, required pricing, lint/typecheck | 90/90 native (9 suites), pricing 2/2 + SQL 1/1, lint 0 errors (10 baseline warnings), typecheck pass | New Payment/Notification RabbitMQ tests pending exact CI; external/device and remaining cases in 12 | Verify exact head, do not proceed T12 until gate | 2026-12-24 |
-| T12 | NOT_STARTED | T11 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Chạy hồi quy/compatibility | 2026-12-23 |
-| T13 | NOT_STARTED | T11–T12 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Chuẩn bị review package | 2026-12-23 |
-| T14 | NOT_STARTED | T13, BD-08/09 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Diễn tập staging và bàn giao | 2026-12-23 |
+| T11 | COMPLETED | T01–T10 | Dot | HG-111 | 24088821 | #145 | Isolated native PostgreSQL/HTTP + PR CI #499 | 90/90 native, 103/103 Payment including TC23, 262/262 Notification including TC25, pricing 2+1; CI Gate green | Device/external and remaining cases in 12 | T12 | 2026-12-24 |
+| T12 | COMPLETED | T11 | Dot | HG-111 | 24088821 | #145 | PR CI #499; local full regression; compatibility tests | CI Backend 3013 pass / 166 skip, Mobile 1291/1291, Web 327/327, Tracking 3+20; local backend 2984 pass / 195 skip, Mobile 1293/1293 prior final UI test fix, Web retry 39/39 and CI 327/327, request mixed-version 57/57 | Final cancellation patch retest & exact CI, device/older app live compatibility | T13 | 2026-12-24 |
+| T13 | COMPLETED | T11–T12 | Dot | HG-111 | final cancellation patch | #145 | Self-review source, DTO/HTTP, native and Mobile tests | P2 cancellation payload and stale report guard fixed; Backend 144/144 focused, 2990 pass/195 skip full; native 90/90 + pricing 2+1; Mobile 63/63 focused; HTTP E2E mock 34/34 | Exact final CI and independent review | Draft PR handoff | 2026-12-24 |
+| T14 | BLOCKED | T13, BD-08/09 | Dot | HG-111 | 24088821 + next | #145 | Production validators and runbook review | 283 tests run / 2 skip; configuration validator pass; Compose validator pass in CI #499 | Staging/device/Cloudinary, independent review, release approval | Keep draft and OFF; execute staged acceptance when available | 2026-12-24 |
 
 ## Bằng chứng chuẩn bị hồ sơ
 
@@ -190,3 +190,11 @@ Codex xác minh 2026-12-24, branch `feature/HG-111_order_inspection`, base `7b7f
 
 - CI #498 on `27b8d43`: Mobile, Frontend, HG64 success, Backend/CI Gate failure. Backend unit 3010 pass/166 skip; pricing 2/2 + 1/1; Payment integration 103/103 assertions passed but 1 unhandled channel-close rejection, so TC23 remains gated and Notification was skipped. Wait for broker registration before closing the consumer; confirm durable queue offline/pending/restarted. Retry full CI, no suppress/skip.
 - T12 preliminary mixed-version test: `pnpm exec vitest run apps/order-service/src/service-requests/service-requests.service.spec.ts` 57/57 (three new cases: missing/false/invalid uppercase activation flag with legacy Catalog contract). Scoped lint and transport test collection pass. Production env example and dev Compose document/wire default-off activation. Full regression and self-review pending; no production actions.
+
+
+### T12–T14 final self-check (local)
+
+- CI #499 exact `24088821` completed GREEN. T11 evidence matrix accepted with remaining explicit external/device blockers, T12 full regression verified on this prior exact head. Self-review P2 fixes are in the final cancellation patch; [review disposition](13-review-and-handoff.md).
+- Final Backend: ordinary local suite **2990 pass / 195 skip**, 0 fail; typecheck/lint exit 0 (10 baseline warnings). HTTP+DTO+inspection focused **144/144**; native PostgreSQL/HTTP/ledger **90/90**, pricing **2/2 + 1/1**. Order mock-service HTTP E2E **34/34 across 2 suites** after adding missing Cloudinary alias to E2E config and aligning historical repeated-query assertion with existing documented multi-select acceptance (no query production change; previous main has same DTO). Direct cancellation fixtures now send trusted Gateway header.
+- Mobile final targeted **63/63**, typecheck/scoped lint clean; full local **1293/1293** earlier in same work, typecheck/full lint clean. CI #499 Mobile 1291/1291 before final fixes. Web CI #499 327/327 and build; isolated local retry of unchanged review suite 39/39 after two concurrent test timeouts. Full exact final CI required.
+- T14 documentation prepared and local production config validator / rollback tests passed. No staging, deployment, device/Cloudinary credentials. Feature stays OFF. Draft PR #145 updated with convention; final CI and formal independent review/release gates remain.

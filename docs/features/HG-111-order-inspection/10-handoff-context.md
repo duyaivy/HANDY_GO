@@ -62,3 +62,7 @@ Commit `eb68dece`; Mobile 41 suites 441/441, focused follow-up worker/panel 26/2
 ### CI #498 retry checkpoint, 2026-12-24
 
 Latest exact head `27b8d43` had failed CI despite all 103 Payment integration assertions passing (unhandled AMQP consume/close rejection). Mobile, Web, Tracking and pricing passed. Repair fixture: confirm consumer registration and durable queued message during outage, then restart. T12 mixed-version unit 57/57, docs activation and recovery switches; T11 still IN_PROGRESS pending new exact CI including Notification TC25. T12 regression, T13 self-check and T14 release preparation continue; real device/Cloudinary/staging and independent reviewer remain separate gates. Feature OFF; no merge/deploy.
+
+### Final-phase self-review checkpoint
+
+CI #499 at `24088821` is GREEN: 103/103 real Payment/Wallet/Order, 262/262 Notification, 3013 ordinary backend tests, Mobile 1291/1291, Web 327/327, Tracking 3+20, pricing 2+1. T11 matrix complete with external/device blockers. T12 regression completed at #499; final self-review identified cancellation payload mismatch and missing current inspection report confirmation. Fix includes old alias, canonical Mobile reason, trusted gateway, exact report ID under row lock, safe 409 with refresh. Final focused Backend 144/144, native 90/90 + pricing 2+1, Mobile 63/63, typecheck/scoped lint passed. See [review and handoff](13-review-and-handoff.md). Final new CI required; T14 staging/release blocked. No production action.
