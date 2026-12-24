@@ -510,6 +510,45 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
     expect(cancelOrderSpy).toHaveBeenCalledWith('ord-test-001', 'Khách hàng yêu cầu hủy đơn');
   });
 
+  it('warns about the immutable fee and confirms the current report when cancelling after inspection', async () => {
+    const inspectionOrder = {
+      ...baseOrder,
+      status: 'confirmed',
+      paymentState: 'paid',
+      paymentFlow: 'upfront_escrow',
+      inspectionPolicyVersion: 'inspection-v1',
+      inspectionFeeSnapshot: '50000',
+      inspection: {
+        reportId: 'report-1',
+        actualCondition: 'Needs repair',
+        recommendation: 'retain_price',
+        submittedAt: new Date().toISOString(),
+        decisionDeadlineAt: new Date(Date.now() + 1800000).toISOString(),
+        photos: [],
+        extraCostId: null,
+        decision: 'accept_original',
+        decisionId: 'decision-1',
+        decidedAt: new Date().toISOString(),
+      },
+      canStartRepair: true,
+    };
+    jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({ data: inspectionOrder, statusCode: 200, message: 'OK' } as any);
+    const cancelSpy = jest.spyOn(OrdersApi, 'cancelOrder').mockResolvedValue({ data: { ...inspectionOrder, status: 'cancelled' }, statusCode: 200, message: 'OK' } as any);
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
+    expect(await screen.findByText('Needs repair')).toBeOnTheScreen();
+    alert.mockClear();
+    fireEvent.press(screen.getByTestId('customer-cancel-order-btn'));
+    const dialog = alert.mock.calls.find(call => call[0] === 'Hủy đơn hàng');
+    expect(dialog?.[1]).toContain('Hủy sau khảo sát sẽ giữ phí');
+    expect(dialog?.[1]).toMatch(/50[.,]000/);
+    expect(cancelSpy).not.toHaveBeenCalled();
+    await act(async () => {
+      await dialog?.[2]?.find(button => button.text === 'Xác nhận hủy')?.onPress?.();
+    });
+    expect(cancelSpy).toHaveBeenCalledWith('ord-test-001', 'Khách hàng yêu cầu hủy đơn', 'report-1');
+  });
+
   it('renders cancelled order banner with reason and cancelled timestamp', async () => {
     const cancelledOrder = {
       ...baseOrder,

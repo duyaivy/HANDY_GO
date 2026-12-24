@@ -27,6 +27,7 @@ import {
 import { PaymentApi } from '@/features/wallet/api/payment.api';
 import { OrderPaymentModal } from '@/features/wallet/customer/components/order-payment-modal';
 import { walletQueryKeys } from '@/features/wallet/hooks/wallet-query-keys';
+import { formatPointsToVND } from '@/features/wallet/utils/formatters';
 import {
   OrderDisputeModal,
   OrderEvidenceGallery,
@@ -359,9 +360,13 @@ export function CustomerOrderDetailScreen({
     || (isPlumberOrder ? 'Sửa chữa rò rỉ đường ống nước bồn rửa chén và thay van xả nước' : undefined);
 
   const handleCancelOrder = () => {
+    const inspectionReportId = order?.inspectionPolicyVersion ? order.inspection?.reportId : undefined;
+    const cancellationMessage = inspectionReportId && order?.inspectionFeeSnapshot != null
+      ? `Hủy sau khảo sát sẽ giữ phí ${formatPointsToVND(order.inspectionFeeSnapshot)}. Phần còn lại được hoàn theo chính sách; có thể khiếu nại trong 24 giờ. Bạn có chắc chắn muốn hủy?`
+      : 'Bạn có chắc chắn muốn hủy đơn hàng này không?';
     Alert.alert(
       'Hủy đơn hàng',
-      'Bạn có chắc chắn muốn hủy đơn hàng này không?',
+      cancellationMessage,
       [
         { text: 'Không', style: 'cancel' },
         {
@@ -370,7 +375,8 @@ export function CustomerOrderDetailScreen({
           onPress: async () => {
             try {
               if (orderId && !orderId.startsWith('demo-')) {
-                await cancelOrder('Khách hàng yêu cầu hủy đơn');
+                const reason = 'Khách hàng yêu cầu hủy đơn';
+                await cancelOrder(inspectionReportId ? { reason, inspectionReportId } : reason);
               }
               Alert.alert('Thành công', 'Đơn hàng đã được hủy thành công.', [
                 {
@@ -384,6 +390,7 @@ export function CustomerOrderDetailScreen({
             }
             catch (err) {
               const msg = getCancelErrorMessage(err);
+              void refetch();
               Alert.alert('Không thể hủy đơn', msg);
             }
           },

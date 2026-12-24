@@ -763,7 +763,7 @@ describe('Order Service E2E Test Suite — Comprehensive Lifecycle (8 Scenarios)
     logStep('5.1', 'Khách hủy đơn khi ở trạng thái "created"');
     const { order: oCreated } = await createOrder(CUSTOMER_ID, WORKER_1_ID);
     const cancelCreatedRes = await request(app.getHttpServer()).post(`/api/v1/orders/${oCreated.id}/cancel`)
-      .set('x-user-id', CUSTOMER_ID).set('x-user-roles', 'customer')
+      .set('x-internal-secret', INTERNAL_SECRET).set('x-user-id', CUSTOMER_ID).set('x-user-roles', 'customer')
       .send({ reason: 'Khách hàng có việc bận đột xuất' }).expect(200);
     expect(cancelCreatedRes.body.data.status).toBe('cancelled');
     logSuccess(`Đơn hàng created đã hủy thành công: [${cancelCreatedRes.body.data.status}]`);
@@ -773,7 +773,7 @@ describe('Order Service E2E Test Suite — Comprehensive Lifecycle (8 Scenarios)
     const { order: oConfirmed } = await createOrder(CUSTOMER_ID, WORKER_1_ID);
     await request(app.getHttpServer()).post(`/api/v1/orders/${oConfirmed.id}/confirm-readiness`).set('x-user-id', WORKER_1_ID).set('x-user-roles', 'worker').expect(200);
     const cancelConfirmedRes = await request(app.getHttpServer()).post(`/api/v1/orders/${oConfirmed.id}/cancel`)
-      .set('x-user-id', WORKER_1_ID).set('x-user-roles', 'worker')
+      .set('x-internal-secret', INTERNAL_SECRET).set('x-user-id', WORKER_1_ID).set('x-user-roles', 'worker')
       .send({ reason: 'Thợ bị hư hỏng phương tiện' }).expect(200);
     expect(cancelConfirmedRes.body.data.status).toBe('cancelled');
     logSuccess(`Đơn hàng confirmed đã hủy thành công: [${cancelConfirmedRes.body.data.status}]`);
@@ -784,7 +784,7 @@ describe('Order Service E2E Test Suite — Comprehensive Lifecycle (8 Scenarios)
     await request(app.getHttpServer()).post(`/api/v1/orders/${oProgress.id}/confirm-readiness`).set('x-user-id', WORKER_1_ID).set('x-user-roles', 'worker').expect(200);
     await request(app.getHttpServer()).post(`/api/v1/orders/${oProgress.id}/start`).set('x-user-id', WORKER_1_ID).set('x-user-roles', 'worker').expect(200);
     await request(app.getHttpServer()).post(`/api/v1/orders/${oProgress.id}/cancel`)
-      .set('x-user-id', CUSTOMER_ID).set('x-user-roles', 'customer')
+      .set('x-internal-secret', INTERNAL_SECRET).set('x-user-id', CUSTOMER_ID).set('x-user-roles', 'customer')
       .send({ reason: 'Khách đổi ý muốn hủy ngang' }).expect(409);
     logSuccess('Chặn thành công: Không thể tự ý hủy đơn khi đang thi công (HTTP 409 Conflict)');
     logStepEnd();

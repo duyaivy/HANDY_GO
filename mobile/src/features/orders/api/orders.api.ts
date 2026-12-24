@@ -293,10 +293,10 @@ export const OrdersApi = {
     );
   },
 
-  cancelOrder: async (id: string, cancelReason?: string) => {
+  cancelOrder: async (id: string, reason?: string, inspectionReportId?: string) => {
     return ApiClient.post<{ statusCode: number; message: string; data: Order }>(
       `/orders/${id}/cancel`,
-      { cancelReason },
+      { reason, ...(inspectionReportId ? { inspectionReportId } : {}) },
     );
   },
 

@@ -477,7 +477,7 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
     await paymentOrders.payExtraCostWithPoints(customerUserId, payment.id, report.extraCostId!);
     await syncPendingOutboxes([order.id]);
     expect((await paymentDb.client.payment.findUniqueOrThrow({ where: { id: payment.id } })).amount).toBe(340000n);
-    await ordersService.cancel(order.id, customerUserId, { reason: 'Cancel after extra cost paid before repair' });
+    await ordersService.cancel(order.id, customerUserId, { reason: 'Cancel after extra cost paid before repair', inspectionReportId: report.reportId });
     await syncPendingOutboxes([order.id]);
     const sweep = new Date(Date.now() + 1000);
     await inspectionResolution.processDue(sweep);
@@ -581,8 +581,9 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
 
   it('HG-111 TC11/22: open appeal blocks fee even after 24h; admin no-fee decision adds only held fee refund', async () => {
     const { order, payment, customerUserId, workerUserId } = await createFundedInspectionOrder(300000n);
-    await submitVerifiedFixtureReport(order.id, workerUserId, false);
-    const cancelled = await ordersService.cancel(order.id, customerUserId, { reason: 'Cancel after valid inspection' });
+    const report = await submitVerifiedFixtureReport(order.id, workerUserId, false);
+    await expect(ordersService.cancel(order.id, customerUserId, { reason: 'Stale cancel' })).rejects.toMatchObject({ status: 409 });
+    const cancelled = await ordersService.cancel(order.id, customerUserId, { reason: 'Cancel after valid inspection', inspectionReportId: report.reportId });
     expect(cancelled).toMatchObject({ status: 'cancelled', inspectionDisposition: 'valid_inspection_fee' });
     await syncPendingOutboxes([order.id]);
     const now = new Date(Date.now() + 1000);

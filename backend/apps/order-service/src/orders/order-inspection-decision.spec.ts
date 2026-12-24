@@ -405,7 +405,13 @@ describe('T05 decision and prestart payment', () => {
   it('customer cancellation with existing report retains its snapshot, worker cannot use same route', async () => {
     order.inspectionFeeSnapshot = 50000;
     await expect(service.cancel(orderId, worker, { reason: 'cannot repair' })).rejects.toMatchObject({ status: 409 });
-    await service.cancel(orderId, customer, { reason: 'No longer required' });
+    // A stale client (including one opened before the report arrived) cannot
+    // silently accept a fee-bearing cancellation.
+    await expect(service.cancel(orderId, customer, { reason: 'No longer required' })).rejects.toMatchObject({ status: 409, response: { code: 'INSPECTION_CANCEL_TERMS_REQUIRED' } });
+    await expect(service.cancel(orderId, customer, { reason: 'No longer required', inspectionReportId: extraId })).rejects.toMatchObject({ status: 409 });
+    expect(order.status).toBe('confirmed');
+    expect(outbox.createEvent).not.toHaveBeenCalled();
+    await service.cancel(orderId, customer, { reason: 'No longer required', inspectionReportId: reportId });
     expect(await internal.getInspectionResolution(orderId)).toMatchObject({ orderStatus: 'cancelled', disposition: 'valid_inspection_fee', inspectionFeeSnapshot: '50000' });
   });
 
@@ -413,7 +419,7 @@ describe('T05 decision and prestart payment', () => {
     await service.decideInspection(orderId, customer, request);
     report.decisionDeadlineAt = new Date(Date.now() - 1);
     expect(await service.expireInspection(orderId)).toBe(false);
-    await service.cancel(orderId, customer, { reason: 'Stop' });
+    await service.cancel(orderId, customer, { reason: 'Stop', inspectionReportId: reportId });
     order.inspectionAppealDeadlineAt = new Date(Date.now() - 1);
     await expect(service.dispute(orderId, customer, { reason: 'Late appeal' })).rejects.toMatchObject({ status: 409 });
   });

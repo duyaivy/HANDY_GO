@@ -436,11 +436,13 @@ export function useCustomerOrderDetail(orderId?: string) {
   });
 
   const cancelOrderMutation = useMutation({
-    mutationFn: async (reason?: string) => {
+    mutationFn: async (payload?: string | { reason: string; inspectionReportId: string }) => {
       if (!orderId) {
         throw new Error('Order ID is required');
       }
-      const res = await OrdersApi.cancelOrder(orderId, reason);
+      const res = typeof payload === 'object'
+        ? await OrdersApi.cancelOrder(orderId, payload.reason, payload.inspectionReportId)
+        : await OrdersApi.cancelOrder(orderId, payload);
       return res.data;
     },
     onSuccess: (updatedOrder) => {
