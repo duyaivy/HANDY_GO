@@ -129,12 +129,13 @@ describe('OrderEventsService', () => {
     expect(existing.txMock.payment.create).not.toHaveBeenCalled();
   });
 
-  it('registers all eight order lifecycle, dispute, and extra-cost handlers', () => {
+  it('registers order lifecycle, inspection, dispute, and extra-cost handlers', () => {
     const { service, inbox } = setup();
     service.onModuleInit();
     expect(inbox.register.mock.calls.map(([type]) => type)).toEqual([
       'order.created',
       'order.completed',
+      'order.inspection.resolution_updated',
       'order.cancelled',
       'order.warranty.completed',
       'order.disputed',

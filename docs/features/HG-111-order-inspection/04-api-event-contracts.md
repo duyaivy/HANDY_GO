@@ -70,3 +70,7 @@ Order GET/reserve extra cost internal thêm `inspectionDecisionId` chỉ khi Ord
 ### T06 — Cancellation disposition và appeal
 
 Order lưu một resolution ID trên Order, snapshot không đổi, cause/actor/request ID để audit. C ghi resolution riêng, không sửa lịch sử B. POST cancel trước report no_inspection_fee, sau report chỉ Customer có quyền hủy giữ phí, Worker/Admin dùng dispute. Pending/bất định khóa hủy; timeout scanner 15s kiểm deadline bền vững và recheck khóa Order. Admin resolve-dispute với action cancel cần inspectionDisposition; resume confirmed không reset deadline và không timeout sau khi dispute; không complete trước sửa, không resume đơn đã hủy. Khiếu nại sau hủy 24h, chỉ Customer, giữ nguyên cancellation ID/time; kết luận tạo event order.inspection.resolution_updated cùng ID. Internal resolution trả thêm orderStatus, appealDeadlineAt, appealResolvedAt, cancelledAt, cancellationReason. Payment fail closed trước T07, không chạy generic refund.
+
+### T07 — Durable refund intent
+
+Payment inbox ghi một intent theo paymentId và decisionId, xác minh snapshot/actors. Worker poll Order internal ngoài transaction; recheck Payment lock, attempt, funded base+extra, claim và refund đã verified. Reserve phần còn lại bằng Refund hiện hữu, operation ID ổn định; không tạo zero refund. Với appeal lỗi thợ sau hoàn phần repair, dùng cùng intent và một adjustment refund cho phần phí còn giữ. Generic refund bị chặn khi intent tồn tại, settlement giữ frozen/releaseAt null tới T08. Hoàn tiền tiếp tục dùng RefundsService.resumeApproved và Wallet verified transfer.

@@ -54,6 +54,11 @@ export class OrderEventsConsumer {
     return this.inbox.consume(ORDER_DISPUTE_RESOLVED, payload, context as RmqContext);
   }
 
+  @EventPattern(EVENT_PATTERNS.ORDER_INSPECTION_RESOLUTION_UPDATED)
+  inspectionResolutionUpdated(@Payload() payload: unknown, @Ctx() context: unknown) {
+    return this.inbox.consume(EVENT_PATTERNS.ORDER_INSPECTION_RESOLUTION_UPDATED, payload, context as RmqContext);
+  }
+
   @EventPattern(ORDER_CANCELLED)
   async cancelled(@Payload() payload: unknown, @Ctx() context: unknown) {
     await this.inbox.consume(ORDER_CANCELLED, payload, context as RmqContext);

@@ -23,6 +23,7 @@ import {
 } from '../common/outbox/payment-events.js';
 import { PaymentOutboxService } from '../common/outbox/payment-outbox.service.js';
 import { CommissionRuleService } from '../commission-rules/commission-rule.service.js';
+import { InspectionResolutionService } from './inspection-resolution.service.js';
 import { RefundsService } from '../refunds/refunds.service.js';
 
 export const ORDER_CREATED = EVENT_PATTERNS.ORDER_CREATED;
@@ -119,11 +120,13 @@ export class OrderEventsService implements OnModuleInit {
     private readonly outbox: PaymentOutboxService,
     @Optional() private readonly database?: PaymentPrismaService,
     @Optional() private readonly refunds?: RefundsService,
+    @Optional() private readonly inspection?: InspectionResolutionService,
   ) {}
 
   onModuleInit(): void {
     this.inbox.register(ORDER_CREATED, (data, tx) => this.onCreated(data, tx));
     this.inbox.register(ORDER_COMPLETED, (data, tx) => this.onCompleted(data, tx));
+    this.inbox.register(EVENT_PATTERNS.ORDER_INSPECTION_RESOLUTION_UPDATED, (data, tx) => this.onInspectionResolutionUpdated(data, tx));
     this.inbox.register(ORDER_CANCELLED, (data, tx) => this.onCancelled(data, tx));
     this.inbox.register(ORDER_WARRANTY_COMPLETED, (data, tx) => this.onWarrantyCompleted(data, tx));
     this.inbox.register(ORDER_DISPUTED, (data, tx) => this.onDisputed(data, tx));
@@ -559,7 +562,8 @@ export class OrderEventsService implements OnModuleInit {
     // Inspection cancellation has its own financial disposition. Until T07 installs
     // the purpose-specific intent handler, never fall through to the legacy refund.
     if (payment.inspectionPolicyVersion || data.inspectionDisposition !== undefined) {
-      throw new RetryableInboundError('Inspection cancellation requires dedicated refund intent');
+      if (!this.inspection) throw new RetryableInboundError('Inspection cancellation requires dedicated refund intent');
+      return this.inspection.record(data, tx);
     }
     if (payment.status === 'cancelled' || payment.status === 'refunded') return;
     if (payment.status === 'processing') throw new RetryableInboundError('Payment is being processed; cancellation deferred');
@@ -616,6 +620,11 @@ export class OrderEventsService implements OnModuleInit {
     }
 
     this.logger.warn(`order.cancelled ignored: payment ${payment.id} is already ${payment.status}`);
+  }
+
+  async onInspectionResolutionUpdated(data: Record<string, unknown>, tx: PaymentTx): Promise<void> {
+    if (!this.inspection) throw new RetryableInboundError('Inspection resolution handler unavailable');
+    return this.inspection.record(data, tx, true);
   }
 
   async executeCancelRefundAfterInbox(raw: unknown): Promise<void> {
