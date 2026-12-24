@@ -13,6 +13,7 @@ export const EVENT_PATTERNS = {
 
   ORDER_CREATED: 'order.created',
   ORDER_INSPECTION_REPORTED: 'order.inspection.reported',
+  ORDER_INSPECTION_RESOLUTION_UPDATED: 'order.inspection.resolution_updated',
   ORDER_INSPECTION_DECIDED: 'order.inspection.decided',
   ORDER_ACCEPTED: 'order.accepted',
   ORDER_STATUS_CHANGED: 'order.status.changed',

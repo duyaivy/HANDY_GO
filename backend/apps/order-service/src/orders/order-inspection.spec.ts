@@ -38,7 +38,8 @@ describe('T04 inspection reports', () => {
       $queryRaw: vi.fn().mockResolvedValue([]),
       order: {
         findUnique: vi.fn(async () => order),
-        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        updateMany: vi.fn(async ({ data }) => { Object.assign(order, data); return { count: 1 }; }),
+        findUniqueOrThrow: vi.fn(async () => order),
       },
       orderInspection: {
         findUnique: vi.fn(async () => report),
@@ -57,6 +58,7 @@ describe('T04 inspection reports', () => {
         count: vi.fn().mockResolvedValue(0),
         delete: vi.fn(),
       },
+      orderStatusHistory: { create: vi.fn(async ({ data }) => data) },
       orderExtraCost: { create: vi.fn().mockResolvedValue({ id: 'extra-id' }) },
     };
     prisma = { $transaction: vi.fn(async (cb) => cb(tx)), order: tx.order };
@@ -244,7 +246,7 @@ describe('T04 inspection reports', () => {
   it('prevents the generic cancellation path from bypassing inspection financial disposition', async () => {
     await service.submitInspection(id, worker, dto);
     await expect(
-      service.cancel(id, customer, { reason: 'stop' }),
+      service.cancel(id, worker, { reason: 'stop' }),
     ).rejects.toMatchObject({
       status: 409,
       response: expect.objectContaining({
@@ -253,4 +255,13 @@ describe('T04 inspection reports', () => {
     });
     expect(tx.order.updateMany).not.toHaveBeenCalled();
   });
+  it('cancels before a valid report with no fee and rejects cancellation while payment is pending', async () => {
+    order.paymentState = 'pending';
+    await expect(service.cancel(id, customer, { reason: 'stop' })).rejects.toMatchObject({ status: 409 });
+    order.paymentState = 'paid';
+    await service.cancel(id, customer, { reason: 'stop' });
+    expect(order).toMatchObject({ status: 'cancelled', inspectionDisposition: 'no_inspection_fee' });
+    expect(outbox.createEvent).toHaveBeenCalledWith(expect.objectContaining({ eventType: 'order.cancelled', payload: expect.objectContaining({ inspectionDisposition: 'no_inspection_fee' }) }), tx);
+  });
+
 });

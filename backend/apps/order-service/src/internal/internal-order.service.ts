@@ -14,6 +14,7 @@ import {
   ORDER_ERROR_CODES,
   ORDER_ERROR_MESSAGES,
 } from '../common/constants/order-errors.js';
+import type { InspectionResolutionResponseDto } from './dto/inspection-resolution-response.dto.js';
 import type { BiddingEligibilityResponseDto } from './dto/bidding-eligibility-response.dto.js';
 import type {
   InternalOrderExtraCostResponseDto,
@@ -75,6 +76,25 @@ export class InternalOrderService {
     private readonly prisma: PrismaService,
     private readonly catalogPricing?: CatalogPricingClient,
   ) {}
+
+  async getInspectionResolution(orderId: string): Promise<InspectionResolutionResponseDto> {
+    const order = await this.prisma.order.findUnique({ where: { id: orderId } });
+    if (!order) throw new NotFoundException('Order not found');
+    if (!order.inspectionPolicyVersion || !order.inspectionResolutionId || order.inspectionFeeSnapshot == null ||
+        !order.cancelledAt || !order.inspectionCancellationReason ||
+        (order.status !== 'cancelled' && order.status !== 'disputed') ||
+        (order.inspectionDisposition !== 'valid_inspection_fee' && order.inspectionDisposition !== 'no_inspection_fee')) {
+      throw new ConflictException('No committed inspection resolution');
+    }
+    return {
+      orderId, customerUserId: order.customerUserId, workerUserId: order.workerUserId,
+      decisionId: order.inspectionResolutionId, disposition: order.inspectionDisposition,
+      inspectionFeeSnapshot: order.inspectionFeeSnapshot.toString(), orderStatus: order.status,
+      appealDeadlineAt: order.inspectionAppealDeadlineAt?.toISOString() ?? null,
+      appealResolvedAt: order.inspectionAppealResolvedAt?.toISOString() ?? null,
+      cancelledAt: order.cancelledAt.toISOString(), cancellationReason: order.inspectionCancellationReason,
+    };
+  }
 
   private async lockOrderRow(
     tx: Prisma.TransactionClient,

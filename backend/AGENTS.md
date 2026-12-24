@@ -126,6 +126,7 @@ pnpm run lint
 | **`@app/cloudinary`**<br>`libs/cloudinary/src/` | `CloudinaryModule`<br>`CloudinaryService` | **Cloudinary Media Storage Integration.** Streaming image upload (`uploadImage`) and signed direct big-video chunk upload initialization (`createVideoUploadSignature`). |
 | `@app/cloudinary` | `CloudinaryService.verifyInspectionPhoto({publicId, ownerId, uploadReceipt})` | Verifies exact image receipt ownership then resolves the existing public provider URL; returns null for invalid or unavailable media. Used by Order T04. |
 | `@app/common` | `EVENT_PATTERNS.ORDER_INSPECTION_REPORTED` | Transactional report-submitted event carrying report ID, participant IDs and decision deadline. Use via Order outbox; no financial entitlement. |
+| `@app/common` | `EVENT_PATTERNS.ORDER_INSPECTION_RESOLUTION_UPDATED` | Appeal outcome with unchanged resolution ID; Payment re-verifies current disposition before adjustment. |
 | `@app/common` | `EVENT_PATTERNS.ORDER_INSPECTION_DECIDED` | A/B decision event written with inspection and extra-cost updates in Order outbox. Extra payment success now includes additive attemptId. |
 
 ---
@@ -134,6 +135,8 @@ pnpm run lint
 
 | File Path | Function / Class | Purpose & Usage Contract |
 | :--- | :--- | :--- |
+| `apps/order-service/src/internal/internal-order.service.ts` | `getInspectionResolution(orderId)` | Internal Order outcome GET with committed resolution ID, disposition, immutable fee, appeal deadline/open state and resolution time; Payment must verify before reserving/refunding/settling. |
+| `apps/order-service/src/orders/workers/inspection-deadline-scheduler.service.ts` | `InspectionDeadlineSchedulerService.scan(now)` | Polls durable report deadlines every 15s; calls OrdersService.expireInspection under Order lock; no debit/credit. |
 | `apps/order-service/src/common/utils/inspection-decision.ts` | `inspectionExtraDecisionId(order, report, extra)`, `inspectionCanStart(order, report)` | Shared Order-owned eligibility checks for approved prestart linked charge and repair start. No external state or DB calls. |
 | `apps/catalog-service/src/services/services.service.ts`<br>`apps/catalog-service/src/services/dashboard-services.controller.ts` | `ServicesService.getServicePricing(id)` | Fetches current Catalog pricing directly from the database. Internal consumers call `GET /api/v1/internal/services/:id/pricing` with the internal service secret. `data.inspectionFee` is a whole-VND string or null, with `"0"` distinct from null. |
 | `apps/order-service/src/service-requests/services/catalog-pricing.client.ts` | `CatalogPricingClient.getInspectionPricing(request)` | Resolves the current Catalog inspection fee and the effective floor for an Inspection-enabled request. Call with the published request's Catalog service ID and frozen base floor. Missing or invalid pricing fails closed. Import `CatalogPricingModule` to inject the client. |

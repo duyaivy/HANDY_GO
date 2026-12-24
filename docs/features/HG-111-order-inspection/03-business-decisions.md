@@ -4,12 +4,12 @@
 
 | ID | Trạng thái | Đề xuất cần chốt | Ảnh hưởng nếu chưa duyệt |
 | --- | --- | --- | --- |
-| BD-01 | PENDING | Thợ thực nhận đúng snapshot, commission 0 riêng cho phí kiểm tra. Chốt giải ngân ngay sau khi xác nhận refund hay sau cửa sổ khiếu nại, và thời hạn tương ứng. | T07–T08 |
+| BD-01 | APPROVED | Thợ nhận đúng phí snapshot, commission 0 riêng cho phí khảo sát. Hoàn phần còn lại ngay khi đủ điều kiện; giữ phí đến hết 24h không tranh chấp, nếu dispute thì đợi Admin xử lý. | T07–T08 |
 | BD-02 | APPROVED | Assigned Worker khai đã tới nơi, ảnh có receipt đúng owner, mô tả và lý do tăng giá hợp lệ. Không yêu cầu GPS/OTP MVP. Khách xác nhận khi từ chối; phản đối chuyển Dispute. Quá 30 phút không phản hồi sau báo cáo hợp lệ: hủy giữ phí snapshot, vẫn cho khiếu nại. Không timeout khi đã phản hồi/chờ phụ phí hoặc có dispute. | T04–T06; giải ngân chờ BD-01/06. |
-| BD-03 | PENDING | Trước kiểm tra hợp lệ hoặc kết luận lỗi thợ trước sửa, hoàn phần còn đủ điều kiện, phí 0. Chốt quyền hủy của khách, thợ, Admin từ lúc nộp biên bản, và cách xử lý khi đang có debit/refund. | T06–T08 |
+| BD-03 | APPROVED | Hủy hợp lệ trước báo cáo hoặc do lỗi thợ: phí 0, hoàn phần đủ điều kiện. Sau báo cáo hợp lệ khách từ chối/hủy: giữ phí snapshot, hoàn phần còn lại; thợ muốn hủy chuyển Dispute. Khóa hủy khi debit/refund đang xử lý hoặc bất định. | T06–T08 |
 | BD-04 | APPROVED | A chỉ khi thợ đề xuất giữ giá. Nếu tăng giá, khách chọn B (duyệt phụ phí) hoặc C (từ chối sửa); không mở vòng thương lượng thứ hai. Phản đối biên bản/phụ phí qua Dispute. | T05, T09 |
 | BD-05 | APPROVED | Khách có thể retry cùng Extra Cost hoặc từ chối sửa nếu chưa thanh toán hay debit đã xác minh thất bại. Không đổi quyết định khi attempt pending/bất định; đã paid dùng luồng hủy riêng. | T05–T07 |
-| BD-06 | PENDING | Khách mở dispute trước sửa. Admin có thể cho tiếp tục bước kiểm tra hoặc kết luận hủy/hoàn khi lỗi thợ, chặn complete trực tiếp. Chốt quyền, kết quả khi báo cáo hợp lệ và thời hạn khiếu nại. | T06–T08 |
+| BD-06 | APPROVED | Khách khiếu nại trước sửa hoặc trong 24h sau hủy; giữ phí khi dispute. Admin có thể cho tiếp tục bước kiểm tra hoặc kết luận hủy không phí khi lỗi thợ, giữ phí khi báo cáo hợp lệ. Không complete trực tiếp. | T06–T08 |
 | BD-07 | APPROVED | Mốc áp dụng là publish. Kiểm tra lại draft, giá và recommendation theo chính sách tại publish. | T02–T03, T12 |
 | BD-08 | APPROVED | RBAC Admin hiện tại, phí null giữ luồng cũ, phí 0 hoặc dương yêu cầu kiểm tra theo rollout. Xem nội dung duyệt bên dưới. | T01–T03, T14 |
 | BD-09 | APPROVED | Chốt phí ở lần đọc Catalog phục vụ acceptProposal và lưu cùng Order. Checkout xác nhận terms đúng của Order. | T02–T03, T09 |
@@ -31,3 +31,6 @@ Khi duyệt, ghi bản ghi dạng `BD-xx | APPROVED | ngày | người duyệt |
 | BD-02 | APPROVED | 2026-12-24 | Chủ feature HG-111 | Xác nhận trực tiếp trong phiên tiếp tục HG-111 | Duyệt phương án BD-02 và bổ sung deadline 30 phút tính từ lúc lưu báo cáo hợp lệ; thông báo ngay và nhắc khi còn 5 phút; khách không phản hồi thì tự hủy, giữ phí khảo sát trong giá đã trả, khách vẫn có quyền khiếu nại sau timeout. Dừng timeout khi khách đã phản hồi/chờ thanh toán phụ phí hoặc dispute. Không tự thu thêm, không giải ngân ngoài chính sách BD-01/06. |
 | BD-04 | APPROVED | 2026-12-24 | Chủ feature HG-111 | Xác nhận trực tiếp sau giải thích BD-04/05 | Duyệt phương án 1: giữ giá gốc chỉ nếu report retain_price; tăng giá chỉ B/C, không thương lượng lại; phản đối qua dispute. |
 | BD-05 | APPROVED | 2026-12-24 | Chủ feature HG-111 | Cùng nguồn | Retry cùng Extra Cost hoặc từ chối sửa khi chưa thanh toán/FAILED đã xác minh; pending/unknown khóa đổi quyết định, paid qua hủy riêng. T05 chỉ thực thi A/B, C và tiền ở T06–T08. |
+
+| BD-03/06 | APPROVED | 2026-12-24 | Chủ feature HG-111 | Xác nhận trực tiếp: “đúng, chốt luôn em ơi” sau bảng đề xuất BD-03/06 | Duyệt toàn bộ bảng hủy và dispute như trên, cửa sổ 24h, không bỏ qua nghiệp vụ. Backend và Mobile trước Web Admin/FE. BD-01 được duyệt riêng ở dòng sau. |
+| BD-01 | APPROVED | 2026-12-24 | Chủ feature HG-111 | Trả lời trực tiếp câu hỏi BD-01 | Thợ nhận đúng phí snapshot, không commission; hoàn phần còn lại ngay khi đủ điều kiện, giữ phí đến hết 24h không tranh chấp (nếu dispute thì đợi Admin xử lý). |

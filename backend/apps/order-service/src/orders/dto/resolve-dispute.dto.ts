@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEnum, IsNotEmpty, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
+import { IsEnum, IsIn, IsNotEmpty, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 import { ORDER_CONSTANTS } from '../../common/constants/order.constants.js';
 
 export type DisputeResolutionAction =
@@ -34,6 +34,11 @@ export class ResolveDisputeDto {
     message: 'Resolution note must be at most 2000 characters long',
   })
   resolutionNote: string;
+
+  @ApiPropertyOptional({ enum: ['valid_inspection_fee','no_inspection_fee'], description: 'Required for inspection dispute cancellation' })
+  @IsOptional()
+  @IsIn(['valid_inspection_fee','no_inspection_fee'])
+  inspectionDisposition?: 'valid_inspection_fee' | 'no_inspection_fee';
 
   @ApiPropertyOptional({ description: 'Exact whole VND amount as a decimal string; refund only' })
   @IsOptional()

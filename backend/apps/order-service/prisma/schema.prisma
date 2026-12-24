@@ -182,6 +182,13 @@ model Order {
   inspectionAcknowledgedBy String?           @map("inspection_acknowledged_by") @db.Uuid
   inspectionAcknowledgedVersion String?      @map("inspection_acknowledged_version") @db.VarChar(40)
   inspectionAcknowledgedAt DateTime?         @map("inspection_acknowledged_at") @db.Timestamptz(6)
+  inspectionResolutionId String? @unique @map("inspection_resolution_id") @db.Uuid
+  inspectionDisposition String? @map("inspection_disposition") @db.VarChar(30)
+  inspectionCancellationReason String? @map("inspection_cancellation_reason") @db.VarChar(30)
+  inspectionResolutionRequestId String? @map("inspection_resolution_request_id") @db.VarChar(100)
+  inspectionResolutionActorId String? @map("inspection_resolution_actor_id") @db.Uuid
+  inspectionAppealDeadlineAt DateTime? @map("inspection_appeal_deadline_at") @db.Timestamptz(6)
+  inspectionAppealResolvedAt DateTime? @map("inspection_appeal_resolved_at") @db.Timestamptz(6)
   extraCostsTotal       Decimal               @default(0) @map("extra_costs_total") @db.Decimal(12, 2)
   agreedScope           String                @map("agreed_scope") @db.Text
   scheduledAt           DateTime?             @map("scheduled_at") @db.Timestamptz(6)
@@ -314,6 +321,7 @@ model OrderInspection {
   extraCostId        String?  @unique @map("extra_cost_id") @db.Uuid
   submittedAt        DateTime @map("submitted_at") @db.Timestamptz(6)
   decisionDeadlineAt DateTime @map("decision_deadline_at") @db.Timestamptz(6)
+  decisionResumedAt DateTime? @map("decision_resumed_at") @db.Timestamptz(6)
   decisionId         String?  @unique @map("decision_id") @db.Uuid
   decisionRequestId  String?  @map("decision_request_id") @db.VarChar(100)
   decision           String?  @db.VarChar(30)
