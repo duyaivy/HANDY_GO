@@ -1223,14 +1223,14 @@ export class OrdersService {
 
   private formatInspection(report: {
     id: string; submittedAt: Date; decisionDeadlineAt: Date; actualCondition: string;
-    recommendation: string; extraCostId: string | null; decision?: string | null; decisionId?: string | null; decidedAt?: Date | null; photos: { id: string; mediaUrl: string }[];
+    recommendation: string; extraCostId: string | null; decision?: string | null; decisionId?: string | null; decidedAt?: Date | null; decisionResumedAt?: Date | null; photos: { id: string; mediaUrl: string }[];
   }): InspectionViewDto {
     return {
       reportId: report.id, submittedAt: report.submittedAt,
       decisionDeadlineAt: report.decisionDeadlineAt, actualCondition: report.actualCondition,
       recommendation: report.recommendation, extraCostId: report.extraCostId,
       photos: [...report.photos].sort((a, b) => a.id.localeCompare(b.id)).map(({ id, mediaUrl }) => ({ id, mediaUrl })),
-      decision: report.decision ?? null, decisionId: report.decisionId ?? null, decidedAt: report.decidedAt ?? null, financialStatus: null, breakdown: null,
+      decision: report.decision ?? null, decisionId: report.decisionId ?? null, decidedAt: report.decidedAt ?? null, decisionResumedAt: report.decisionResumedAt ?? null, financialStatus: null, breakdown: null,
     };
   }
 
@@ -3533,12 +3533,17 @@ export class OrdersService {
       inspectionFeeSnapshot: order.inspectionFeeSnapshot?.toString() ?? null,
       inspectionPolicyVersion: order.inspectionPolicyVersion ?? null,
       inspectionAcknowledgedAt: order.inspectionAcknowledgedAt ?? null,
-      ...(order.inspection !== undefined && { inspection: order.inspection ? (order.inspectionCancellationReason === 'reject_repair'
-        ? { ...this.formatInspection(order.inspection), decision: 'reject_repair', decisionId: order.inspectionResolutionId, decidedAt: order.cancelledAt }
-        : this.formatInspection(order.inspection)) : null }),
+      ...(order.inspection !== undefined && { inspection: order.inspection ? {
+        ...this.formatInspection(order.inspection),
+        ...(order.inspectionCancellationReason === 'reject_repair' && { decision: 'reject_repair', decisionId: order.inspectionResolutionId, decidedAt: order.cancelledAt }),
+        financialStatus: order.inspectionFinancialStatus ?? (order.inspectionResolutionId ? 'pending' : null),
+        breakdown: order.inspectionFinancialBreakdown ?? null,
+      } : null }),
       ...(order.inspectionPolicyVersion != null && {
         inspectionResolutionId: order.inspectionResolutionId ?? null, inspectionDisposition: order.inspectionDisposition ?? null,
         inspectionAppealDeadlineAt: order.inspectionAppealDeadlineAt ?? null, inspectionAppealResolvedAt: order.inspectionAppealResolvedAt ?? null,
+        inspectionFinancialStatus: order.inspectionFinancialStatus ?? (order.inspectionResolutionId ? 'pending' : null),
+        inspectionFinancialBreakdown: order.inspectionFinancialBreakdown ?? null,
       }),
       ...(order.inspectionPolicyVersion != null && { canStartRepair: inspectionCanStart(order, order.inspection) }),
 

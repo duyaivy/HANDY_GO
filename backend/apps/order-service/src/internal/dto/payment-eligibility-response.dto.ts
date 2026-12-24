@@ -179,6 +179,16 @@ export class SettlementClaimDto {
   @IsNotEmpty()
   @MaxLength(150)
   claimId!: string;
+  @ApiPropertyOptional({ enum: ['inspection'] })
+  @IsOptional()
+  @IsIn(['inspection'])
+  purpose?: 'inspection';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsUUID()
+  decisionId?: string;
+
 }
 
 export class SettlementClaimResponseDto {

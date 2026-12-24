@@ -48,9 +48,10 @@ describe('Inspection resolution durable intent', () => {
       refund: { findMany: vi.fn(async () => refunds), create: vi.fn(async ({data}) => { const row={...data,id:'refund-'+refunds.length};refunds.push(row);return row; }) },
     };
     const db = { client: { $transaction: vi.fn(async cb => cb(tx)) } };
-    const service = new InspectionResolutionService(db as never, {} as never, { enqueue: vi.fn() } as never);
+    const outbox = { enqueue: vi.fn() };
+    const service = new InspectionResolutionService(db as never, {} as never, outbox as never);
     const event = { orderId, customerUserId: customer, workerUserId: worker, decisionId, inspectionFeeSnapshot: '50000', inspectionDisposition: 'valid_inspection_fee' };
-    return { service, payment, tx, event, refunds, intent: () => intent };
+    return { service, payment, tx, event, refunds, outbox, intent: () => intent };
   }
   it('records once and reserves the right funded amount only after source verification; repeat is a no-op', async () => {
     const h=setup();
@@ -67,7 +68,7 @@ describe('Inspection resolution durable intent', () => {
     await h.service.reserveVerified(paymentId, source, now);
     expect(h.intent().state).toBe('refund_verified');
   });
-  it('pays out no fee at T07; a later worker-fault appeal refunds only the retained fee once', async () => {
+  it('holds the fee; a later worker-fault appeal refunds only the retained fee once', async () => {
     const h=setup();
     await h.service.record(h.event, h.tx as never);
     await h.service.reserveVerified(paymentId, source, now);
@@ -79,6 +80,23 @@ describe('Inspection resolution durable intent', () => {
     expect(h.refunds.map(r=>r.amountVnd)).toEqual([300000n,50000n]);
     await h.service.reserveVerified(paymentId, final, now);
     expect(h.refunds).toHaveLength(2);
+  });
+  it('waits until the appeal deadline and then schedules exactly the fee without commission', async () => {
+    const h=setup();
+    await h.service.record(h.event,h.tx as never);
+    await h.service.reserveVerified(paymentId,source,now);
+    h.refunds[0].status='completed'; h.refunds[0].walletTransferId='66666666-6666-4666-8666-666666666666';
+    await h.service.reserveVerified(paymentId,source,now);
+    expect(h.intent().state).toBe('refund_verified');
+    const later=new Date(now.getTime()+86400001);
+    await h.service.reserveVerified(paymentId,{...source,orderStatus:'disputed'} as never,later);
+    expect(h.intent().state).toBe('refund_verified');
+    await h.service.reserveVerified(paymentId,source,later);
+    expect(h.intent().state).toBe('settlement_ready');
+    expect(h.tx.paymentSettlement.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({grossAmount:50000n,workerEarning:50000n,platformFee:0n,releaseAt:source.appealDeadlineAt}),
+    }));
+    expect(h.outbox.enqueue).not.toHaveBeenCalled();
   });
   it('waits for unresolved attempts and never refunds based on a conflicting Order source', async () => {
     const h=setup();

@@ -546,9 +546,9 @@ export class OrderEligibilityClient {
 
   async claimSettlement(
     orderId: string,
-    body: { paymentId: string; claimId: string },
+    body: { paymentId: string; claimId: string; purpose?: 'inspection'; decisionId?: string },
   ): Promise<SettlementClaimResult> {
-    if (!isUUID(orderId) || !isUUID(body.paymentId) || !body.claimId.trim()) {
+    if (!isUUID(orderId) || !isUUID(body.paymentId) || !body.claimId.trim() || (body.purpose === 'inspection' && (!body.decisionId || !isUUID(body.decisionId)))) {
       return { outcome: 'unknown', message: 'Invalid settlement claim request' };
     }
 

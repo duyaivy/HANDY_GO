@@ -188,6 +188,8 @@ model Order {
   inspectionResolutionRequestId String? @map("inspection_resolution_request_id") @db.VarChar(100)
   inspectionResolutionActorId String? @map("inspection_resolution_actor_id") @db.Uuid
   inspectionAppealDeadlineAt DateTime? @map("inspection_appeal_deadline_at") @db.Timestamptz(6)
+  inspectionFinancialStatus String? @map("inspection_financial_status") @db.VarChar(30)
+  inspectionFinancialBreakdown Json? @map("inspection_financial_breakdown")
   inspectionAppealResolvedAt DateTime? @map("inspection_appeal_resolved_at") @db.Timestamptz(6)
   extraCostsTotal       Decimal               @default(0) @map("extra_costs_total") @db.Decimal(12, 2)
   agreedScope           String                @map("agreed_scope") @db.Text

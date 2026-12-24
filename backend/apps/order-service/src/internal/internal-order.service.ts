@@ -411,8 +411,27 @@ export class InternalOrderService {
         });
       }
 
-      const evaluated = await this.evaluateOrderSettlementState(tx, order, now);
+      let evaluated = await this.evaluateOrderSettlementState(tx, order, now);
       const claimState = resolveSettlementClaimState(order);
+      if (dto.purpose === 'inspection' || dto.decisionId || order.inspectionResolutionId) {
+        const eligibleAt = order.inspectionAppealResolvedAt ?? order.inspectionAppealDeadlineAt;
+        const matches = dto.purpose === 'inspection' && order.inspectionResolutionId != null &&
+          dto.decisionId === order.inspectionResolutionId && order.inspectionPolicyVersion != null &&
+          order.inspectionDisposition === 'valid_inspection_fee' && order.inspectionFeeSnapshot != null &&
+          Number(order.inspectionFeeSnapshot) > 0;
+        const eligible = matches && order.status === 'cancelled' && eligibleAt != null && eligibleAt <= now &&
+          ['paid','partially_refunded'].includes(order.paymentState) && !evaluated.hasOpenDispute;
+        if (!matches || (!eligible && claimState !== 'none')) {
+          return {
+            outcome: 'denied' as const, orderId: order.id, status: order.status, paymentState: order.paymentState,
+            paymentFlow: evaluated.paymentFlow, hasOpenDispute: evaluated.hasOpenDispute,
+            denyCode: evaluated.hasOpenDispute ? 'DISPUTE_ACTIVE' as const : 'NOT_ELIGIBLE' as const,
+            settlementEligibleAt: eligibleAt, reason: 'Inspection claim must match a verified cancellation and appeal hold',
+          };
+        }
+        evaluated = { ...evaluated, isEligibleForSettlement: eligible, settlementEligibleAt: eligibleAt,
+          reason: eligible ? undefined : 'Inspection appeal or payment condition not satisfied' };
+      }
 
       if (claimState === 'settled') {
         return {
@@ -564,6 +583,9 @@ export class InternalOrderService {
       const currentGen = order.settlementClaimGeneration ?? 0;
 
       if (dto.settled) {
+        if (order.inspectionResolutionId && (claimState === 'none' || order.settlementClaimId !== dto.claimId)) {
+          return { outcome: 'claim_mismatch' as const, orderId: order.id, settlementClaimState: claimState };
+        }
         if (claimState === 'settled') {
           return {
             outcome: 'already_settled' as const,
