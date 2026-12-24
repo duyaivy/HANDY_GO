@@ -358,9 +358,10 @@ export class PaymentOrdersService {
       if (extra.workerUserId !== snapshot.workerUserId) {
         throw conflict('Extra cost worker does not match the payment snapshot');
       }
-      if (extra.orderStatus !== 'in_progress') {
+      if (extra.orderStatus !== 'in_progress' && !(extra.orderStatus === 'confirmed' &&
+        snapshot.inspectionPolicyVersion && extra.inspectionDecisionId)) {
         throw conflict(
-          `Order status is '${extra.orderStatus}'; extra costs can only be paid while order is in_progress`,
+          `Order status is '${extra.orderStatus}'; extra costs require in_progress or a matching approved inspection decision`,
         );
       }
       if (extra.status !== 'approved') {
@@ -566,7 +567,11 @@ export class PaymentOrdersService {
     if (
       reservation.extraCost.customerUserId !== payment.customerUserId ||
       reservation.extraCost.workerUserId !== payment.workerUserId ||
-      reservation.extraCost.amount !== extraCharge.amount
+      reservation.extraCost.amount !== extraCharge.amount ||
+      reservation.extraCost.orderId !== payment.orderId ||
+      reservation.extraCost.extraCostId !== extraCharge.extraCostId ||
+      (reservation.extraCost.orderStatus !== 'in_progress' && !(reservation.extraCost.orderStatus === 'confirmed' &&
+        payment.inspectionPolicyVersion && reservation.extraCost.inspectionDecisionId && reservation.extraCost.activePaymentAttemptId === attempt.id))
     ) {
       const reason = 'Reserved extra cost snapshot contradicts payment record';
       await this.finalizeExtraChargeFailure(payment.id, extraCharge.id, attempt.id, reason);
@@ -806,6 +811,7 @@ export class PaymentOrdersService {
           extraCostId: succeededCharge.extraCostId,
           amount: succeededCharge.amount,
           paidAt: succeededCharge.paidAt ?? now,
+          attemptId,
         }),
       );
     });

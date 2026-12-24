@@ -134,6 +134,7 @@ export function paymentExtraCostSucceededEvent(
     extraCostId: string;
     amount: bigint;
     paidAt?: Date | null;
+    attemptId?: string;
   },
 ): OutboxEventInput {
   return {
@@ -145,6 +146,7 @@ export function paymentExtraCostSucceededEvent(
       extraChargeId: extraCharge.id,
       extraCostId: extraCharge.extraCostId,
       extraAmount: extraCharge.amount.toString(),
+      ...(extraCharge.attemptId ? { attemptId: extraCharge.attemptId } : {}),
       totalAmount: payment.amount.toString(),
       platformFee: payment.platformFee.toString(),
       workerEarning: payment.workerEarning.toString(),

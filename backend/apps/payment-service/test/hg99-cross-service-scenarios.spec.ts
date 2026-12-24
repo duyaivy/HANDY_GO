@@ -26,6 +26,7 @@ import { PaymentEventsConsumer } from '../../order-service/src/consumers/payment
 import { InternalSecretGuard } from '../../order-service/src/internal/guards/internal-secret.guard.js';
 import { InternalOrderController } from '../../order-service/src/internal/internal-order.controller.js';
 import { InternalOrderService } from '../../order-service/src/internal/internal-order.service.js';
+import { CatalogPricingClient } from '../../order-service/src/service-requests/services/catalog-pricing.client.js';
 import { OrdersService } from '../../order-service/src/orders/orders.service.js';
 import { PaymentRefundClient } from '../../order-service/src/orders/payment-refund.client.js';
 import { PrismaService as OrderPrismaService } from '../../order-service/src/prisma/prisma.service.js';
@@ -1410,6 +1411,7 @@ describe('HG-99 Cross-Service E2E Scenarios (Real NestJS HTTP + Stateful Ledger 
         { provide: ConfigService, useValue: sharedConfig },
         { provide: OrderPrismaService, useValue: orderStore.prisma },
         InternalSecretGuard,
+        CatalogPricingClient,
         InternalOrderService,
       ],
     }).compile();

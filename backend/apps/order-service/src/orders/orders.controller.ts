@@ -29,6 +29,7 @@ import { OrdersService } from './orders.service.js';
 import { TrustedGatewayGuard } from '../common/guards/trusted-gateway.guard.js';
 import { QueryOrderDto } from './dto/query-order.dto.js';
 import { OrderResponseDto } from './dto/order-response.dto.js';
+import { DecideInspectionDto } from './dto/decide-inspection.dto.js';
 import { SubmitInspectionDto } from './dto/submit-inspection.dto.js';
 import { InspectionViewDto } from './dto/inspection-view.dto.js';
 import { AcknowledgeInspectionDto } from './dto/acknowledge-inspection.dto.js';
@@ -161,6 +162,19 @@ export class OrdersController {
     @Body() dto: SubmitInspectionDto,
   ) {
     return buildSuccessResponse(await this.ordersService.submitInspection(id, userId, dto));
+  }
+
+  @Post(':id/inspection/decision')
+  @UseGuards(TrustedGatewayGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Record customer inspection price decision' })
+  @ApiResponse({ status: HttpStatus.OK, type: InspectionViewDto })
+  async decideInspection(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUserId() userId: string,
+    @Body() dto: DecideInspectionDto,
+  ) {
+    return buildSuccessResponse(await this.ordersService.decideInspection(id, userId, dto));
   }
 
   @Post(':id/confirm-readiness')

@@ -7,6 +7,7 @@ import {
 import { Prisma } from '@prisma/order-client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CatalogPricingClient } from '../service-requests/services/catalog-pricing.client.js';
+import { inspectionExtraDecisionId } from '../common/utils/inspection-decision.js';
 import { hasInspectionAcknowledgement } from '../common/utils/inspection-acknowledgement.js';
 import { resolveSettlementHoldMs } from '../common/constants/order.constants.js';
 import {
@@ -674,7 +675,10 @@ export class InternalOrderService {
       });
     }
 
-    return this.formatInternalExtraCost(order, extraCost);
+    const report = order.inspectionPolicyVersion != null
+      ? await this.prisma.orderInspection.findUnique({ where: { orderId } }) : null;
+    const decisionId = inspectionExtraDecisionId(order, report, extraCost);
+    return this.formatInternalExtraCost(order, extraCost, decisionId);
   }
 
   /**
@@ -710,6 +714,9 @@ export class InternalOrderService {
         });
       }
 
+      const report = order.inspectionPolicyVersion != null
+        ? await tx.orderInspection.findUnique({ where: { orderId } }) : null;
+      const decisionId = inspectionExtraDecisionId(order, report, extraCost);
       if (extraCost.status !== 'approved') {
         throw new ConflictException({
           code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
@@ -719,22 +726,23 @@ export class InternalOrderService {
 
       if (extraCost.paymentState === 'paid') {
         return {
-          ...this.formatInternalExtraCost(order, extraCost),
+          ...this.formatInternalExtraCost(order, extraCost, decisionId),
           outcome: 'already_paid' as const,
         };
       }
 
-      if (order.status !== 'in_progress') {
+      if ((order.status !== 'in_progress' && !decisionId) ||
+          (report?.extraCostId === extraCostId && !decisionId)) {
         throw new ConflictException({
           code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
-          message: `Order status is '${order.status}'; extra costs can only be reserved while in_progress`,
+          message: `Order status is '${order.status}'; extra costs require in_progress or a matching approved inspection decision`,
         });
       }
 
       if (extraCost.paymentState === 'pending') {
         if (extraCost.activePaymentAttemptId === dto.attemptId) {
           return {
-            ...this.formatInternalExtraCost(order, extraCost),
+            ...this.formatInternalExtraCost(order, extraCost, decisionId),
             outcome: 'reserved' as const,
           };
         }
@@ -766,7 +774,7 @@ export class InternalOrderService {
       });
 
       return {
-        ...this.formatInternalExtraCost(order, updated),
+        ...this.formatInternalExtraCost(order, updated, decisionId),
         outcome: 'reserved' as const,
       };
     });
@@ -839,6 +847,7 @@ export class InternalOrderService {
       activePaymentAttemptId?: string | null;
       approvedAt?: Date | null;
     },
+    inspectionDecisionId?: string | null,
   ): InternalOrderExtraCostResponseDto {
     return {
       orderId: order.id,
@@ -856,6 +865,7 @@ export class InternalOrderService {
       paymentState: extraCost.paymentState,
       activePaymentAttemptId: extraCost.activePaymentAttemptId ?? null,
       approvedAt: extraCost.approvedAt ?? null,
+      ...(inspectionDecisionId ? { inspectionDecisionId } : {}),
     };
   }
 }

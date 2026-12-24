@@ -23,9 +23,11 @@ export class InspectionViewDto {
   @ApiProperty({ type: String, nullable: true })
   extraCostId: string | null;
   @ApiProperty({ type: String, nullable: true })
-  decision: null;
+  decision: string | null;
+  @ApiProperty({ type: String, nullable: true })
+  decisionId: string | null;
   @ApiProperty({ type: Date, nullable: true })
-  decidedAt: null;
+  decidedAt: Date | null;
   @ApiProperty({ type: String, nullable: true })
   financialStatus: null;
   @ApiProperty({ type: Object, nullable: true })
