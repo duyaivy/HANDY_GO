@@ -456,6 +456,7 @@ class OnboardingMigrationProofTests(unittest.TestCase):
                 "apps/order-service/prisma/migrations/20261224090000_add_inspection_decisions/migration.sql",
                 "apps/order-service/prisma/migrations/20261224093000_add_inspection_resolution/migration.sql",
                 "apps/order-service/prisma/migrations/20261224103000_inspection_financial_projection/migration.sql",
+                "apps/order-service/prisma/migrations/20261224150000_inspection_reminder_outbox/migration.sql",
                 "apps/payment-service/prisma/migrations/20261223165800_add_payment_inspection_snapshot/migration.sql",
                 "apps/payment-service/prisma/migrations/20261224100000_add_inspection_financial_resolutions/migration.sql",
                 "apps/payment-service/prisma/migrations/20261224103000_inspection_settlement_ready/migration.sql",

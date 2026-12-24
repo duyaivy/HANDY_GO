@@ -87,6 +87,12 @@ const strategies: StrategyMap = {
     entityId: data.orderId,
     recipients: customerOrder(data),
   }),
+  'order.inspection.reported': ({ data }) => ({ category: 'order', entityId: data.orderId, recipients: [{ userId: data.customerId, role: 'customer' }] }),
+  'order.inspection.reminder': ({ data }) => ({ category: 'order', entityId: data.orderId, recipients: [{ userId: data.customerId, role: 'customer' }] }),
+  'order.inspection.decided': ({ data }) => ({ category: 'order', entityId: data.orderId, recipients: [{ userId: data.workerId, role: 'worker' }] }),
+  'order.inspection.resolution_updated': ({ data }) => ({ category: 'order', entityId: data.orderId, recipients: customerOrder(data) }),
+  'order.extra_cost.approved': ({ data }) => ({ category: 'order', entityId: data.orderId, recipients: [{ userId: data.customerId, role: 'customer' }] }),
+  'payment.inspection.resolved': ({ data }) => ({ category: 'order', entityId: data.orderId, recipients: customerOrder(data) }),
   'order.status.changed': ({ data }) => ({
     category: 'order',
     entityId: data.orderId,
