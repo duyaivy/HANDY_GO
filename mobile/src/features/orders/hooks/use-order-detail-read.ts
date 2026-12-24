@@ -1,4 +1,5 @@
 import type { OrderReadRole } from '../stores/order-read-store';
+import type { Order } from '../types/order.types';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from '@/services/api/api-error';
 import { OrdersApi } from '../api/orders.api';
@@ -11,6 +12,34 @@ function polling(status?: string) {
     return 8000;
   }
   return ['completed', 'cancelled'].includes(status ?? '') ? false : 3000;
+}
+
+/**
+ * Inspection report writes and linked payment projections may not touch the
+ * parent Order updatedAt. Compare action-relevant contract fields explicitly.
+ */
+export function inspectionActionVersion(order: Order): string {
+  const report = order.inspection;
+  const extra = order.extraCosts?.find(item => item.id === report?.extraCostId);
+  return JSON.stringify([
+    order.inspectionPolicyVersion ?? null,
+    order.inspectionFeeSnapshot ?? null,
+    order.inspectionAcknowledgedAt ?? null,
+    report?.reportId ?? null,
+    report?.decisionId ?? null,
+    report?.decision ?? null,
+    report?.decisionDeadlineAt ?? null,
+    report?.decisionResumedAt ?? null,
+    extra?.id ?? null,
+    extra?.status ?? null,
+    extra?.paymentState ?? null,
+    extra?.amount ?? null,
+    order.canStartRepair ?? null,
+    order.inspectionResolutionId ?? null,
+    order.inspectionDisposition ?? null,
+    order.inspectionAppealDeadlineAt ?? null,
+    order.inspectionAppealResolvedAt ?? null,
+  ]);
 }
 
 export function useOrderDetailRead(role: OrderReadRole, id: string, enabled: boolean) {
@@ -89,7 +118,7 @@ export function useOrderDetailRead(role: OrderReadRole, id: string, enabled: boo
     }
     const current = await client.fetchQuery(orderOptions);
     access.assertOnline();
-    if (current.status !== order.status || current.paymentState !== order.paymentState || current.updatedAt !== order.updatedAt) {
+    if (current.status !== order.status || current.paymentState !== order.paymentState || current.updatedAt !== order.updatedAt || inspectionActionVersion(current) !== inspectionActionVersion(order)) {
       throw new Error('Đơn đã thay đổi. Vui lòng kiểm tra và xác nhận lại.');
     }
   }

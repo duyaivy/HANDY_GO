@@ -32,7 +32,7 @@ const report = {
 afterEach(() => jest.restoreAllMocks());
 
 it('keeps legacy orders unchanged', () => {
-  render(<OrderInspectionPanel order={{ ...order, inspectionPolicyVersion: null }} role="worker" onRefresh={jest.fn()} onDispute={jest.fn()} />);
+  render(<OrderInspectionPanel order={{ ...order, inspectionPolicyVersion: null }} role="worker" onRefresh={jest.fn()} onDispute={jest.fn()} verifyCurrentOrder={jest.fn().mockResolvedValue(undefined)} assertOnline={jest.fn()} />);
   expect(screen.queryByTestId('inspection-panel')).toBeNull();
 });
 
@@ -40,7 +40,7 @@ it('requires a verified upload and uses the same report ID when retrying', async
   jest.spyOn(ImagePicker, 'launchImageLibraryAsync').mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///photo.jpg' }] } as any);
   jest.spyOn(OrdersApi, 'uploadImageDetailed').mockResolvedValueOnce({ url: 'https://example.com/photo.jpg' }).mockResolvedValueOnce({ url: 'https://example.com/photo.jpg', publicId: 'images/photo', uploadReceipt: 'a'.repeat(64) });
   const submit = jest.spyOn(OrdersApi, 'submitInspection').mockRejectedValueOnce(new Error('Mất mạng')).mockResolvedValueOnce({ statusCode: 201, message: 'OK', data: report });
-  render(<OrderInspectionPanel order={order} role="worker" onRefresh={jest.fn().mockResolvedValue(undefined)} onDispute={jest.fn()} />);
+  render(<OrderInspectionPanel order={order} role="worker" onRefresh={jest.fn().mockResolvedValue(undefined)} onDispute={jest.fn()} verifyCurrentOrder={jest.fn().mockResolvedValue(undefined)} assertOnline={jest.fn()} />);
   fireEvent.press(screen.getByRole('checkbox'));
   fireEvent.changeText(screen.getByLabelText('Hiện trạng thực tế'), 'Hỏng máy bơm');
   fireEvent.press(screen.getByText('Thêm ảnh khảo sát (1–5)'));
@@ -58,14 +58,14 @@ it('requires a verified upload and uses the same report ID when retrying', async
 
 it('only offers original price acceptance for retain-price reports', async () => {
   const decide = jest.spyOn(OrdersApi, 'decideInspection').mockResolvedValue({ statusCode: 200, message: 'OK', data: report });
-  render(<OrderInspectionPanel order={{ ...order, inspection: report }} role="customer" onRefresh={jest.fn().mockResolvedValue(undefined)} onDispute={jest.fn()} />);
+  render(<OrderInspectionPanel order={{ ...order, inspection: report }} role="customer" onRefresh={jest.fn().mockResolvedValue(undefined)} onDispute={jest.fn()} verifyCurrentOrder={jest.fn().mockResolvedValue(undefined)} assertOnline={jest.fn()} />);
   expect(screen.queryByText('Từ chối sửa chữa và hủy đơn')).toBeNull();
   fireEvent.press(screen.getByText('Đồng ý giá ban đầu'));
   await waitFor(() => expect(decide).toHaveBeenCalledWith('order', { reportId: 'report', requestId: 'stable-id', decision: 'accept_original' }));
 });
 
 it('does not display a calculated refund while financial processing is pending', () => {
-  render(<OrderInspectionPanel order={{ ...order, status: 'cancelled', inspectionFinancialStatus: 'pending' }} role="customer" onRefresh={jest.fn()} onDispute={jest.fn()} />);
+  render(<OrderInspectionPanel order={{ ...order, status: 'cancelled', inspectionFinancialStatus: 'pending' }} role="customer" onRefresh={jest.fn()} onDispute={jest.fn()} verifyCurrentOrder={jest.fn().mockResolvedValue(undefined)} assertOnline={jest.fn()} />);
   expect(screen.getByText(/Số tiền cuối cùng chưa được xác minh/)).toBeOnTheScreen();
   expect(screen.queryByText(/Hoàn tiền lần này:/)).toBeNull();
 });
@@ -77,7 +77,7 @@ it('requires explicit confirmation for rejection and sends the valid inspection 
     inspection: { ...report, recommendation: 'additional_cost', extraCostId: 'extra' },
     extraCosts: [{ id: 'extra', itemName: 'Máy bơm', reason: 'Cần thay', amount: '150000', status: 'pending_approval', paymentState: 'unpaid' }],
   };
-  render(<OrderInspectionPanel order={extraOrder} role="customer" onRefresh={jest.fn().mockResolvedValue(undefined)} onDispute={jest.fn()} />);
+  render(<OrderInspectionPanel order={extraOrder} role="customer" onRefresh={jest.fn().mockResolvedValue(undefined)} onDispute={jest.fn()} verifyCurrentOrder={jest.fn().mockResolvedValue(undefined)} assertOnline={jest.fn()} />);
   expect(screen.queryByText('Đồng ý giá ban đầu')).toBeNull();
   expect(screen.getByRole('button', { name: 'Từ chối sửa chữa và hủy đơn' })).toBeDisabled();
   fireEvent.press(screen.getByRole('checkbox'));
@@ -93,10 +93,44 @@ it('only offers payment for the linked approved extra cost, and blocks rejection
     extraCosts: [{ id: 'extra', itemName: 'Máy bơm', reason: 'Cần thay', amount: '150000', status: 'approved', paymentState: 'unpaid' }],
   };
   const refresh = jest.fn().mockResolvedValue(undefined);
-  const { rerender } = render(<OrderInspectionPanel order={extraOrder} role="customer" paymentId="payment" onRefresh={refresh} onDispute={jest.fn()} />);
+  const { rerender } = render(<OrderInspectionPanel order={extraOrder} role="customer" paymentId="payment" onRefresh={refresh} onDispute={jest.fn()} verifyCurrentOrder={jest.fn().mockResolvedValue(undefined)} assertOnline={jest.fn()} />);
   fireEvent.press(screen.getByText('Thanh toán phát sinh 150.000 đ'));
   await waitFor(() => expect(pay).toHaveBeenCalledWith('payment', 'extra'));
-  rerender(<OrderInspectionPanel order={{ ...extraOrder, extraCosts: [{ ...extraOrder.extraCosts![0], paymentState: 'pending' }] }} role="customer" paymentId="payment" onRefresh={refresh} onDispute={jest.fn()} />);
+  rerender(<OrderInspectionPanel order={{ ...extraOrder, extraCosts: [{ ...extraOrder.extraCosts![0], paymentState: 'pending' }] }} role="customer" paymentId="payment" onRefresh={refresh} onDispute={jest.fn()} verifyCurrentOrder={jest.fn().mockResolvedValue(undefined)} assertOnline={jest.fn()} />);
   expect(screen.queryByText('Từ chối sửa chữa và hủy đơn')).toBeNull();
   expect(screen.queryByText('Thanh toán phát sinh 150.000 đ')).toBeNull();
+});
+
+it('blocks inspection decision on stale or offline order, never queues it', async () => {
+  const decide = jest.spyOn(OrdersApi, 'decideInspection');
+  const verify = jest.fn().mockRejectedValue(new Error('Đơn đã thay đổi. Vui lòng kiểm tra và xác nhận lại.'));
+  render(<OrderInspectionPanel order={{ ...order, inspection: report }} role="customer" onRefresh={jest.fn().mockResolvedValue(undefined)} onDispute={jest.fn()} verifyCurrentOrder={verify} assertOnline={jest.fn()} />);
+  fireEvent.press(screen.getByText('Đồng ý giá ban đầu'));
+  expect(await screen.findByText('Đơn đã thay đổi. Vui lòng kiểm tra và xác nhận lại.')).toBeOnTheScreen();
+  expect(decide).not.toHaveBeenCalled();
+});
+
+it('blocks linked extra payment if connection/account changes after fresh read', async () => {
+  const pay = jest.spyOn(PaymentApi, 'payExtraCostWithPoints');
+  const extraOrder: Order = {
+    ...order,
+    inspection: { ...report, recommendation: 'additional_cost', extraCostId: 'extra', decision: 'accept_extra_cost' },
+    extraCosts: [{ id: 'extra', itemName: 'Máy bơm', reason: 'Cần thay', amount: '150000', status: 'approved', paymentState: 'unpaid' }],
+  };
+  render(
+    <OrderInspectionPanel
+      order={extraOrder}
+      role="customer"
+      paymentId="payment"
+      onRefresh={jest.fn().mockResolvedValue(undefined)}
+      onDispute={jest.fn()}
+      verifyCurrentOrder={jest.fn().mockResolvedValue(undefined)}
+      assertOnline={() => {
+        throw new Error('Kết nối lại');
+      }}
+    />,
+  );
+  fireEvent.press(screen.getByText('Thanh toán phát sinh 150.000 đ'));
+  expect(await screen.findByText('Kết nối lại')).toBeOnTheScreen();
+  expect(pay).not.toHaveBeenCalled();
 });

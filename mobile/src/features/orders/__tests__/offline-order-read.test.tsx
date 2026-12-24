@@ -243,3 +243,62 @@ it('filters saved history locally by accent-insensitive service name or order co
   fireEvent.press(screen.getByText('Hoàn tất'));
   expect(screen.getByText('Không có kết quả phù hợp trong dữ liệu đã lưu.')).toBeOnTheScreen();
 });
+
+it('reconnects an inspection order, rejects a stale pre-report cancellation and never caches inspection media or money', async () => {
+  setOrderTestSession();
+  useConnectivity.setState({ connected: true });
+  const saved: Order = {
+    ...order('inspection', 'confirmed'),
+    inspectionPolicyVersion: 'inspection-v1',
+    inspectionFeeSnapshot: '50000',
+    updatedAt: '2026-12-24T00:00:00Z',
+    canStartRepair: false,
+  };
+  const report = {
+    reportId: 'report-current',
+    actualCondition: 'Private inspection report',
+    recommendation: 'retain_price' as const,
+    submittedAt: now(),
+    decisionDeadlineAt: '2099-12-24T00:30:00Z',
+    decision: null,
+    decisionId: null,
+    decidedAt: null,
+    extraCostId: null,
+    photos: [{ id: 'p', mediaUrl: 'https://private.test/inspection-image' }],
+  };
+  const refreshed = { ...saved, inspection: report };
+  const get = jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue(response(saved));
+  const cancel = jest.spyOn(OrdersApi, 'cancelOrder').mockResolvedValue(response({ ...refreshed, status: 'cancelled' }));
+  jest.spyOn(OrdersApi, 'getStatusHistory').mockResolvedValue(response([]));
+  jest.spyOn(OrdersApi, 'getWorkerProfile').mockRejectedValue(new Error('No worker fixture'));
+  jest.spyOn(OrdersApi, 'getCandidates').mockResolvedValue(response({ requestId: saved.serviceRequestId, requestStatus: 'converted_to_order' }));
+  jest.spyOn(OrdersApi, 'getRequestBids').mockResolvedValue(response([]));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const { result, unmount } = renderHook(() => useCustomerOrderDetail(saved.id), {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  await waitFor(() => expect(result.current.order?.id).toBe(saved.id));
+  // Another worker submitted the report without changing parent updatedAt.
+  get.mockResolvedValue(response(refreshed));
+  await act(async () => {
+    await expect(result.current.cancelOrder('Stale cancel')).rejects.toThrow('Đơn đã thay đổi');
+  });
+  expect(cancel).not.toHaveBeenCalled();
+  await waitFor(() => expect(result.current.order?.inspection?.reportId).toBe('report-current'));
+  expect(JSON.stringify(readState().snapshot)).not.toMatch(/Private inspection report|inspection-image|inspectionFeeSnapshot|report-current/);
+  act(() => useConnectivity.setState({ connected: false }));
+  await act(async () => {
+    await expect(result.current.cancelOrder({ reason: 'Offline cancellation', inspectionReportId: 'report-current' })).rejects.toThrow('Kết nối lại');
+  });
+  expect(cancel).not.toHaveBeenCalled();
+  expect(result.current.savedDetail?.row?.id).toBe(saved.id);
+  act(() => useConnectivity.setState({ connected: true }));
+  await waitFor(() => expect(result.current.order?.inspection?.reportId).toBe('report-current'));
+  await act(async () => {
+    await result.current.cancelOrder({ reason: 'Explicit cancellation', inspectionReportId: 'report-current' });
+  });
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(cancel).toHaveBeenCalledWith(saved.id, 'Explicit cancellation', 'report-current');
+  unmount();
+  client.clear();
+});

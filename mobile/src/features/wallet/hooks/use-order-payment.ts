@@ -35,6 +35,7 @@ export function useOrderPayment(orderId: string, assertOnline?: () => void) {
         }
         throw cause;
       })).data;
+      assertOnline?.();
       if (expectedAmount != null && BigInt(payment.amount) !== BigInt(expectedAmount)) {
         void queryClient.invalidateQueries({ queryKey: ordersQueryKeys.all });
         throw new Error('Chi phí đơn hàng đã thay đổi. Vui lòng tải lại đơn trước khi thanh toán.');
@@ -53,9 +54,12 @@ export function useOrderPayment(orderId: string, assertOnline?: () => void) {
         throw new InsufficientWalletBalanceError(shortfall.toString());
 
       assertOnline?.();
-      return (await PaymentApi.payWithPoints(payment.id)).data;
+      const result = (await PaymentApi.payWithPoints(payment.id)).data;
+      assertOnline?.();
+      return result;
     },
     onSuccess: async (payment) => {
+      assertOnline?.();
       queryClient.setQueryData(walletQueryKeys.paymentByOrder(orderId), payment);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: walletQueryKeys.all }),

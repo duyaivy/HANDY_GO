@@ -103,6 +103,7 @@ export function OrderPaymentModal({
       }
       assertOnline?.();
       const payment = await processPayment(method, total.toString(), { isUpfront: !needsConfirmation && !allowCash });
+      assertOnline?.();
       if (payment.status === 'failed' || payment.status === 'cancelled') {
         setError('Thanh toán chưa thành công. Vui lòng kiểm tra và thử lại.');
       }
