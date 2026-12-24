@@ -1,11 +1,29 @@
-import { Stack } from 'expo-router';
+import { Stack, usePathname } from 'expo-router';
 import * as React from 'react';
+import { RouteNames } from '@/constants/route-names';
 import { RoleGuard } from '@/lib/auth/role-guard';
 
+const offlineBookingRoutes: readonly string[] = [
+  RouteNames.CUSTOMER_BOOKING,
+  RouteNames.CUSTOMER_BOOKING_SELECT_ADDRESS,
+  RouteNames.CUSTOMER_BOOKING_SELECT_TIME,
+  RouteNames.CUSTOMER_BOOKING_SUMMARY,
+];
+
 export default function CustomerLayout() {
+  const path = usePathname();
+  const allowGuest = path === RouteNames.CUSTOMER_HOME || path === RouteNames.CUSTOMER_CATEGORY;
+  const allowOfflineBooking = allowGuest || offlineBookingRoutes.includes(path);
+  const canReadOrders = path === RouteNames.CUSTOMER_ORDERS || path === RouteNames.CUSTOMER_HISTORY
+    || /^\/customer\/orders\/[^/]+$/.test(path);
   return (
-    <>
-      <RoleGuard allowedRoles={['Customer']} allowGuest />
+    <RoleGuard
+      allowedRoles={['Customer']}
+      allowGuest={allowGuest}
+      allowOfflineBooking={allowOfflineBooking}
+      offlineReadRole={canReadOrders || path === RouteNames.CUSTOMER_CHAT ? 'Customer' : undefined}
+      requireCustomerMode={path === RouteNames.CUSTOMER_BOOKING || path.startsWith(`${RouteNames.CUSTOMER_BOOKING}/`)}
+    >
       <Stack>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="profile/detail" options={{ headerShown: false }} />
@@ -201,6 +219,6 @@ export default function CustomerLayout() {
           }}
         />
       </Stack>
-    </>
+    </RoleGuard>
   );
 }

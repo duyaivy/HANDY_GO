@@ -14,11 +14,13 @@ export class InsufficientWalletBalanceError extends Error {
   }
 }
 
-export function useOrderPayment(orderId: string) {
+export function useOrderPayment(orderId: string, assertOnline?: () => void) {
   const queryClient = useQueryClient();
   const inFlightRef = useRef<Promise<OrderPaymentRecord> | null>(null);
   const payMutation = useMutation({
+    networkMode: 'always',
     mutationFn: async ({ method, expectedAmount, isUpfront = false }: { method: PaymentMethod; expectedAmount?: string; isUpfront?: boolean }) => {
+      assertOnline?.();
       const payment = (await PaymentApi.openPayment({ orderId, method, ...(expectedAmount == null ? {} : { expectedAmount }) }).catch((cause: unknown) => {
         if (cause instanceof ApiError && cause.statusCode === 409 && cause.message === 'Payment is not ready for this order yet') {
           throw new Error(
@@ -33,6 +35,7 @@ export function useOrderPayment(orderId: string) {
         }
         throw cause;
       })).data;
+      assertOnline?.();
       if (expectedAmount != null && BigInt(payment.amount) !== BigInt(expectedAmount)) {
         void queryClient.invalidateQueries({ queryKey: ordersQueryKeys.all });
         throw new Error('Chi phí đơn hàng đã thay đổi. Vui lòng tải lại đơn trước khi thanh toán.');
@@ -42,6 +45,7 @@ export function useOrderPayment(orderId: string) {
       if (method === 'cash')
         return payment;
 
+      assertOnline?.();
       const wallet = (await WalletApi.getMyWallet()).data;
       if (wallet.status !== 'active')
         throw new Error('Ví hiện không hoạt động. Vui lòng chọn phương thức khác.');
@@ -49,9 +53,13 @@ export function useOrderPayment(orderId: string) {
       if (shortfall > 0n)
         throw new InsufficientWalletBalanceError(shortfall.toString());
 
-      return (await PaymentApi.payWithPoints(payment.id)).data;
+      assertOnline?.();
+      const result = (await PaymentApi.payWithPoints(payment.id)).data;
+      assertOnline?.();
+      return result;
     },
     onSuccess: async (payment) => {
+      assertOnline?.();
       queryClient.setQueryData(walletQueryKeys.paymentByOrder(orderId), payment);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: walletQueryKeys.all }),

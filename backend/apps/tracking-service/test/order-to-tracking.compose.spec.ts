@@ -43,6 +43,9 @@ describe.skipIf(!required)('Order outbox → RabbitMQ → Tracking → Gateway',
   const identity = (userId: string, role: string) => ({
     'x-user-id': userId,
     'x-user-roles': role,
+    // The integration fixture calls the isolated Order service directly;
+    // mirror the trusted Gateway header configured by docker-compose.hg64-test.yml.
+    'x-internal-secret': 'hg64-integration-only-secret',
   });
 
   const requestOrder = async (path: string, method: string, userId: string, role: string, body: object = {}) => {

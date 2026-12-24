@@ -22,6 +22,7 @@ import {
 import { WorkerCashPaymentCard } from '@/features/wallet/worker/components/worker-cash-payment-card';
 import { OrderDisputeModal, OrderEvidenceGallery } from '../../components';
 import { OrderInspectionPanel } from '../../components/order-inspection-panel';
+import { SavedOrderDetail, SavedOrderTimeline } from '../../components/saved-order-read';
 import { useWorkerJobDetail } from '../../hooks/use-worker-jobs';
 import { getDisputeCategoryLabel } from '../../utils/dispute-utils';
 
@@ -78,6 +79,10 @@ export function WorkerJobDetailScreen({
   const jobId = propJobId || params.id || '';
 
   const {
+    savedDetail,
+    savedTimeline,
+    verifyCurrentOrder,
+    assertOnline,
     confirmReadiness,
     isConfirmingReadiness,
     isDisputing,
@@ -94,7 +99,7 @@ export function WorkerJobDetailScreen({
   const [isDisputeOpen, setIsDisputeOpen] = React.useState(false);
 
   // Lấy serviceRequestId từ order hoặc params
-  const serviceRequestId = order?.serviceRequestId || params.serviceRequestId;
+  const serviceRequestId = savedDetail ? undefined : order?.serviceRequestId || params.serviceRequestId;
 
   // Lấy dữ liệu summary từ Tracking Service
   const {
@@ -245,6 +250,10 @@ export function WorkerJobDetailScreen({
     }
   };
 
+  if (savedDetail) {
+    return <SavedOrderDetail {...savedDetail} onBack={handleBack} refetch={refetch} />;
+  }
+
   return (
     <Screen safeArea className="bg-neutral-50 dark:bg-neutral-950">
       <AppBar
@@ -255,8 +264,9 @@ export function WorkerJobDetailScreen({
       />
 
       <ScrollView testID="worker-job-detail-screen" className="flex-1 p-4">
-        {order?.id && jobId !== 'JOB-1020' ? <WorkerCashPaymentCard key={order.id} orderId={order.id} completed={order.status === 'completed'} /> : null}
-        {order?.inspectionPolicyVersion ? <OrderInspectionPanel key={order.id} order={order} role="worker" onRefresh={refetch} onDispute={() => setIsDisputeOpen(true)} /> : null}
+        {order?.id && jobId !== 'JOB-1020' ? <WorkerCashPaymentCard key={order.id} orderId={order.id} completed={order.status === 'completed'} verifyCurrentOrder={verifyCurrentOrder} /> : null}
+        {order?.inspectionPolicyVersion ? <OrderInspectionPanel key={order.id} order={order} role="worker" onRefresh={refetch} onDispute={() => setIsDisputeOpen(true)} verifyCurrentOrder={verifyCurrentOrder} assertOnline={assertOnline} /> : null}
+        {savedTimeline && <SavedOrderTimeline timeline={savedTimeline} />}
         {isLoading && (
           <View className="items-center justify-center py-4">
             <ActivityIndicator size="small" color={PRIMARY_COLOR} />

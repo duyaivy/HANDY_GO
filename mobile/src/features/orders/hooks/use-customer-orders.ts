@@ -2,46 +2,13 @@ import type { OpenDisputePayload, Order, ServiceRequest } from '../types/order.t
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as React from 'react';
 import { OrdersApi } from '../api/orders.api';
+import { extractItems, getNextPageFromResponse } from './order-pages';
 import { invalidateOrderRelatedQueries, ordersQueryKeys } from './orders-query-keys';
-
-function extractItems<T>(data: unknown): T[] {
-  if (Array.isArray(data)) {
-    return data;
-  }
-  if (data && typeof data === 'object') {
-    if ('items' in data && Array.isArray((data as { items: unknown }).items)) {
-      return (data as { items: T[] }).items;
-    }
-    if ('data' in data && (data as { data: unknown }).data) {
-      const nested = (data as { data: unknown }).data;
-      if (Array.isArray(nested)) {
-        return nested;
-      }
-      if (nested && typeof nested === 'object' && 'items' in nested && Array.isArray((nested as { items: unknown }).items)) {
-        return (nested as { items: T[] }).items;
-      }
-    }
-  }
-  return [];
-}
-
-function getNextPageFromResponse(lastPage: unknown): number | undefined {
-  if (!lastPage || typeof lastPage !== 'object') {
-    return undefined;
-  }
-  const meta: any = 'items' in lastPage
-    ? lastPage
-    : 'data' in lastPage && lastPage.data && typeof lastPage.data === 'object' && 'items' in (lastPage.data as any)
-      ? (lastPage as any).data
-      : null;
-
-  if (!meta || typeof meta.page !== 'number' || typeof meta.totalPages !== 'number') {
-    return undefined;
-  }
-  return meta.page < meta.totalPages ? meta.page + 1 : undefined;
-}
+import { useOrderDetailRead } from './use-order-detail-read';
+import { orderListFallback, useOrderReadAccess } from './use-order-read-access';
 
 export function useCustomerOrders(activeTab = 'Searching') {
+  const access = useOrderReadAccess('customer');
   const isSearchingTab = activeTab === 'Searching';
   const isCancelledTab = activeTab === 'Cancelled';
   const isFinishedTab = activeTab === 'Finished';
@@ -70,41 +37,36 @@ export function useCustomerOrders(activeTab = 'Searching') {
 
   // Lấy danh sách Service Requests (phân trang + server filter + infinite query)
   const requestsQuery = useInfiniteQuery({
-    queryKey: ordersQueryKeys.customerRequests({ tab: activeTab, status: requestsStatusFilter }),
-    queryFn: async ({ pageParam = 1 }) => {
-      const res = await OrdersApi.getMyRequests({
-        page: pageParam,
-        limit: 10,
-        status: requestsStatusFilter || undefined,
-      });
-      return res.data;
-    },
+    queryKey: access.key(ordersQueryKeys.customerRequests({ tab: activeTab, status: requestsStatusFilter })),
+    queryFn: ({ pageParam, signal }) => access.readPage(signal, () => OrdersApi.getMyRequests({
+      page: pageParam,
+      limit: 10,
+      status: requestsStatusFilter || undefined,
+    }), { kind: 'request', filter: requestsStatusFilter, page: pageParam }),
     initialPageParam: 1,
     getNextPageParam: getNextPageFromResponse,
-    enabled: shouldFetchRequests,
+    enabled: access.online && access.focused && shouldFetchRequests,
     staleTime: 0,
     refetchOnMount: 'always',
-    refetchInterval: 5000,
+    refetchInterval: access.online && access.focused ? 5000 : false,
     refetchIntervalInBackground: false,
   });
 
   // Lấy danh sách Orders (phân trang + server filter + infinite query)
   const ordersQuery = useInfiniteQuery({
-    queryKey: ordersQueryKeys.customerOrders({ tab: activeTab, status: ordersStatusFilter }),
-    queryFn: async ({ pageParam = 1 }) => {
-      const res = await OrdersApi.getMyOrders({
-        page: pageParam,
-        limit: 10,
-        status: ordersStatusFilter || undefined,
-      });
-      return res.data;
-    },
+    queryKey: access.key(ordersQueryKeys.customerOrders({ tab: activeTab, status: ordersStatusFilter })),
+    queryFn: ({ pageParam, signal }) => access.readPage(signal, () => OrdersApi.getMyOrders({
+      page: pageParam,
+      limit: 10,
+      status: ordersStatusFilter || undefined,
+      role: 'customer',
+    }), { kind: 'order', filter: ordersStatusFilter, page: pageParam }),
     initialPageParam: 1,
     getNextPageParam: getNextPageFromResponse,
-    enabled: shouldFetchOrders,
+    enabled: access.online && access.focused && shouldFetchOrders,
     staleTime: 0,
     refetchOnMount: 'always',
-    refetchInterval: 5000,
+    refetchInterval: access.online && access.focused ? 5000 : false,
     refetchIntervalInBackground: false,
   });
 
@@ -166,6 +128,13 @@ export function useCustomerOrders(activeTab = 'Searching') {
   };
 
   return {
+    savedList: orderListFallback(access, [
+      ...(shouldFetchRequests ? [requestsQuery] : []),
+      ...(shouldFetchOrders ? [ordersQuery] : []),
+    ], [
+      ...(shouldFetchRequests ? [`request:${requestsStatusFilter}:1`] : []),
+      ...(shouldFetchOrders ? [`order:${ordersStatusFilter}:1`] : []),
+    ]),
     activeTab,
     isSearchingTab,
     isCancelledTab,
@@ -207,62 +176,21 @@ export function useCustomerOrders(activeTab = 'Searching') {
 export function useCustomerOrderDetail(orderId?: string) {
   const queryClient = useQueryClient();
 
-  const orderQuery = useQuery({
-    queryKey: ordersQueryKeys.orderDetail(orderId ?? ''),
-    queryFn: async () => {
-      if (!orderId) {
-        throw new Error('Order ID is required');
-      }
-      const res = await OrdersApi.getOrderDetail(orderId);
-      return res.data;
-    },
-    enabled: !!orderId && orderId !== '224466' && orderId !== 'demo-001',
-    refetchInterval: (query) => {
-      const data = query.state.data;
-      if (!data) {
-        return 3000;
-      }
-      if (data.inspectionFinancialStatus === 'pending') {
-        return 5000;
-      }
-      if (data.status === 'disputed') {
-        return 8000;
-      }
-      if (!['completed', 'cancelled', 'expired'].includes(data.status)) {
-        return 3000;
-      }
-      return false;
-    },
-    refetchIntervalInBackground: false,
-  });
-
-  const historyQuery = useQuery({
-    queryKey: ordersQueryKeys.orderStatusHistory(orderId ?? ''),
-    queryFn: async () => {
-      if (!orderId) {
-        return [];
-      }
-      const res = await OrdersApi.getStatusHistory(orderId);
-      return res.data;
-    },
-    enabled: !!orderId && orderId !== '224466' && orderId !== 'demo-001',
-    refetchInterval: () => {
-      const order = orderQuery.data;
-      if (order?.status === 'disputed') {
-        return 8000;
-      }
-      if (order && !['completed', 'cancelled', 'expired'].includes(order.status)) {
-        return 3000;
-      }
-      return false;
-    },
-    refetchIntervalInBackground: false,
-  });
+  const {
+    access,
+    order,
+    orderQuery,
+    historyQuery,
+    statusHistory,
+    verifyCurrentOrder,
+    savedDetail,
+    savedTimeline,
+  } = useOrderDetailRead('customer', orderId ?? '', Boolean(orderId && orderId !== '224466' && orderId !== 'demo-001'));
+  const orderKey = access.key(ordersQueryKeys.orderDetail(orderId ?? ''));
 
   const workerProfileQuery = useQuery({
-    queryKey: ['order-worker-profile', orderQuery.data?.workerUserId, (orderQuery.data as any)?.selectedBidId, orderQuery.data?.serviceRequestId],
+    queryKey: access.key(['order-worker-profile', order?.workerUserId, (order as any)?.selectedBidId, order?.serviceRequestId]),
     queryFn: async () => {
-      const order = orderQuery.data;
       if (!order) {
         return null;
       }
@@ -403,78 +331,92 @@ export function useCustomerOrderDetail(orderId?: string) {
 
       return null;
     },
-    enabled: Boolean(orderQuery.data && orderId && orderId !== '224466' && orderId !== 'demo-001'),
+    enabled: access.online && access.focused && Boolean(order),
     staleTime: 60000,
   });
 
   const confirmCompletionMutation = useMutation({
+    networkMode: 'always',
     mutationFn: async () => {
       if (!orderId) {
         throw new Error('Order ID is required');
       }
-      const res = await OrdersApi.confirmCompletion(orderId);
-      return res.data;
+      await verifyCurrentOrder();
+      return access.request(() => OrdersApi.confirmCompletion(orderId));
     },
     onSuccess: (updatedOrder) => {
-      queryClient.setQueryData(ordersQueryKeys.orderDetail(orderId!), updatedOrder);
+      queryClient.setQueryData(orderKey, updatedOrder);
       invalidateOrderRelatedQueries(queryClient);
     },
   });
 
   const requestReworkMutation = useMutation({
+    networkMode: 'always',
     mutationFn: async (reason: string) => {
       if (!orderId) {
         throw new Error('Order ID is required');
       }
-      const res = await OrdersApi.requestRework(orderId, reason);
-      return res.data;
+      await verifyCurrentOrder();
+      return access.request(() => OrdersApi.requestRework(orderId, reason));
     },
     onSuccess: (updatedOrder) => {
-      queryClient.setQueryData(ordersQueryKeys.orderDetail(orderId!), updatedOrder);
+      queryClient.setQueryData(orderKey, updatedOrder);
       invalidateOrderRelatedQueries(queryClient);
     },
   });
 
   const cancelOrderMutation = useMutation({
+    networkMode: 'always',
     mutationFn: async (payload?: string | { reason: string; inspectionReportId: string }) => {
       if (!orderId) {
         throw new Error('Order ID is required');
       }
-      const res = typeof payload === 'object'
-        ? await OrdersApi.cancelOrder(orderId, payload.reason, payload.inspectionReportId)
-        : await OrdersApi.cancelOrder(orderId, payload);
-      return res.data;
+      await verifyCurrentOrder();
+      return access.request(() => typeof payload === 'object'
+        ? OrdersApi.cancelOrder(orderId, payload.reason, payload.inspectionReportId)
+        : OrdersApi.cancelOrder(orderId, payload));
     },
     onSuccess: (updatedOrder) => {
-      queryClient.setQueryData(ordersQueryKeys.orderDetail(orderId!), updatedOrder);
+      queryClient.setQueryData(orderKey, updatedOrder);
       invalidateOrderRelatedQueries(queryClient);
     },
   });
 
   const openDisputeMutation = useMutation({
+    networkMode: 'always',
     mutationFn: async (payload: string | OpenDisputePayload) => {
       if (!orderId) {
         throw new Error('Order ID is required');
       }
-      const res = await OrdersApi.openDispute(orderId, payload);
-      return res.data;
+      await verifyCurrentOrder();
+      return access.request(() => OrdersApi.openDispute(orderId, payload));
     },
     onSuccess: (updatedOrder) => {
-      queryClient.setQueryData(ordersQueryKeys.orderDetail(orderId!), updatedOrder);
+      queryClient.setQueryData(orderKey, updatedOrder);
       invalidateOrderRelatedQueries(queryClient);
     },
   });
 
   return {
-    order: orderQuery.data,
-    worker: workerProfileQuery.data || (orderQuery.data as any)?.worker || null,
-    statusHistory: historyQuery.data ?? orderQuery.data?.statusHistory ?? [],
+    order,
+    savedDetail,
+    savedTimeline,
+    verifyCurrentOrder,
+    assertOnline: access.assertOnline,
+    worker: order ? workerProfileQuery.data || (order as any).worker || null : null,
+    statusHistory,
     isLoading: orderQuery.isLoading,
     isRefetching: orderQuery.isRefetching,
     isError: orderQuery.isError,
     error: orderQuery.error,
     refetch: async () => {
-      await Promise.all([orderQuery.refetch(), historyQuery.refetch(), workerProfileQuery.refetch()]);
+      if (access.online) {
+        await Promise.all([
+          orderQuery.refetch(),
+          order ? historyQuery.refetch() : undefined,
+          order ? workerProfileQuery.refetch() : undefined,
+        ]);
+      }
     },
     confirmCompletion: confirmCompletionMutation.mutateAsync,
     isConfirming: confirmCompletionMutation.isPending,

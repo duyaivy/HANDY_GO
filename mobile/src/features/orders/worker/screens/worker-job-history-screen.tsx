@@ -22,6 +22,7 @@ import { Text } from '@/components/ui/text';
 import { SECONDARY_COLOR } from '@/constants/colors';
 import { RouteNames } from '@/constants/route-names';
 import { KNOWN_SERVICES_BY_ID, resolveServiceName } from '@/constants/services';
+import { SavedOrderList } from '../../components/saved-order-read';
 import { useWorkerJobHistory } from '../../hooks/use-worker-job-history';
 
 export type WorkerJobHistoryScreenProps = {
@@ -83,6 +84,7 @@ export function WorkerJobHistoryScreen({
   const [isManualRefreshing, setIsManualRefreshing] = React.useState(false);
 
   const {
+    savedList,
     orders,
     stats,
     isStatsLoading,
@@ -147,6 +149,10 @@ export function WorkerJobHistoryScreen({
   const isErrorState = !isLoading && isError && filteredOrders.length === 0;
   const isEmpty = !isLoading && !isError && !searchQuery.trim() && filteredOrders.length === 0;
   const isSearchEmpty = !isLoading && searchQuery.trim().length > 0 && searchedOrders.length === 0;
+
+  if (savedList) {
+    return <SavedOrderList {...savedList} role="worker" refetch={refetch} history activeTab={activeTab} onTabChange={setActiveTab} search={searchQuery} onSearchChange={setSearchQuery} />;
+  }
 
   return (
     <Screen

@@ -22,6 +22,7 @@ HANDY_GO bổ sung bước kiểm tra trước khi sửa để xác nhận tình
 | [11 · Decision log](11-decision-log.md) | Quyết định thiết kế và lịch sử thay đổi |
 | [12 · Integration evidence](12-integration-evidence.md) | Ma trận TC01–TC32, bằng chứng T11 và các blocker |
 | [13 · Self-review and handoff](13-review-and-handoff.md) | Findings, regression, release gates và bàn giao |
+| [14 · Offline-first integration](14-offline-hg106-integration.md) | Rebase HG-106, guards, combined regression và native release gate |
 
 ## Thứ tự thực hiện
 

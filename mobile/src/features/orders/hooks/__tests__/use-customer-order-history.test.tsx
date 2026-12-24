@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderHook, waitFor } from '@testing-library/react-native';
 import * as React from 'react';
+import { resetOrderTestSession, setOrderTestSession } from '@/features/orders/__tests__/order-test-session';
 import { OrdersApi } from '../../api/orders.api';
 import { useCustomerOrderHistory } from '../use-customer-order-history';
 
@@ -30,7 +31,13 @@ function createWrapper() {
 
 describe('useCustomerOrderHistory', () => {
   beforeEach(() => {
+    setOrderTestSession('Customer');
     jest.clearAllMocks();
+  });
+
+  afterEach(() => {
+    void resetOrderTestSession();
+    void resetOrderTestSession();
   });
 
   it('combines pagination so hasNextPage is true and fetchNextPage fetches requests when requests > 10 and orders = 0 (HG-72 P1)', async () => {
