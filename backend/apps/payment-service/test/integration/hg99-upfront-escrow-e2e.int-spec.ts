@@ -290,12 +290,14 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
       ack: () => undefined,
       nack: () => undefined,
     } as never);
+    inspectionResolution = new InspectionResolutionService(paymentDb, orderClient, paymentOutbox);
     orderEvents = new OrderEventsService(
       paymentInbox,
       new CommissionRuleService(),
       paymentOutbox,
       paymentDb,
       refundsService,
+      inspectionResolution,
     );
     orderEvents.onModuleInit();
     new DisputeRefundService(paymentInbox, paymentDb, paymentOutbox, audit, refundsService).onModuleInit();
@@ -308,7 +310,6 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
       paymentQuery,
       refundsService,
     );
-    inspectionResolution = new InspectionResolutionService(paymentDb, orderClient, paymentOutbox);
     disbursement = new SettlementDisbursementService(
       paymentDb,
       orderClient,
@@ -368,26 +369,31 @@ describe('HG-99 PostgreSQL + Cross-Service Escrow E2E & SQL Verification', () =>
     createdPaymentIds.push(payment.id);
     await walletDebitService.debit(customerUserId,{paymentId:payment.id,attemptId:randomUUID(),workerUserId,grossAmount:'300000'});
     await paymentDb.client.paymentSettlement.create({data:{paymentId:payment.id,grossAmount:300000n,platformFee:30000n,workerEarning:270000n}});
-    const event={orderId:order.id,customerUserId,workerUserId,decisionId,inspectionDisposition:'valid_inspection_fee',inspectionFeeSnapshot:'50000'};
-    await paymentDb.client.$transaction(tx=>inspectionResolution.record(event,tx));
-    const source={orderId:order.id,customerUserId,workerUserId,decisionId,disposition:'valid_inspection_fee' as const,
-      inspectionFeeSnapshot:50000n,orderStatus:'cancelled' as const,appealDeadlineAt:deadline,appealResolvedAt:null};
-    await inspectionResolution.reserveVerified(payment.id,source,now);
+    const event={eventId:randomUUID(),data:{orderId:order.id,customerUserId,workerUserId,decisionId,
+      inspectionDisposition:'valid_inspection_fee',inspectionFeeSnapshot:'50000',cancelledAt:cancelledAt.toISOString()}};
+    expect(await paymentInbox.handle('order.cancelled',event)).toBe('processed');
+    expect(await paymentInbox.handle('order.cancelled',event)).toBe('duplicate');
+    await orderEvents.executeCancelRefundAfterInbox(event);
+    expect(await paymentDb.client.paymentInspectionResolution.count({where:{paymentId:payment.id}})).toBe(1);
+    expect(await paymentDb.client.refund.count({where:{paymentId:payment.id}})).toBe(0);
+    const sweepAt=new Date(Date.now()+1000);
+    await inspectionResolution.processDue(sweepAt);
     const intent=await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({where:{paymentId:payment.id}});
     expect(intent.refundId).not.toBeNull();
     await refundsService.execute(intent.refundId!);
     await syncPendingOutboxes([order.id]);
-    await inspectionResolution.reserveVerified(payment.id,source,now);
+    await inspectionResolution.processDue(new Date(sweepAt.getTime()+31000));
     expect((await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({where:{paymentId:payment.id}})).state).toBe('refund_verified');
     expect((await walletDb.wallet.findUniqueOrThrow({where:{userId:customerUserId}})).balance).toBe(250000n);
     expect((await walletDb.wallet.findUniqueOrThrow({where:{userId:workerUserId}})).balance).toBe(0n);
     const expired=new Date(Date.now()-1000);
     await orderDb.order.update({where:{id:order.id},data:{cancelledAt:new Date(expired.getTime()-86400000),inspectionAppealDeadlineAt:expired}});
-    await inspectionResolution.reserveVerified(payment.id,{...source,appealDeadlineAt:expired},new Date());
+    const settlementSweepAt = new Date(sweepAt.getTime()+62000);
+    await inspectionResolution.processDue(settlementSweepAt);
     expect((await paymentDb.client.paymentInspectionResolution.findUniqueOrThrow({where:{paymentId:payment.id}})).state).toBe('settlement_ready');
-    await disbursement.processDueSettlements();
+    await disbursement.processDueSettlements(20, settlementSweepAt);
     await syncPendingOutboxes([order.id]);
-    await disbursement.processDueSettlements();
+    await disbursement.processDueSettlements(20, settlementSweepAt);
     expect((await walletDb.wallet.findUniqueOrThrow({where:{userId:workerUserId}})).balance).toBe(50000n);
     const settlement=await paymentDb.client.paymentSettlement.findUniqueOrThrow({where:{paymentId:payment.id}});
     expect(settlement).toMatchObject({status:'settled',grossAmount:50000n,workerEarning:50000n,platformFee:0n});
