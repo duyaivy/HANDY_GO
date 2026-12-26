@@ -4,6 +4,7 @@ import { useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, ScrollView, View } from 'react-native';
 import { Text } from '@/components/ui/text';
 import { OrdersApi } from '@/features/orders/api/orders.api';
+import { InspectionPaymentNotice } from '@/features/orders/components/inspection-payment-notice';
 import { InsufficientWalletBalanceError, useOrderPayment } from '../../hooks/use-order-payment';
 import { usePreferredPaymentMethod } from '../../hooks/use-preferred-payment-method';
 import { useWallet } from '../../hooks/use-wallet';
@@ -148,16 +149,16 @@ export function OrderPaymentModal({
                   <Text className="mt-3 font-bold text-neutral-900 dark:text-white">{total == null ? 'Chi phí không hợp lệ. Vui lòng tải lại đơn hàng.' : `Tổng chi phí: ${formatPointsToVND(total.toString())}`}</Text>
                   {inspectionTerms
                     ? (
-                        <View className="mt-4 rounded-xl border border-amber-400 p-3">
-                          <Text className="font-semibold">{`Phí khảo sát (đã gồm trong tổng): ${formatPointsToVND(inspectionTerms.inspectionFeeSnapshot)}`}</Text>
-                          <Text className="mt-2 text-sm">Hủy trước báo cáo hợp lệ: hoàn lại tiền đã thanh toán. Sau báo cáo hợp lệ, nếu từ chối sửa hoặc không phản hồi trong 30 phút, đơn có thể bị hủy và giữ phí khảo sát. Có thể mở tranh chấp trong 24 giờ sau khi hủy có giữ phí.</Text>
-                          <Pressable testID="inspection-acknowledgement" accessibilityRole="checkbox" accessibilityState={{ checked: acceptedTerms === inspectionKey, disabled: busy || staleTerms === inspectionKey }} disabled={busy || staleTerms === inspectionKey} onPress={() => setAcceptedTerms(acceptedTerms === inspectionKey ? null : inspectionKey)} className="mt-3 p-2">
-                            <Text>
+                        <View className="mt-4">
+                          <InspectionPaymentNotice fee={inspectionTerms.inspectionFeeSnapshot} />
+                          <Pressable testID="inspection-acknowledgement" accessibilityRole="checkbox" accessibilityLabel="Tôi đã đọc và đồng ý với chính sách khảo sát" accessibilityState={{ checked: acceptedTerms === inspectionKey, disabled: busy || staleTerms === inspectionKey }} disabled={busy || staleTerms === inspectionKey} onPress={() => setAcceptedTerms(acceptedTerms === inspectionKey ? null : inspectionKey)} className={`mt-3 rounded-xl border p-3 ${acceptedTerms === inspectionKey ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950' : 'border-neutral-300 dark:border-neutral-600'}`}>
+                            <Text className="text-sm font-semibold text-neutral-900 dark:text-white">
                               {acceptedTerms === inspectionKey ? '☑' : '☐'}
                               {' '}
                               Tôi đã đọc và đồng ý với chính sách khảo sát.
                             </Text>
                           </Pressable>
+                          {acceptedTerms !== inspectionKey ? <Text className="mt-2 text-xs text-amber-800 dark:text-amber-200">Vui lòng đọc và đồng ý chính sách khảo sát để tiếp tục thanh toán.</Text> : null}
                         </View>
                       )
                     : null}

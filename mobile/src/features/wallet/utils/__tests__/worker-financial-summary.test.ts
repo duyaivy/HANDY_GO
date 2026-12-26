@@ -38,6 +38,32 @@ it('does not show stale earnings while a completed refund is missing from the wo
   expect(() => workerFinancialSummary([point], [], { userId: 'worker-1', now })).toThrow('Dữ liệu hoàn tiền chưa đồng bộ');
 });
 
+it('excludes a fully refunded escrow cancelled before disbursement without requiring worker recovery', () => {
+  const refunded = {
+    ...paid,
+    id: 'refunded-before-disbursement',
+    orderId: 'cancelled-order',
+    method: 'point' as const,
+    status: 'refunded' as const,
+    amount: '12355560',
+    refundedAmount: '12355560',
+    platformFee: '1235556',
+    workerEarning: '11120004',
+    orderCompletedAt: null,
+    escrowStatus: 'refunded' as const,
+    settlement: { status: 'cancelled', grossAmount: '12355560', platformFee: '1235556', workerEarning: '11120004', releaseAt: null, settledAt: null, disputeFrozenAt: null },
+  };
+  const active = { ...paid, method: 'point' as const, amount: '180000', platformFee: '18000', workerEarning: '162000', escrowStatus: 'held' as const };
+  expect(workerFinancialSummary([refunded, active], [], { userId: 'worker-1', now })).toEqual({
+    weeklyEarnings: '162000',
+    completedJobs: 1,
+    commissionPaid: '18000',
+    cashCommissionDue: '0',
+    pendingSettlement: '162000',
+  });
+  expect(() => workerFinancialSummary([{ ...refunded, settlement: { ...refunded.settlement, settledAt: '2026-11-19T10:00:00Z' } }], [], { userId: 'worker-1', now })).toThrow('Dữ liệu hoàn tiền chưa đồng bộ');
+});
+
 it('sums pending escrow settlement worker earnings and excludes released, refunded, and cash payments', () => {
   const heldOrder = {
     ...paid,

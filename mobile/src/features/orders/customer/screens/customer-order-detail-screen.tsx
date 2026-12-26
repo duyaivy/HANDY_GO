@@ -37,6 +37,7 @@ import {
   OrderStatusStepper,
   OrderWorkerCard,
 } from '../../components';
+import { InspectionPaymentNotice } from '../../components/inspection-payment-notice';
 import { OrderInspectionPanel } from '../../components/order-inspection-panel';
 import { SavedOrderDetail, SavedOrderTimeline } from '../../components/saved-order-read';
 import { useCustomerOrderDetail } from '../../hooks/use-customer-orders';
@@ -839,6 +840,9 @@ export function CustomerOrderDetailScreen({
 
         {(currentStatus === 'created' || currentStatus === 'confirmed') && (
           <View className="gap-2.5">
+            {canPayUpfront && order?.inspectionPolicyVersion && order.inspectionFeeSnapshot != null && (
+              <InspectionPaymentNotice fee={order.inspectionFeeSnapshot} compact />
+            )}
             {canPayUpfront && (
               <Button
                 testID="customer-pay-upfront-btn"

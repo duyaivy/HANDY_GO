@@ -513,6 +513,25 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
     expect(cancelOrderSpy).toHaveBeenCalledWith('ord-test-001', 'Khách hàng yêu cầu hủy đơn');
   });
 
+  it.each(['50000', '0', null])('shows the agreed inspection fee %s before opening upfront checkout', async (fee) => {
+    jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
+      data: { ...baseOrder, status: 'confirmed', paymentFlow: 'upfront_escrow', inspectionPolicyVersion: fee == null ? null : 'inspection-v1', inspectionFeeSnapshot: fee },
+      statusCode: 200,
+      message: 'OK',
+    } as any);
+    jest.mocked(PaymentApi.getPaymentByOrder).mockResolvedValue({ data: testPayment, statusCode: 200, message: 'OK' } as any);
+    render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
+    expect(await screen.findByTestId('customer-pay-upfront-btn')).toBeOnTheScreen();
+    expect(screen.queryByTestId('order-payment-modal')).toBeNull();
+    if (fee == null) {
+      expect(screen.queryByTestId('inspection-payment-notice')).toBeNull();
+    }
+    else {
+      expect(screen.getByTestId('inspection-payment-notice')).toHaveTextContent(fee === '0' ? /Khảo sát miễn phí/ : /Phí khảo sát: 50\.000 đ/);
+      expect(screen.getByTestId('inspection-payment-notice')).toHaveTextContent(/đã bao gồm trong tổng thanh toán/);
+    }
+  });
+
   it('warns about the immutable fee and confirms the current report when cancelling after inspection', async () => {
     const inspectionOrder = {
       ...baseOrder,

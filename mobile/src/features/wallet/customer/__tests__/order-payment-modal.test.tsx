@@ -240,6 +240,8 @@ it('requires explicit acknowledgement even when inspection costs zero, before op
   const terms = { inspectionFeeSnapshot: '0', policyVersion: 'inspection-v1' };
   const ack = jest.spyOn(OrdersApi, 'acknowledgeInspection').mockResolvedValue(response({ ...terms, acknowledgedAt: '2026-12-24' }));
   render(<OrderPaymentModal orderId="order-1" amount="200000" serviceName="Sửa máy lạnh" workerName="Thợ A" needsConfirmation={false} allowCash={false} inspectionTerms={terms} onConfirmCompletion={confirm} onResult={onResult} onClose={jest.fn()} />);
+  expect(screen.getByTestId('inspection-payment-notice')).toHaveTextContent(/Khảo sát miễn phí/);
+  expect(screen.getByTestId('inspection-payment-notice')).toHaveTextContent(/Bạn không phải trả phí khảo sát\./);
   await screen.findByText('Số dư sau thanh toán: 300.000 đ');
   fireEvent.press(screen.getByTestId('order-payment-confirm-btn'));
   expect(PaymentApi.openPayment).not.toHaveBeenCalled();
@@ -256,6 +258,10 @@ it('does not open a payment if acknowledgement conflicts, refreshes and requires
   const ack = jest.spyOn(OrdersApi, 'acknowledgeInspection').mockRejectedValue(new ApiError('VALIDATION_ERROR', 'Conflict', { statusCode: 409 }));
   const refresh = jest.fn();
   render(<OrderPaymentModal orderId="order-1" amount="200000" serviceName="Sửa máy lạnh" workerName="Thợ A" needsConfirmation={false} allowCash={false} inspectionTerms={terms} onInspectionTermsChanged={refresh} onConfirmCompletion={confirm} onResult={onResult} onClose={jest.fn()} />);
+  expect(screen.getByTestId('inspection-payment-notice')).toHaveTextContent(/Phí khảo sát: 50\.000 đ/);
+  expect(screen.getByTestId('inspection-payment-notice')).toHaveTextContent(/phí khảo sát sẽ được giữ lại/);
+  expect(screen.getByTestId('inspection-payment-notice')).toHaveTextContent(/30 phút/);
+  expect(screen.getByTestId('inspection-payment-notice')).toHaveTextContent(/24 giờ/);
   await screen.findByText('Số dư sau thanh toán: 300.000 đ');
   fireEvent.press(screen.getByTestId('inspection-acknowledgement'));
   fireEvent.press(screen.getByTestId('order-payment-confirm-btn'));
