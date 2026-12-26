@@ -1,0 +1,61 @@
+# Optional local connection pool. Use scripts/run-local-amqproxy.mjs so existing
+# Compose overrides and broker credentials are preserved without printing them.
+x-proxied-rabbitmq: &proxied-rabbitmq
+  environment:
+    RABBITMQ_URL: ${RABBITMQ_PROXY_URL:?Use scripts/run-local-amqproxy.mjs}
+    RABBITMQ_UPSTREAM_URL: ${RABBITMQ_UPSTREAM_URL:?Use scripts/run-local-amqproxy.mjs}
+  depends_on:
+    amqproxy:
+      condition: service_healthy
+
+services:
+  amqproxy:
+    image: cloudamqp/amqproxy:3.2.0@sha256:9fe5a6088f6aafc31fb6dc2a6bc72e731acf1273c05a2d5f52f53a917075cffe
+    command:
+      - --port=5673
+      - --max-upstream-channels=128
+      - --idle-connection-timeout=60
+      - ${AMQPROXY_UPSTREAM_URL:?Use scripts/run-local-amqproxy.mjs}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 64
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          while read slot local_addr remote_addr state rest; do
+            if [ "$$local_addr" = "00000000:1629" ] && [ "$$state" = "0A" ]; then exit 0; fi;
+          done < /proc/net/tcp; exit 1
+      interval: 5s
+      timeout: 2s
+      retries: 6
+      start_period: 5s
+    # No host ports: only containers on this Compose network may connect.
+
+  api-gateway:
+    <<: *proxied-rabbitmq
+  auth-service:
+    <<: *proxied-rabbitmq
+  user-trust-service:
+    <<: *proxied-rabbitmq
+  catalog-service:
+    <<: *proxied-rabbitmq
+  order-service:
+    <<: *proxied-rabbitmq
+  bidding-service:
+    <<: *proxied-rabbitmq
+  matching-service:
+    <<: *proxied-rabbitmq
+  payment-service:
+    <<: *proxied-rabbitmq
+  notification-service:
+    <<: *proxied-rabbitmq
+  wallet-service:
+    <<: *proxied-rabbitmq
+  tracking-service:
+    <<: *proxied-rabbitmq
+  message-service:
+    <<: *proxied-rabbitmq

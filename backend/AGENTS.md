@@ -120,7 +120,7 @@ pnpm run lint
 | **`@app/database`**<br>`libs/database/src/` | `AuthPrismaService` | Prisma client connected to `auth_db` with connection pooling. |
 | | `UserTrustPrismaService` | Prisma client connected to `user_trust_db` with connection pooling. |
 | **`@app/config`**<br>`libs/config/src/` | `ConfigModule.forRoot(...)`<br>`ConfigService` | Strongly-typed environment variables, port definitions, secrets (`isProduction`, `nodeEnv`, `cloudinaryVideoChunkSizeMb`, etc.), and required key validation. |
-| **`@app/rabbitmq`**<br>`libs/rabbitmq/src/` | `RabbitMQService` | RabbitMQ event broadcasting and RPC request-reply communications. |
+| **`@app/rabbitmq`**<br>`libs/rabbitmq/src/` | `RabbitMQService`, `connectRabbitMQ(app, queue, prefetchCount?)` | RabbitMQ events and RPC. In service bootstrap use `connectRabbitMQ(app, RABBITMQ_QUEUES.ORDER, 10)` to share the transport TCP connection with a dedicated confirm publisher channel. `emit` preserves the Nest pattern/data envelope, persistent delivery and broker confirms with a 5s timeout; disconnected transports reject without opening a second connection. `isConnected()` exposes transport readiness. RPC/standalone clients keep their existing ClientProxy behavior. Consumer-only services such as Tracking keep `createRabbitMQOptions` directly. |
 | **`@app/redis`**<br>`libs/redis/src/` | `RedisService` | Redis cache access: best-effort `get`, `set`, `del`, `expire`; strict error-propagating `getStrict`, `setStrict`, `delStrict`, `incrStrict`, `publishStrict`; reconnect hook `onReconnect(listener)` with `{ isInitialConnect }` distinction. |
 | **`@app/logger`**<br>`libs/logger/src/` | `LoggerModule.forRoot(name)` | High-performance Pino structured JSON logging module. |
 | **`@app/cloudinary`**<br>`libs/cloudinary/src/` | `CloudinaryModule`<br>`CloudinaryService` | **Cloudinary Media Storage Integration.** Streaming image upload (`uploadImage`) and signed direct big-video chunk upload initialization (`createVideoUploadSignature`). |
@@ -341,3 +341,8 @@ The following route patterns are whitelisted at the Gateway and forwarded withou
 | `/docs` | GET | Swagger UI |
 
 > **Critical:** `POST/PUT/PATCH/DELETE` on `/api/v1/catalog` and `/api/v1/categories` are **protected**. Only `GET` is public.
+
+
+### Local broker connection pooling
+
+`docker-compose.amqproxy.yml` and `scripts/run-local-amqproxy.mjs` provide optional local AMQP channel pooling through the pinned official AMQProxy image. Run `node scripts/run-local-amqproxy.mjs config --quiet` then `node scripts/run-local-amqproxy.mjs up -d --no-build`; the helper preserves the running development stack’s Compose overrides, derives the private proxy URL without logging credentials, and retains the original TLS upstream for reruns. The proxy exposes no host port and does not change broker limits, vhost, exchange or queue ownership. Runtime verification must include broker connection counts, confirms and downstream consumers, not only HTTP liveness.
