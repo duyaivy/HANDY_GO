@@ -1345,7 +1345,7 @@ export class OrdersService {
     });
   }
 
-  /** T05: A/B only. C and timeout resolution remain fail-closed until T06. */
+  /** Customer accepts the recommendation or declines repair after a verified inspection. */
   async decideInspection(orderId: string, customerUserId: string, dto: DecideInspectionDto): Promise<InspectionViewDto & { orderStatus: string }> {
     if (!dto || typeof dto.requestId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(dto.requestId) ||
         !['accept_original', 'accept_extra_cost', 'reject_repair'].includes(dto.decision) ||
@@ -1368,11 +1368,14 @@ export class OrdersService {
       }
       if (dto.decision === 'reject_repair') {
         const now = new Date();
+        const rejectableRecommendation =
+          (report.recommendation === 'retain_price' && report.extraCostId === null) ||
+          (report.recommendation === 'additional_cost' && Boolean(report.extraCostId));
         if (dto.inspectionPerformed !== true || order.status !== 'confirmed' || order.paymentState !== 'paid' ||
-            report.recommendation !== 'additional_cost' || !report.extraCostId ||
+            !rejectableRecommendation ||
             (report.decision !== 'accept_extra_cost' && (report.decisionId || (!report.decisionResumedAt && now >= report.decisionDeadlineAt))) ||
             (report.decisionId && report.decisionRequestId === dto.requestId)) {
-          throw new ConflictException({ code: 'INSPECTION_DECISION_CONFLICT', message: 'Reject repair requires confirmed inspection and an unpaid additional charge.' });
+          throw new ConflictException({ code: 'INSPECTION_DECISION_CONFLICT', message: 'Reject repair requires an undecided inspection or an accepted, unpaid additional charge.' });
         }
         await this.cancelInspectionTx(tx, order, { disposition: 'valid_inspection_fee', cause: 'reject_repair',
           actorId: customerUserId, note: 'Customer rejected repair after inspection', requestId: dto.requestId, report, now });

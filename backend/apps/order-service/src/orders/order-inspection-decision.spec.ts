@@ -323,6 +323,33 @@ describe('T05 decision and prestart payment', () => {
     expect(extra.status).toBe('cancelled');
   });
 
+  it.each([0, 50000])('declining an undecided retain-price report retains only its fee snapshot (%s), exactly once', async fee => {
+    order.inspectionFeeSnapshot = fee;
+    const cmd = { ...request, decision: 'reject_repair' as const, inspectionPerformed: true };
+    const result = await service.decideInspection(orderId, customer, cmd);
+    expect(result).toMatchObject({ orderStatus: 'cancelled', decision: 'reject_repair' });
+    expect(await service.decideInspection(orderId, customer, cmd)).toEqual(result);
+    expect(await internal.getInspectionResolution(orderId)).toMatchObject({
+      orderStatus: 'cancelled', disposition: 'valid_inspection_fee', inspectionFeeSnapshot: String(fee),
+    });
+    const cancellations = outbox.createEvent.mock.calls.map(([event]) => event).filter(event => event.eventType === 'order.cancelled');
+    expect(cancellations).toHaveLength(1);
+    expect(cancellations[0].payload).toMatchObject({ inspectionFeeSnapshot: String(fee), inspectionDisposition: 'valid_inspection_fee' });
+    expect(tx.orderExtraCost.update).not.toHaveBeenCalled();
+  });
+
+  it('does not decline a retain-price report without consent or after accepting repair', async () => {
+    await expect(service.decideInspection(orderId, customer, { ...request, decision: 'reject_repair' }))
+      .rejects.toMatchObject({ status: 409 });
+    expect(order.status).toBe('confirmed');
+    expect(outbox.createEvent).not.toHaveBeenCalled();
+    await service.decideInspection(orderId, customer, request);
+    await expect(service.decideInspection(orderId, customer, {
+      ...request, requestId: 'different', decision: 'reject_repair', inspectionPerformed: true,
+    })).rejects.toMatchObject({ status: 409 });
+    expect(order.status).toBe('confirmed');
+  });
+
   it('allows C after an approved extra cost fails, but not while pending', async () => {
     increase();
     await acceptExtra();
