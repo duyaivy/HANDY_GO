@@ -2579,6 +2579,26 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
       renderWithQueryClient(<DetailServiceModal isOpen onClose={vi.fn()} service={service} categories={categories} onEdit={vi.fn()} />);
       expect(screen.getByText("0 ₫ (khảo sát miễn phí)")).toBeInTheDocument();
     });
+
+    it("displays inspection fee status across service table rows and mobile cards", () => {
+      mockUseServiceListQuery.mockReturnValue({
+        isPending: false,
+        isError: false,
+        data: {
+          data: [
+            { ...configuredService, inspectionFee: "50000" },
+            { ...legacyDisabledService, inspectionFee: "0" },
+            { ...invalidLegacyPriceService, inspectionFee: null },
+          ],
+          meta: { page: 1, limit: 10, total: 3, totalPages: 1 },
+        },
+      });
+      renderWithQueryClient(<ServiceTable />);
+      expect(screen.getByRole("columnheader", { name: "Phí khảo sát" })).toBeInTheDocument();
+      expect(screen.getAllByText("50.000 ₫").length).toBeGreaterThanOrEqual(2);
+      expect(screen.getAllByText("0 ₫ (khảo sát miễn phí)").length).toBeGreaterThanOrEqual(2);
+      expect(screen.getAllByText("Chưa áp dụng khảo sát").length).toBeGreaterThanOrEqual(2);
+    });
   });
 
 });

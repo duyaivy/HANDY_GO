@@ -827,6 +827,20 @@ export function extractServiceApiError(
       };
     }
 
+    if (code === "INVALID_INSPECTION_FEE") {
+      const feeMessage =
+        message ||
+        "Phí khảo sát phải là số nguyên từ 0 đến 9.999.999.999 VND.";
+      if (!fieldErrors.inspectionFee) {
+        fieldErrors.inspectionFee = feeMessage;
+      }
+      return {
+        formError: feeMessage,
+        fieldErrors,
+        shouldRefresh: false,
+      };
+    }
+
     if (
       code === "VALIDATION_ERROR" &&
       Object.keys(fieldErrors).length > 0

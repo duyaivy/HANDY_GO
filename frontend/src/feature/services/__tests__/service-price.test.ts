@@ -530,6 +530,21 @@ describe("service-price utilities", () => {
       expect(rangeParsed.isPriceRangeError).toBe(true);
     });
 
+    it("maps 400 INVALID_INSPECTION_FEE to inspectionFee inline error", () => {
+      const feeErr = new HttpError({
+        status: 400,
+        payload: {
+          code: "INVALID_INSPECTION_FEE",
+          message: "Phí khảo sát không hợp lệ",
+        },
+      });
+      const feeParsed = extractServiceApiError(feeErr, "Fallback");
+      expect(feeParsed.fieldErrors.inspectionFee).toBe(
+        "Phí khảo sát không hợp lệ",
+      );
+      expect(feeParsed.shouldRefresh).toBe(false);
+    });
+
     it("detects baseline changes accurately via hasServiceBaselineChanged", () => {
       expect(
         hasServiceBaselineChanged(configuredService, {
