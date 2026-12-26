@@ -1,12 +1,16 @@
+import type { AuthUser } from '@/services/auth/auth-api';
 import * as React from 'react';
 import { Text } from 'react-native';
+import { useChatReadStore } from '@/features/chat/chat-read-store';
 import { walletQueryKeys } from '@/features/wallet/hooks/wallet-query-keys';
 import { queryClient } from '@/lib/api/query-client';
 import { cleanup, render, screen } from '@/lib/test-utils';
+import { ApiError } from '@/services/api/api-error';
 import { AuthApi } from '@/services/auth/auth-api';
-import { useAuthStore } from '@/stores/use-auth-store';
+import { setNotificationLogoutHook } from '@/services/notifications/logout-hook';
+import { expireOfflineReadAccess, useAuthStore } from '@/stores/use-auth-store';
 import { RoleGuard } from '../role-guard';
-import { getToken, removeToken, setToken } from '../utils';
+import { getSessionVersion, getToken, removeToken, setToken } from '../utils';
 
 const mockReplace = jest.fn();
 
@@ -26,11 +30,15 @@ afterEach(async () => {
   queryClient.clear();
   cleanup();
   jest.clearAllMocks();
+  setNotificationLogoutHook(undefined);
   await removeToken();
   useAuthStore.setState({
     user: null,
     isAuthenticated: false,
-    isHydrated: true,
+    isHydrated: false,
+    hydrationError: null,
+    offlineCustomerId: null,
+    offlineWorkerId: null,
   });
 });
 
@@ -66,66 +74,84 @@ describe('secure Token Storage & Auth Store', () => {
     expect(state.user?.roles).toContain('Customer');
   });
 
-  it('clears invalid token during hydration if getMe and refresh both fail', async () => {
+  it('clears rejected session and private data when the server returns 401', async () => {
     await setToken({ access: 'expired_access', refresh: 'expired_refresh' });
-    jest.spyOn(AuthApi, 'getMe').mockRejectedValue(new Error('Unauthorized'));
-    jest.spyOn(AuthApi, 'refresh').mockRejectedValue(new Error('Refresh failed'));
+    queryClient.setQueryData(walletQueryKeys.me(), { balance: '50000' });
+    jest.spyOn(AuthApi, 'getMe').mockRejectedValue(new ApiError('AUTH_ERROR', 'Unauthorized', { statusCode: 401 }));
 
     await useAuthStore.getState().hydrate();
 
-    const state = useAuthStore.getState();
-    expect(state.isAuthenticated).toBe(false);
-    expect(state.user).toBeNull();
+    expect(useAuthStore.getState().isAuthenticated).toBe(false);
+    expect(useAuthStore.getState().hydrationError).toBeNull();
     expect(getToken()).toBeNull();
+    expect(queryClient.getQueryData(walletQueryKeys.me())).toBeUndefined();
   });
 
-  it('recovers session during hydration if access token expired but refresh token is valid', async () => {
-    await setToken({ access: 'expired_access', refresh: 'valid_refresh' });
-
-    let getMeCount = 0;
-    jest.spyOn(AuthApi, 'getMe').mockImplementation(async () => {
-      getMeCount++;
-      if (getMeCount === 1) {
-        throw new Error('Unauthorized');
-      }
-      return {
+  it('grants offline booking access for 24 hours only in Customer mode', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+    try {
+      await setToken({ access: 'booking-access', refresh: 'booking-refresh' });
+      jest.spyOn(AuthApi, 'getMe').mockResolvedValue({
         statusCode: 200,
         message: 'OK',
-        data: {
-          id: 'user-recovered',
-          phone: '+84912345678',
-          email: 'recovered@example.com',
-          roles: ['Customer'],
-          permissions: ['profile:read'],
-        },
-      };
-    });
+        data: { id: 'booking-customer', phone: '', email: '', roles: ['Customer', 'Worker'], permissions: [] },
+      });
+      await useAuthStore.getState().hydrate();
+      await useAuthStore.getState().hydrate(true);
+      expect(useAuthStore.getState().offlineCustomerId).toBe('booking-customer');
+      expect(useAuthStore.getState().isAuthenticated).toBe(false);
+      expect(useChatReadStore.getState().scope?.userId).toBe('booking-customer');
+      now.mockReturnValue(1_800_000_000_000 + 24 * 60 * 60 * 1000);
+      expireOfflineReadAccess();
+      expect(useAuthStore.getState().offlineCustomerId).toBeNull();
+      expect(useChatReadStore.getState().scope).toBeNull();
+      await useAuthStore.getState().hydrate();
+      useAuthStore.getState().setActiveMode('Worker');
+      await useAuthStore.getState().hydrate(true);
+      expect(useAuthStore.getState().offlineCustomerId).toBeNull();
+      expect(useAuthStore.getState().offlineWorkerId).toBe('booking-customer');
+      expect(useChatReadStore.getState().scope?.userId).toBe('booking-customer');
+      render(
+        <RoleGuard allowedRoles={['Worker']} offlineReadRole="Worker">
+          <Text>Đơn đã lưu của thợ</Text>
+        </RoleGuard>,
+      );
+      expect(screen.getByText('Đơn đã lưu của thợ')).toBeOnTheScreen();
+    }
+    finally {
+      now.mockRestore();
+    }
+  });
 
-    jest.spyOn(AuthApi, 'refresh').mockResolvedValue({
-      statusCode: 200,
-      message: 'Refreshed',
-      data: {
-        accessToken: 'rotated_access_token',
-        refreshToken: 'rotated_refresh_token',
-        expiresIn: 300,
-      },
-    });
+  it('keeps the token on a timeout and verifies it once the server is reachable', async () => {
+    await setToken({ access: 'access', refresh: 'refresh' });
+    jest.spyOn(AuthApi, 'getMe')
+      .mockRejectedValueOnce(new ApiError('TIMEOUT_ERROR', 'Timed out'))
+      .mockResolvedValueOnce({
+        statusCode: 200,
+        message: 'OK',
+        data: { id: 'recovered-user', phone: '', email: '', roles: ['Customer'], permissions: [] },
+      });
 
     await useAuthStore.getState().hydrate();
 
-    const state = useAuthStore.getState();
-    expect(state.isAuthenticated).toBe(true);
-    expect(state.user?.id).toBe('user-recovered');
-    expect(getToken()?.access).toBe('rotated_access_token');
-    expect(getToken()?.refresh).toBe('rotated_refresh_token');
+    expect(useAuthStore.getState().isAuthenticated).toBe(false);
+    expect(useAuthStore.getState().hydrationError).toBe('NETWORK_ERROR');
+    expect(getToken()?.refresh).toBe('refresh');
+
+    await useAuthStore.getState().hydrate();
+
+    expect(useAuthStore.getState().user?.id).toBe('recovered-user');
+    expect(useAuthStore.getState().hydrationError).toBeNull();
   });
 
-  it('clears session on logout', async () => {
+  it('clears the session and revokes the token rotated during notification cleanup', async () => {
     queryClient.setQueryData(walletQueryKeys.me(), { balance: '50000' });
     queryClient.setQueryData(walletQueryKeys.topupDetail('topup-1'), { status: 'completed' });
     await setToken({ access: 'access', refresh: 'refresh' });
     useAuthStore.setState({
       isAuthenticated: true,
+      isHydrated: true,
       user: {
         id: 'u1',
         phone: '0912345678',
@@ -134,7 +160,10 @@ describe('secure Token Storage & Auth Store', () => {
         permissions: [],
       },
     });
-    jest.spyOn(AuthApi, 'logout').mockResolvedValue({
+    setNotificationLogoutHook(async () => {
+      await setToken({ access: 'rotated-access', refresh: 'rotated-refresh' }, getSessionVersion());
+    });
+    const revoke = jest.spyOn(AuthApi, 'logout').mockResolvedValue({
       statusCode: 200,
       message: 'Logged out',
       data: undefined as any,
@@ -142,11 +171,44 @@ describe('secure Token Storage & Auth Store', () => {
 
     await useAuthStore.getState().logout();
 
+    expect(revoke).toHaveBeenCalledWith('rotated-refresh');
     expect(useAuthStore.getState().isAuthenticated).toBe(false);
     expect(useAuthStore.getState().user).toBeNull();
+    expect(useChatReadStore.getState().scope).toBeNull();
     expect(getToken()).toBeNull();
     expect(queryClient.getQueryData(walletQueryKeys.me())).toBeUndefined();
     expect(queryClient.getQueryData(walletQueryKeys.topupDetail('topup-1'))).toBeUndefined();
+  });
+
+  it('does not revoke or remove a new login after notification cleanup', async () => {
+    await setToken({ access: 'old-access', refresh: 'old-refresh' });
+    const user: AuthUser = { id: 'same-user', phone: '', email: '', roles: ['Customer'], permissions: [] };
+    useAuthStore.getState().setUser(user);
+    let finishCleanup!: () => void;
+    setNotificationLogoutHook(() => new Promise((resolve) => {
+      finishCleanup = resolve;
+    }));
+    const revoke = jest.spyOn(AuthApi, 'logout');
+    jest.spyOn(AuthApi, 'login').mockResolvedValueOnce({
+      statusCode: 200,
+      message: 'OK',
+      data: {
+        user,
+        accessToken: 'new-access',
+        refreshToken: 'new-refresh',
+        expiresIn: 300,
+      },
+    });
+    jest.spyOn(AuthApi, 'getMyProfile').mockRejectedValueOnce(new Error('Profile unavailable'));
+
+    const logout = useAuthStore.getState().logout();
+    await useAuthStore.getState().login({ phone: '0912345678', password: 'Password123' });
+    finishCleanup();
+    await logout;
+
+    expect(revoke).not.toHaveBeenCalled();
+    expect(getToken()?.refresh).toBe('new-refresh');
+    expect(useAuthStore.getState().isAuthenticated).toBe(true);
   });
 
   it('does not store tokens in RAM if SecureStore write fails', async () => {
@@ -402,6 +464,23 @@ describe('roleGuard', () => {
 
     expect(screen.queryByText('Customer Only')).toBeNull();
     expect(mockReplace).toHaveBeenCalledWith('/worker');
+  });
+
+  it('routes an unverified session to public browsing before mounting a role screen', () => {
+    useAuthStore.setState({
+      isHydrated: true,
+      hydrationError: 'NETWORK_ERROR',
+      guestRole: 'Worker',
+    });
+
+    render(
+      <RoleGuard allowedRoles={['Worker']} allowGuest>
+        <Text>Private worker screen</Text>
+      </RoleGuard>,
+    );
+
+    expect(screen.queryByText('Private worker screen')).toBeNull();
+    expect(mockReplace).toHaveBeenCalledWith('/browse');
   });
 
   it('supports setting guest role and switching roles seamlessly in auth store', () => {

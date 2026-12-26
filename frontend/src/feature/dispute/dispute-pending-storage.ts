@@ -6,7 +6,7 @@ import {
   MIN_RESOLUTION_NOTE_LENGTH,
   REFUND_AMOUNT_VND_PATTERN,
 } from "./dispute-utils";
-import type { DisputeAction, ResolveDisputePayload } from "./types";
+import type { DisputeAction, InspectionDisposition, ResolveDisputePayload } from "./types";
 
 export type PendingDecision = {
   userId: string;
@@ -117,6 +117,7 @@ export function isSamePendingOperation(
     stored.fingerprint === expected.fingerprint &&
     stored.payload.action === expected.payload.action &&
     stored.payload.resolutionNote === expected.payload.resolutionNote &&
+    stored.payload.inspectionDisposition === expected.payload.inspectionDisposition &&
     (stored.payload.refundAmountVnd ?? null) ===
       (expected.payload.refundAmountVnd ?? null) &&
     (stored.payload.idempotencyKey ?? null) ===
@@ -183,6 +184,12 @@ export function parsePendingDecision(
     throw new Error("Payload không hợp lệ với phương án đã lưu.");
   }
 
+  const inspectionDisposition = rawPayload.inspectionDisposition;
+  if (inspectionDisposition !== undefined &&
+      (action !== "cancel" || (inspectionDisposition !== "valid_inspection_fee" && inspectionDisposition !== "no_inspection_fee"))) {
+    throw new Error("Kết luận phí khảo sát đã lưu không hợp lệ.");
+  }
+
   const needsIdempotencyKey =
     COMPLETED_ACTIONS_REQUIRING_IDEMPOTENCY.has(action);
   if (needsIdempotencyKey) {
@@ -212,6 +219,7 @@ export function parsePendingDecision(
     action,
     resolutionNote: trimmedNote,
     refundAmountVnd: refundAmountVnd ?? null,
+    inspectionDisposition: inspectionDisposition as InspectionDisposition | undefined,
   });
 
   if (record.fingerprint !== expectedFingerprint) {
@@ -222,6 +230,7 @@ export function parsePendingDecision(
     action,
     resolutionNote: trimmedNote,
     ...(refundAmountVnd !== undefined ? { refundAmountVnd } : {}),
+    ...(inspectionDisposition !== undefined ? { inspectionDisposition: inspectionDisposition as InspectionDisposition } : {}),
     ...(typeof rawPayload.idempotencyKey === "string"
       ? { idempotencyKey: rawPayload.idempotencyKey.trim() }
       : {}),

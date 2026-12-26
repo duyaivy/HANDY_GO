@@ -27,6 +27,7 @@ import {
 import { PaymentApi } from '@/features/wallet/api/payment.api';
 import { OrderPaymentModal } from '@/features/wallet/customer/components/order-payment-modal';
 import { walletQueryKeys } from '@/features/wallet/hooks/wallet-query-keys';
+import { formatPointsToVND } from '@/features/wallet/utils/formatters';
 import {
   OrderDisputeModal,
   OrderEvidenceGallery,
@@ -37,6 +38,7 @@ import {
   OrderWorkerCard,
 } from '../../components';
 import { OrderInspectionPanel } from '../../components/order-inspection-panel';
+import { SavedOrderDetail, SavedOrderTimeline } from '../../components/saved-order-read';
 import { useCustomerOrderDetail } from '../../hooks/use-customer-orders';
 import { canCreateOrderReview, useOrderReview } from '../../hooks/use-order-review';
 import { getCancelErrorMessage } from '../../utils/cancel-error-message';
@@ -108,6 +110,10 @@ export function CustomerOrderDetailScreen({
   const isPlumberOrder = orderId === '224466' || orderId.toLowerCase().includes('plumber');
 
   const {
+    savedDetail,
+    savedTimeline,
+    verifyCurrentOrder,
+    assertOnline,
     cancelOrder,
     confirmCompletion,
     isCancelling,
@@ -246,12 +252,12 @@ export function CustomerOrderDetailScreen({
     isLoading: isLoadingReview,
     refetch: refetchReview,
     review,
-  } = useOrderReview(orderId);
+  } = useOrderReview(savedDetail ? undefined : orderId);
   const canCreateReview = canCreateOrderReview(order);
   const showReviewAction = !isLoadingReview && !isReviewError && (hasReviewed || canCreateReview);
 
   // Lấy serviceRequestId từ chi tiết order (hoặc search params)
-  const serviceRequestId = order?.serviceRequestId || (searchParams?.serviceRequestId as string | undefined);
+  const serviceRequestId = savedDetail ? undefined : order?.serviceRequestId || searchParams?.serviceRequestId;
 
   // Lấy dữ liệu summary từ Tracking Service
   const {
@@ -359,9 +365,13 @@ export function CustomerOrderDetailScreen({
     || (isPlumberOrder ? 'Sửa chữa rò rỉ đường ống nước bồn rửa chén và thay van xả nước' : undefined);
 
   const handleCancelOrder = () => {
+    const inspectionReportId = order?.inspectionPolicyVersion ? order.inspection?.reportId : undefined;
+    const cancellationMessage = inspectionReportId && order?.inspectionFeeSnapshot != null
+      ? `Hủy sau khảo sát sẽ giữ phí ${formatPointsToVND(order.inspectionFeeSnapshot)}. Phần còn lại được hoàn theo chính sách; có thể khiếu nại trong 24 giờ. Bạn có chắc chắn muốn hủy?`
+      : 'Bạn có chắc chắn muốn hủy đơn hàng này không?';
     Alert.alert(
       'Hủy đơn hàng',
-      'Bạn có chắc chắn muốn hủy đơn hàng này không?',
+      cancellationMessage,
       [
         { text: 'Không', style: 'cancel' },
         {
@@ -370,7 +380,8 @@ export function CustomerOrderDetailScreen({
           onPress: async () => {
             try {
               if (orderId && !orderId.startsWith('demo-')) {
-                await cancelOrder('Khách hàng yêu cầu hủy đơn');
+                const reason = 'Khách hàng yêu cầu hủy đơn';
+                await cancelOrder(inspectionReportId ? { reason, inspectionReportId } : reason);
               }
               Alert.alert('Thành công', 'Đơn hàng đã được hủy thành công.', [
                 {
@@ -384,6 +395,7 @@ export function CustomerOrderDetailScreen({
             }
             catch (err) {
               const msg = getCancelErrorMessage(err);
+              void refetch();
               Alert.alert('Không thể hủy đơn', msg);
             }
           },
@@ -503,6 +515,10 @@ export function CustomerOrderDetailScreen({
     [getCurrentDisputeEligibility, nowMs],
   );
 
+  if (savedDetail) {
+    return <SavedOrderDetail {...savedDetail} onBack={handleBack} refetch={refetch} />;
+  }
+
   return (
     <Screen safeArea scrollable={false} className="bg-neutral-50 dark:bg-neutral-950">
       <AppBar
@@ -526,13 +542,14 @@ export function CustomerOrderDetailScreen({
         )}
       >
         {/* Loading Indicator */}
+        {savedTimeline && <SavedOrderTimeline timeline={savedTimeline} />}
         {isLoading && !order && (
           <View className="items-center justify-center py-4">
             <ActivityIndicator size="small" color="#F5A524" />
           </View>
         )}
 
-        {order?.inspectionPolicyVersion ? <OrderInspectionPanel key={order.id} order={order} role="customer" paymentId={payment?.id} onRefresh={refetch} onDispute={handleOpenDispute} /> : null}
+        {order?.inspectionPolicyVersion ? <OrderInspectionPanel key={order.id} order={order} role="customer" paymentId={payment?.id} onRefresh={refetch} onDispute={handleOpenDispute} verifyCurrentOrder={verifyCurrentOrder} assertOnline={assertOnline} /> : null}
         {/* 1. Hero Status Banner & Stepper */}
         <OrderStatusStepper
           status={currentStatus}
@@ -973,6 +990,8 @@ export function CustomerOrderDetailScreen({
               onInspectionTermsChanged={() => { void refetch(); }}
               needsConfirmation={currentStatus === 'awaiting_customer_confirmation'}
               onConfirmCompletion={confirmCompletion}
+              verifyCurrentOrder={verifyCurrentOrder}
+              assertOnline={assertOnline}
               onResult={handlePaymentResult}
               onClose={handleClosePaymentModal}
             />

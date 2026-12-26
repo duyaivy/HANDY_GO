@@ -52,3 +52,17 @@ it.each(['IMAGE', 'VIDEO'] as const)('handles unavailable %s without opening a m
   fireEvent.press(screen.getByLabelText(mediaType === 'VIDEO' ? 'Xem video' : 'Xem ảnh'));
   expect(open).toHaveBeenCalledTimes(1);
 });
+
+it.each(['IMAGE', 'VIDEO'] as const)('shows an offline %s placeholder before refreshing signed URLs online', async (mediaType) => {
+  const refresh = jest.fn().mockResolvedValue('https://example.com/renewed');
+  const onOpen = jest.fn();
+  const cached = { ...attachment, mediaType, url: null };
+  const view = render(<ChatMediaCard attachment={cached} offline onOpen={onOpen} onRefresh={refresh} />);
+  expect(screen.getByText(mediaType === 'IMAGE' ? 'Kết nối mạng để xem ảnh' : 'Kết nối mạng để xem video')).toBeTruthy();
+  expect(screen.queryByTestId('chat-media-image-image')).toBeNull();
+  expect(refresh).not.toHaveBeenCalled();
+  view.rerender(<ChatMediaCard attachment={cached} onOpen={onOpen} onRefresh={refresh} />);
+  fireEvent.press(screen.getByLabelText('Tải lại tệp'));
+  await waitFor(() => expect(screen.queryByText('Tệp không khả dụng')).toBeNull());
+  expect(refresh).toHaveBeenCalledTimes(1);
+});

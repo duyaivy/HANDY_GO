@@ -12,7 +12,7 @@ export type BookingImageItem = {
   id: string;
   localUri: string;
   remoteUrl?: string;
-  status: 'pending' | 'uploading' | 'processing' | 'completed' | 'error';
+  status: 'saved' | 'missing' | 'pending' | 'uploading' | 'processing' | 'completed' | 'error';
   progress: number;
   errorMessage?: string;
   abortController?: AbortController;
@@ -39,6 +39,10 @@ export function BookingImageThumbnail({
     switch (item.status) {
       case 'pending':
         return `${base}, đang chờ tải`;
+      case 'saved':
+        return `${base}, đã lưu trên thiết bị`;
+      case 'missing':
+        return `${base}, không tìm thấy tệp, hãy xóa hoặc chọn lại`;
       case 'uploading':
         return item.progress > 0
           ? `${base}, đang tải ${item.progress}%`
@@ -64,14 +68,16 @@ export function BookingImageThumbnail({
       className="relative size-20 overflow-hidden rounded-2xl border border-neutral-200 bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-800"
     >
       {/* Background Image Preview */}
-      <Image
-        source={{ uri: item.remoteUrl || item.localUri }}
-        className="size-full"
-        resizeMode="cover"
-      />
+      {item.status !== 'missing' && (
+        <Image
+          source={{ uri: item.localUri || item.remoteUrl }}
+          className="size-full"
+          resizeMode="cover"
+        />
+      )}
 
       {/* Overlay for in-flight or error states */}
-      {item.status !== 'completed' && (
+      {item.status !== 'completed' && item.status !== 'saved' && (
         <View
           testID={`thumbnail-overlay-${item.id}`}
           className="absolute inset-0 items-center justify-center bg-black/45 p-1"
@@ -150,6 +156,9 @@ export function BookingImageThumbnail({
                 </Pressable>
               )}
             </View>
+          )}
+          {item.status === 'missing' && (
+            <Text className="text-center text-[10px] font-bold text-white">Mất tệp ảnh</Text>
           )}
         </View>
       )}

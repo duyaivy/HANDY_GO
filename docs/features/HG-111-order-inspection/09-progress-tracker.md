@@ -18,11 +18,11 @@
 | 2 · Catalog và Bidding | VERIFIED | T01–T02 | Hai task đã qua nghiệm thu phạm vi phase. |
 | 3 · Order Inspection | VERIFIED | T03–T06 | T03–T06 VERIFIED trong phạm vi local; concurrency PostgreSQL thực ở T11. |
 | 4 · Payment và Wallet | VERIFIED | T07–T08 | CI #494 Payment integration 88/88; native 76/76 strengthened; T11 remaining full matrix. |
-| 5 · Mobile, Admin, Notification | IN_PROGRESS | T09–T10 | Mobile first, Notification then Web/Admin last. |
-| 6 · Integration Testing | NOT_STARTED | T11 | Chuẩn bị stack cô lập và evidence. |
-| 7 · Regression Testing | NOT_STARTED | T12 | Sau T11. |
-| 8 · Code Review | NOT_STARTED | T13 | Sau T11–T12. |
-| 9 · Release Preparation | NOT_STARTED | T14 | Sau review, staging và quyền phát hành. |
+| 5 · Mobile, Admin, Notification | COMPLETED | T09–T10 | Web/Mobile/Notification implementation local and exact PR CI #497 green. Real-device/Cloudinary acceptance pending. |
+| 6 · Integration Testing | COMPLETED | T11 | CI #499 103/103 Payment and 262/262 Notification; native 90/90, pricing 2+1; matrix records device/external blockers. |
+| 7 · Regression Testing | COMPLETED | T12 | CI #499 full regression; final cancellation patch retest/new exact CI required. |
+| 8 · Code Review | COMPLETED | T13 | Self-review findings fixed and local verification passed; final CI and independent review remain. |
+| 9 · Release Preparation | BLOCKED | T14 | Runbook and demo checklist prepared; independent review, staged/device acceptance and owner release approval required. |
 
 ## Theo task
 
@@ -38,12 +38,12 @@ Ký hiệu `—` là chưa có dữ liệu. Nhánh `HG-111 local` dưới đây 
 | T06 | VERIFIED | T05 VERIFIED; BD-02–06 APPROVED | Codex | HG-111 local | `3044d803` | — | `corepack pnpm test apps/order-service apps/payment-service`, typecheck, lint, Prisma deploy/status | 1009 pass, 4 skip, 0 fail; migration đạt. | T07–T08 money; T11 PostgreSQL race | Mở T07 (BD-01 APPROVED) | 2026-12-24 |
 | T07 | VERIFIED | T03, T06, BD-01/03/05/06 APPROVED | Codex | HG-111 local | `cc05b08c` | — | `corepack pnpm test apps/order-service apps/payment-service`, focused refunds/order-events, typecheck/lint, Prisma deploy/status | 1017 pass, 4 skip, 0 fail; focused 49/49; migration đạt. | Wallet integration T08/T11 | T08 | 2026-12-24 |
 | T08 | VERIFIED | T07, BD-01/06 APPROVED | Codex | HG-111 local + remote | `bed7cd60` local / `b874b393` remote | #145 | Order/Payment unit, focused, Prisma deploy/status, payment integration | Native PostgreSQL 16.14 76/76; CI #494 real Payment/Wallet/Order 88/88, 10 suites; unit 2995 pass, 155 skip, 0 fail; migration/rollback/build GREEN. | T11 full scenario matrix and review. | T09 Mobile | 2026-12-24 |
-| T09 | IN_PROGRESS | T01–T06, T08, BD-02/04/05/08/09 | Codex | HG-111 local | `eb68dece` | #145 | Mobile Order/Wallet/Bidding regression, focused UI, ESLint/tsc | 441/441, 41 suites; follow-up screen 26/26; typecheck/lint pass. | Device E2E, Web/Admin pending | T10 Notification then Web/Admin | 2026-12-24 |
-| T10 | IN_PROGRESS | T04–T08 | Codex | HG-111 local + Draft PR | `c07225a4` local | #145 | Order/Payment/Notification regression, native PG16, migration twice, typecheck/lint, rollback fixture | 1201 pass / 88 skip; follow-up Notification 177 pass / 84 skip; native 77/77 | Real RabbitMQ Notification CI pending; no production FCM | Verify CI then T09 Web/Admin last | 2026-12-24 |
-| T11 | NOT_STARTED | T01–T10 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Chạy matrix tích hợp | 2026-12-23 |
-| T12 | NOT_STARTED | T11 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Chạy hồi quy/compatibility | 2026-12-23 |
-| T13 | NOT_STARTED | T11–T12 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Chuẩn bị review package | 2026-12-23 |
-| T14 | NOT_STARTED | T13, BD-08/09 | — | HG-111 local | — | — | — | Chưa chạy | Dependencies | Diễn tập staging và bàn giao | 2026-12-23 |
+| T09 | COMPLETED | T01–T06, T08, BD-02/04/05/08/09 | Codex + Dot | HG-111 | 468d9e3 remote / a4c948c checkpoint | #145 | Mobile and Web CI #497 + local test | Mobile, Backend, Frontend, Tracking, CI Gate green; Web local 327/327 | Device/Cloudinary E2E remains | T11 | 2026-12-24 |
+| T10 | VERIFIED | T04–T08 | Codex | HG-111 local + Draft PR | `c07225a4` local / `af217e7a` remote | #145 | Real isolated Notification PostgreSQL/RabbitMQ, Order/Payment regression, native PG16, TypeScript/lint | CI #496 Notification 261/261, Payment/Wallet/Order 89/89, native 77/77 | T11 outage matrix; no production FCM | No redo; continue integration after T09 CI | 2026-12-24 |
+| T11 | COMPLETED | T01–T10 | Dot | HG-111 | 24088821 | #145 | Isolated native PostgreSQL/HTTP + PR CI #499 | 90/90 native, 103/103 Payment including TC23, 262/262 Notification including TC25, pricing 2+1; CI Gate green | Device/external and remaining cases in 12 | T12 | 2026-12-24 |
+| T12 | COMPLETED | T11 | Dot | HG-111 | 24088821 | #145 | PR CI #499; local full regression; compatibility tests | CI Backend 3013 pass / 166 skip, Mobile 1291/1291, Web 327/327, Tracking 3+20; local backend 2984 pass / 195 skip, Mobile 1293/1293 prior final UI test fix, Web retry 39/39 and CI 327/327, request mixed-version 57/57 | Final cancellation patch retest & exact CI, device/older app live compatibility | T13 | 2026-12-24 |
+| T13 | COMPLETED | T11–T12 | Dot | HG-111 | final cancellation patch | #145 | Self-review source, DTO/HTTP, native and Mobile tests | P2 cancellation payload and stale report guard fixed; Backend 144/144 focused, 2990 pass/195 skip full; native 90/90 + pricing 2+1; Mobile 63/63 focused; HTTP E2E mock 34/34 | Exact final CI and independent review | Draft PR handoff | 2026-12-24 |
+| T14 | BLOCKED | T13, BD-08/09 | Dot | HG-111 | 24088821 + next | #145 | Production validators and runbook review | 283 tests run / 2 skip; configuration validator pass; Compose validator pass in CI #499 | Staging/device/Cloudinary, independent review, release approval | Keep draft and OFF; execute staged acceptance when available | 2026-12-24 |
 
 ## Bằng chứng chuẩn bị hồ sơ
 
@@ -164,3 +164,42 @@ Codex xác minh 2026-12-24, branch `feature/HG-111_order_inspection`, base `7b7f
 - New additive Order migration `20261224150000_inspection_reminder_outbox` nullable marker; scanner locks Order and atomically records reminder + outbox only during final five minutes, excludes decided/resumed/disputed/expired. Native PG16 migration deploy twice succeeded, second no pending. Real PG concurrence 4 callers -> 1 reminder, real refund outbox purpose/decision verified. Payment integration 77/77 excluding 12 RabbitMQ tests.
 - Regression Order/Payment/Notification 1201 pass / 88 skip; follow-up Notification 177 pass / 84 skip (real DB/broker tests not run locally). Typecheck and lint exit 0, 10 preexisting warnings outside scope; rollback Python suite 283 run / 2 skip, 0 fail. RED notification 6 failures and reminder 2 failures before implementation; GREEN after. Added PR CI step using existing isolated Notification Compose script for real DB + RabbitMQ; awaits CI.
 - T10 remains IN_PROGRESS until required CI is green; T09 Mobile CI #51526605421 GREEN; Web/Admin untouched per owner. Next: review CI for this checkpoint, fix any true failures, then complete T09 Web/Admin, T11 matrix/outage/device, T12–T14 CR and release gates. Owner requested stop after push, no merge/deploy. Feature off.
+
+
+### T10 — VERIFIED on exact remote checkpoint, 2026-12-24
+
+- [PR CI #496](https://github.com/duyaivy/HANDY_GO/actions/runs/51541473461), head `af217e7a656aee6180aac9e594d2f9a45a3eabfd`, completed success. [Backend CI](https://github.com/duyaivy/HANDY_GO/actions/runs/51541473461/job/159291305000) ran Notification isolated PostgreSQL/RabbitMQ 261/261 (26 suites), including inspection dedup; Payment/Wallet/Order integration 89/89 (10 suites), including exactly-once fee credit after appeal expiry. Mobile pass, Frontend skipped. No production FCM, staging or device test inferred.
+
+### T09 Web/Admin checkpoint — 2026-12-24
+
+- Local code commit `7dd8a75a49353574f4b7cb177f2b68f1a3b97b71` from remote `af217e7a`. Catalog Admin add/edit/detail: missing/null retains existing behavior, zero explicit and valid; VND 0..9999999999, minimal PATCH, inline errors and existing 409 acknowledgment merge. Backend currently disallows null write, so clearing configured fee is blocked and explained explicitly. No new permission or route; proxy passes exact payload and Backend 401/403.
+- Order/Dispute Admin: immutable snapshot, report and labeled evidence, financial pending vs confirmed, previous-status filters confirmed/cancelled; pre-repair dispute only resume/cancel and cancelled appeal only outcome, explicit valid/no-fee disposition, no ad hoc amount. Keep fingerprint and pending-retry payload including disposition across reload; legacy fingerprint unchanged.
+- Environment: Linux Node 20.20.2 (Frontend CI Node 20), Next.js 16.3.5, npm ci lockfile. Node 24 baseline one AbortSignal mismatch, Node 20 base 302/302. RED: focused helpers 11 failed of 44 due missing feature. GREEN: focused service/dispute/order 129/129 across 10 suites before final edge-case tests. Full final `npm test` 327/327 across 34 suites (25 additional tests vs baseline), zero failed/skipped; `tsc --noEmit`, `npm run lint` (0 errors, 62 baseline warnings), `npm run build`, `git diff --check` all exit 0. Intermediate UI/summary failures were test selectors (tab role, whitespace normalization), fixed; final full suite pass. Tested with mocked network and UI components, no real device, Cloudinary or production requests.
+- Self-review diff and contract checks: no identified blocking error in scope. Superpowers not installed, no independent reviewer used. T09 COMPLETED for implementation/local tests; do not mark VERIFIED or release until remaining real device/Cloudinary and broader T11 evidence; exact-head PR CI must pass first. No backend/migration changes, flag remains OFF; no merge/deploy.
+
+
+### T11 cross-service checkpoint — 2026-12-24
+
+- [PR CI #497](https://github.com/duyaivy/HANDY_GO/actions/runs/51593459607) complete success on remote head a4c948c8ca5fdb5e971cb8083d0e2faae91f83c3. Frontend, Backend, Mobile, HG64 Order to Tracking and CI Gate success, AI skipped. T09 implementation complete; T10 already verified.
+- Local test commit be7453b4d43d8c46ad47d27e21368c9aecea2ed7. Native PostgreSQL 16.14 disposable, 6 separate databases and roles, loopback TCP (Unix socket blocked); generated all Prisma clients and applied 6 migrations sets. Payment/Wallet/Order real HTTP and actual ledger. Catalog guard/controller/client real HTTP + separate DB, external Cloudinary/Bidding verifier/Redis publisher mocked. No Docker/RabbitMQ available locally.
+- Iterations 10/10 fee matrix, 14/14 lifecycle/ack/decision/timeout, 16/16 Wallet outage/refund/appeal. Final local commands: pnpm exec vitest run --config vitest.config.payment-integration.ts --exclude '**/cross-service-transport.int-spec.ts' -> 90/90 across 9 suites; pnpm exec vitest run apps/order-service/test/minimum-price-postgres.spec.ts -> 2/2; node --test scripts/tests/minimum-prices.test.mjs -> 1/1. No skips/failures in selected suites. pnpm run typecheck, pnpm run lint (0 errors, 10 existing warnings), scoped Oxlint and git diff --check passed. Collection of new transport and Notification tests succeeds but is not execution evidence.
+- Tested real Wallet HTTP stop/restart during refund and settlement, lost acknowledgement fixture, exact operation/transfer IDs, fee hold on appeal and admin full refund, ordinary commission on completed A/B, extra 40k paid and cancellation refund 290k out of 340k, cancellation before order.created durable retry, stale events, Catalog changes and immutable snapshot.
+- Added CI-only Payment consumer offline/restart around actual Order cancellation/outbox/RabbitMQ and Notification service offline/restart durable inspection event. Existing CI runs both suites. New exact-head result pending. Matrix [12-integration-evidence.md](12-integration-evidence.md) records TC01–TC32 evidence and limitations, not full end-to-end verification. No new production code/migrations, no real device/Cloudinary or independent phase T13 review. No merge/deploy.
+
+### T11 CI teardown correction / T12 preliminary checks
+
+- CI #498 on `27b8d43`: Mobile, Frontend, HG64 success, Backend/CI Gate failure. Backend unit 3010 pass/166 skip; pricing 2/2 + 1/1; Payment integration 103/103 assertions passed but 1 unhandled channel-close rejection, so TC23 remains gated and Notification was skipped. Wait for broker registration before closing the consumer; confirm durable queue offline/pending/restarted. Retry full CI, no suppress/skip.
+- T12 preliminary mixed-version test: `pnpm exec vitest run apps/order-service/src/service-requests/service-requests.service.spec.ts` 57/57 (three new cases: missing/false/invalid uppercase activation flag with legacy Catalog contract). Scoped lint and transport test collection pass. Production env example and dev Compose document/wire default-off activation. Full regression and self-review pending; no production actions.
+
+
+### T12–T14 final self-check (local)
+
+- CI #499 exact `24088821` completed GREEN. T11 evidence matrix accepted with remaining explicit external/device blockers, T12 full regression verified on this prior exact head. Self-review P2 fixes are in the final cancellation patch; [review disposition](13-review-and-handoff.md).
+- Final Backend: ordinary local suite **2990 pass / 195 skip**, 0 fail; typecheck/lint exit 0 (10 baseline warnings). HTTP+DTO+inspection focused **144/144**; native PostgreSQL/HTTP/ledger **90/90**, pricing **2/2 + 1/1**. Order mock-service HTTP E2E **34/34 across 2 suites** after adding missing Cloudinary alias to E2E config and aligning historical repeated-query assertion with existing documented multi-select acceptance (no query production change; previous main has same DTO). Direct cancellation fixtures now send trusted Gateway header.
+- Mobile final targeted **63/63**, typecheck/scoped lint clean; full local **1293/1293** earlier in same work, typecheck/full lint clean. CI #499 Mobile 1291/1291 before final fixes. Web CI #499 327/327 and build; isolated local retry of unchanged review suite 39/39 after two concurrent test timeouts. Full exact final CI required.
+- T14 documentation prepared and local production config validator / rollback tests passed. No staging, deployment, device/Cloudinary credentials. Feature stays OFF. Draft PR #145 updated with convention; final CI and formal independent review/release gates remain.
+
+
+### Combined HG-106 rebase and regression — 24/12/2026
+
+Owner requested 17 HG-106 commits on the HG-111 branch. See [integration handoff](14-offline-hg106-integration.md). Original refactor branch `2343ac23` unchanged; 17 rebased commits on `7c9273b`. Cross-flow security/compatibility patch requires live verified session, authoritative current report/extra-payment state, and no offline mutation. CI #500 tracking failure fixed in the isolated fixture (trusted Gateway header). Local combined backend 2990 pass/195 skip; native PG 90/90 and real pricing 2+1; Mobile final 1328/1328 (151 suites), cross tests 45/45; Web 327/327. New exact-head combined PR CI required; actual device/native rebuild, Cloudinary, staging and formal independent review still not verified. Feature OFF; no merge/deploy.

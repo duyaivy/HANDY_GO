@@ -9,7 +9,6 @@ const mockHeader = jest.fn();
 const mockSend = jest.fn();
 const mockType = jest.fn();
 const mockDetailRefetch = jest.fn();
-const mockHistoryRefetch = jest.fn();
 const mockChatRefresh = jest.fn();
 let mockConnected = true;
 let mockCustomer = false;
@@ -40,14 +39,16 @@ jest.mock('../use-chat', () => ({
       data: { customerId: 'customer', workerId: 'worker', customerName: 'Nguyễn Thị Mai', workerName: 'Trần Văn An', serviceName: 'Sửa máy lạnh', requestId: 'raw-request-id', permissions: { send: true }, readStates: [] },
       refetch: mockDetailRefetch,
       isError: mockChatError,
+      isSuccess: !mockChatError,
     },
     history: {
       data: { items: mockMessages },
-      refetch: mockHistoryRefetch,
       isError: false,
       isPending: mockChatPending,
     },
     connected: mockConnected,
+    online: true,
+    verifiedSend: true,
     send: mockSend,
     type: mockType,
     stopTyping: jest.fn(),
@@ -79,7 +80,6 @@ beforeEach(() => {
   mockChatPending = false;
   mockMessages = [];
   mockDetailRefetch.mockResolvedValue({});
-  mockHistoryRefetch.mockResolvedValue({});
   mockChatRefresh.mockResolvedValue({});
   Object.defineProperty(Platform, 'OS', { value: 'ios', configurable: true });
   jest.spyOn(Alert, 'alert').mockImplementation(() => {});
@@ -222,8 +222,6 @@ it('renders error banner above chat messages (below deal bar), not inside servic
 
   fireEvent.press(errorBanner);
   await waitFor(() => {
-    expect(mockDetailRefetch).toHaveBeenCalled();
-    expect(mockHistoryRefetch).toHaveBeenCalled();
     expect(mockChatRefresh).toHaveBeenCalled();
   });
 });
@@ -236,8 +234,6 @@ it('supports pull-to-refresh to reload chat and conversation details', async () 
 
   fireEvent(flatList, 'onRefresh');
   await waitFor(() => {
-    expect(mockDetailRefetch).toHaveBeenCalled();
-    expect(mockHistoryRefetch).toHaveBeenCalled();
     expect(mockChatRefresh).toHaveBeenCalled();
   });
 });

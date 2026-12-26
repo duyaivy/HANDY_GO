@@ -83,6 +83,7 @@ interface Props {
   completedAt?: string | null;
   previousStatus?: OrderStatus | string | null;
   isWarrantyCycle?: boolean;
+  isInspectionDispute?: boolean;
   agreedPrice?: string | number;
   resolutionNote?: string | null;
   resolution?: DisputeResolutionSummary | null;
@@ -106,6 +107,7 @@ export default function DisputeActionTab({
   completedAt,
   previousStatus,
   isWarrantyCycle = false,
+  isInspectionDispute = false,
   resolutionNote,
   resolution,
   isResolutionRefreshing = false,
@@ -122,11 +124,16 @@ export default function DisputeActionTab({
 }: Props) {
   const isCompletedDispute = isCompletedOrderDispute(previousStatus);
   const allowedActions = new Set(
-    getAllowedDisputeActions({ previousStatus, isWarrantyCycle }),
+    getAllowedDisputeActions({ previousStatus, isWarrantyCycle, isInspectionDispute }),
   );
   const options = isCompletedDispute
     ? COMPLETED_DISPUTE_OPTIONS
-    : LEGACY_DISPUTE_OPTIONS;
+    : isInspectionDispute
+      ? LEGACY_DISPUTE_OPTIONS.filter((option) => allowedActions.has(option.value)).map((option) =>
+          option.value === "cancel" && previousStatus === "cancelled"
+            ? { ...option, title: "Kết luận khiếu nại sau hủy", description: "Giữ đơn đã hủy; xác định phí khảo sát theo bằng chứng." }
+            : option)
+      : LEGACY_DISPUTE_OPTIONS;
 
   const resolutionId = resolution?.resolutionId;
   const resolutionState = resolution?.state as
@@ -356,6 +363,7 @@ export default function DisputeActionTab({
                 !isAllowedDisputeAction(option.value, {
                   previousStatus,
                   isWarrantyCycle,
+                  isInspectionDispute,
                 });
 
               return (

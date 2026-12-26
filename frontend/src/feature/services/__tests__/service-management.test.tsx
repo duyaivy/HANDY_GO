@@ -2519,4 +2519,66 @@ describe("Web Admin Services Pricing UI (HG-101 & PR #122 fixes)", () => {
       expect(screen.getByText("Chọn nhiều")).toBeInTheDocument();
     });
   });
+  describe("HG-111 Admin inspection fee UI", () => {
+    it("creates service with explicit zero, and validates invalid fee before upload", async () => {
+      mockCreateMutateAsync.mockResolvedValueOnce({ payload: { data: {} } });
+      renderWithQueryClient(<AddServiceModal isOpen onClose={vi.fn()} categories={categories} />);
+      fireEvent.change(screen.getByLabelText(/Tên dịch vụ/i), { target: { value: "Khảo sát miễn phí" } });
+      fireEvent.change(screen.getByRole("combobox", { name: /Danh mục/i }), { target: { value: "cat-1" } });
+      fireEvent.change(screen.getByLabelText(/Giá báo tối thiểu/i), { target: { value: "150000" } });
+      fireEvent.change(screen.getByLabelText(/Giá tham khảo tối đa/i), { target: { value: "450000" } });
+      const fee = screen.getByLabelText("Phí khảo sát (VND)");
+      fireEvent.change(fee, { target: { value: "-1" } });
+      fireEvent.click(screen.getByRole("button", { name: "Thêm dịch vụ" }));
+      expect(mockCreateMutateAsync).not.toHaveBeenCalled();
+      expect(mockUploadMutateAsync).not.toHaveBeenCalled();
+      expect(screen.getByText(/Phí khảo sát phải là số nguyên/)).toBeInTheDocument();
+      fireEvent.change(fee, { target: { value: "0" } });
+      expect(screen.getByText("Hiển thị: 0 ₫ (khảo sát miễn phí)")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Thêm dịch vụ" }));
+      await waitFor(() => expect(mockCreateMutateAsync).toHaveBeenCalledWith(expect.objectContaining({ inspectionFee: 0 })));
+    });
+
+    it("loads current zero fee and PATCHes only changed value", async () => {
+      const service = { ...configuredService, inspectionFee: "0" };
+      mockUpdateMutateAsync.mockResolvedValueOnce({ payload: { data: {} } });
+      renderWithQueryClient(<EditServiceModal isOpen onClose={vi.fn()} service={service} categories={categories} />);
+      const fee = screen.getByLabelText("Phí khảo sát (VND)");
+      expect(fee).toHaveValue("0");
+      fireEvent.change(fee, { target: { value: "" } });
+      fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+      expect(mockUpdateMutateAsync).not.toHaveBeenCalled();
+      expect(screen.getByText(/Không thể xóa phí đã cấu hình/)).toBeInTheDocument();
+      fireEvent.change(fee, { target: { value: "50000" } });
+      fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+      await waitFor(() => expect(mockUpdateMutateAsync).toHaveBeenCalledWith({ id: service.id, body: { inspectionFee: 50000 } }));
+    });
+
+    it("refreshes fee on conflict, preserves edited field and requires acknowledgment", async () => {
+      const service = { ...configuredService, inspectionFee: "0" };
+      const latest = { ...service, inspectionFee: "70000" };
+      mockUpdateMutateAsync.mockRejectedValueOnce(new HttpError({ status: 409, payload: { code: "CONFLICT", message: "Dịch vụ vừa được cập nhật." } }));
+      mockDetailApi.mockResolvedValueOnce({ payload: { data: latest } });
+      mockUpdateMutateAsync.mockResolvedValueOnce({ payload: { data: {} } });
+      renderWithQueryClient(<EditServiceModal isOpen onClose={vi.fn()} service={service} categories={categories} />);
+      const fee = screen.getByLabelText("Phí khảo sát (VND)");
+      fireEvent.change(fee, { target: { value: "50000" } });
+      const save = screen.getByRole("button", { name: "Lưu thay đổi" });
+      fireEvent.click(save);
+      expect(await screen.findByText("70.000 ₫")).toBeInTheDocument();
+      expect(fee).toHaveValue("50000");
+      expect(save).toBeDisabled();
+      fireEvent.click(screen.getByLabelText(/Tôi đã xem dữ liệu mới nhất trên hệ thống và xác nhận lưu/i));
+      fireEvent.click(save);
+      await waitFor(() => expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(2));
+      expect(mockUpdateMutateAsync.mock.calls[1][0]).toEqual({ id: service.id, body: { inspectionFee: 50000 } });
+    });
+
+    it("renders zero as free rather than legacy or invalid on service detail", () => {
+      const service = { ...configuredService, inspectionFee: "0" };
+      renderWithQueryClient(<DetailServiceModal isOpen onClose={vi.fn()} service={service} categories={categories} onEdit={vi.fn()} />);
+      expect(screen.getByText("0 ₫ (khảo sát miễn phí)")).toBeInTheDocument();
+    });
+  });
+
 });

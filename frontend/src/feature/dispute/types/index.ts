@@ -8,6 +8,8 @@ export type OrderStatus =
   | "disputed";
 
 export type DisputePreviousStatus =
+  | "confirmed"
+  | "cancelled"
   | "in_progress"
   | "awaiting_customer_confirmation"
   | "completed";
@@ -80,7 +82,37 @@ export interface DisputeResolutionSummary {
   resolvedAt?: string | null;
 }
 
-export interface AdminDisputeItem {
+export type InspectionDisposition = "valid_inspection_fee" | "no_inspection_fee";
+
+export interface InspectionView {
+  reportId: string;
+  submittedAt: string;
+  decisionDeadlineAt: string;
+  actualCondition: string;
+  photos: { id: string; mediaUrl: string }[];
+  recommendation: string;
+  extraCostId: string | null;
+  decision: string | null;
+  decisionId: string | null;
+  decidedAt: string | null;
+  decisionResumedAt: string | null;
+  financialStatus?: string | null;
+  breakdown?: Record<string, string> | null;
+}
+
+export interface InspectionOrderFields {
+  inspectionFeeSnapshot?: string | null;
+  inspectionPolicyVersion?: string | null;
+  inspection?: InspectionView | null;
+  inspectionDisposition?: InspectionDisposition | null;
+  inspectionResolutionId?: string | null;
+  inspectionAppealDeadlineAt?: string | null;
+  inspectionAppealResolvedAt?: string | null;
+  inspectionFinancialStatus?: string | null;
+  inspectionFinancialBreakdown?: Record<string, string> | null;
+}
+
+export interface AdminDisputeItem extends InspectionOrderFields {
   orderId: string;
   orderCode: string;
   status: "disputed";
@@ -146,7 +178,7 @@ export interface DisputeOrderEvidence {
   createdAt: string;
 }
 
-export interface DisputeOrderDetail {
+export interface DisputeOrderDetail extends InspectionOrderFields {
   id: string;
   orderCode: string;
   serviceRequestId: string;
@@ -188,6 +220,7 @@ export interface ResolveDisputePayload {
   action: DisputeAction;
   resolutionNote: string;
   refundAmountVnd?: string;
+  inspectionDisposition?: InspectionDisposition;
   idempotencyKey?: string;
 }
 

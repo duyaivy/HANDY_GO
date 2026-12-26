@@ -1062,6 +1062,9 @@ export class OrdersService {
         if (report && order.customerUserId !== userId) {
           throw new ConflictException({ code: 'INSPECTION_RESOLUTION_REQUIRED', message: 'Open a dispute to cancel after inspection as a worker or administrator.' });
         }
+        if ((report && dto.inspectionReportId !== report.id) || (!report && dto.inspectionReportId)) {
+          throw new ConflictException({ code: 'INSPECTION_CANCEL_TERMS_REQUIRED', message: 'Reload the order and confirm the current inspection report and fee before cancelling.' });
+        }
         return this.cancelInspectionTx(tx, order, {
           disposition: report ? 'valid_inspection_fee' : 'no_inspection_fee',
           cause: report ? 'customer_cancel' : 'before_report',

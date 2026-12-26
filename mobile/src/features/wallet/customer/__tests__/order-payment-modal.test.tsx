@@ -264,3 +264,22 @@ it('does not open a payment if acknowledgement conflicts, refreshes and requires
   expect(screen.getByTestId('order-payment-confirm-btn')).toBeDisabled();
   ack.mockRestore();
 });
+
+it('requires a fresh inspection order after reconnect before acknowledging or debiting', async () => {
+  const terms = { inspectionFeeSnapshot: '50000', policyVersion: 'inspection-v1' };
+  const ack = jest.spyOn(OrdersApi, 'acknowledgeInspection').mockResolvedValue(response({ ...terms, acknowledgedAt: '2026-12-24' }));
+  const verify = jest.fn().mockRejectedValueOnce(new Error('Đơn đã thay đổi. Vui lòng kiểm tra và xác nhận lại.')).mockResolvedValue(undefined);
+  render(<OrderPaymentModal orderId="order-1" amount="200000" serviceName="Sửa máy lạnh" workerName="Thợ A" needsConfirmation={false} allowCash={false} inspectionTerms={terms} verifyCurrentOrder={verify} assertOnline={jest.fn()} onConfirmCompletion={confirm} onResult={onResult} onClose={jest.fn()} />);
+  await screen.findByText('Số dư sau thanh toán: 300.000 đ');
+  fireEvent.press(screen.getByTestId('inspection-acknowledgement'));
+  fireEvent.press(screen.getByTestId('order-payment-confirm-btn'));
+  expect(await screen.findByTestId('order-payment-error')).toHaveTextContent('Đơn đã thay đổi. Vui lòng kiểm tra và xác nhận lại.');
+  expect(ack).not.toHaveBeenCalled();
+  expect(PaymentApi.openPayment).not.toHaveBeenCalled();
+  expect(PaymentApi.payWithPoints).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByTestId('order-payment-confirm-btn'));
+  await waitFor(() => expect(onResult).toHaveBeenCalledTimes(1));
+  expect(ack).toHaveBeenCalledTimes(1);
+  expect(PaymentApi.payWithPoints).toHaveBeenCalledTimes(1);
+  ack.mockRestore();
+});

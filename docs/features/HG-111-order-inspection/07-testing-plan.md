@@ -56,3 +56,7 @@ Tạo yêu cầu/đơn, bid/revise/recommendation, accept, checkout upfront và 
 - T09–T10: điều khoản trước checkout, thông báo report, nhắc lúc còn 5 phút; notification fail không ảnh hưởng deadline.
 
 - BD-04/05 (T05–T07): A không hợp lệ khi report tăng giá; B chỉ khoản liên kết, deadline chỉ chặn quyết định đầu tiên; replay cùng lựa chọn giữ ID. Sau B, pending/failure/bất định chặn start; callback sai attempt/amount/participants không thay paid. C và chuyển B→C sau chưa thu/failed xác minh ở T06–T07, không mở C trước dedicated disposition.
+
+## T11 thực thi 2026-12-24
+
+Xem [matrix bằng chứng TC01–TC32](12-integration-evidence.md) để đối chiếu native PostgreSQL/HTTP, CI RabbitMQ và các điều kiện chưa xác minh. Không thay thế bằng chứng full stack bằng unit/mock.
