@@ -719,6 +719,7 @@ export function CustomerOrderDetailScreen({
           ? (
               <OrderTrackingTimeline
                 summary={trackingSummary}
+                order={order}
                 isLoading={isTrackingLoading}
                 connectionStatus={connectionStatus}
               />

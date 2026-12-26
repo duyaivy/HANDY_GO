@@ -513,6 +513,7 @@ describe('WorkerJobDetailScreen Tracking & Realtime Event Integration', () => {
         ...mockJobOrderBase,
         status: 'confirmed',
         paymentState: 'paid',
+        paymentFlow: 'upfront_escrow',
         inspectionPolicyVersion: 'inspection-v1',
         inspectionFeeSnapshot: '50000',
         canStartRepair: false,
@@ -520,9 +521,41 @@ describe('WorkerJobDetailScreen Tracking & Realtime Event Integration', () => {
       startOrder,
     });
     render(<WorkerJobDetailScreen jobId="job-123" />);
+    expect(screen.getByText('Ví HandyGo (Thanh toán trước)')).toBeOnTheScreen();
+    expect(screen.queryByText('Tiền mặt (Thu sau khi xong)')).toBeNull();
     expect(screen.getByTestId('worker-start-order-btn')).toBeDisabled();
     fireEvent.press(screen.getByTestId('worker-start-order-btn'));
     expect(startOrder).not.toHaveBeenCalled();
+  });
+
+  it.each(['unpaid', 'pending', 'failed'])('blocks starting an upfront order while payment is %s', (paymentState) => {
+    const startOrder = jest.fn();
+    (useWorkerJobDetail as jest.Mock).mockReturnValue({
+      ...defaultWorkerJobMock,
+      order: { ...mockJobOrderBase, status: 'confirmed', paymentFlow: 'upfront_escrow', paymentState },
+      startOrder,
+    });
+    render(<WorkerJobDetailScreen jobId="job-123" />);
+    expect(screen.getByText('Chờ khách hàng thanh toán')).toBeOnTheScreen();
+    expect(screen.getByTestId('worker-start-order-btn')).toBeDisabled();
+    fireEvent.press(screen.getByTestId('worker-start-order-btn'));
+    expect(startOrder).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { paymentFlow: 'legacy_postpaid', paymentState: 'unpaid' },
+    { paymentFlow: 'upfront_escrow', paymentState: 'paid', inspectionPolicyVersion: 'inspection-v1', inspectionFeeSnapshot: '50000', canStartRepair: true },
+  ])('allows repair after the applicable payment and inspection gates pass (%p)', async (contract) => {
+    const startOrder = jest.fn().mockResolvedValue(undefined);
+    (useWorkerJobDetail as jest.Mock).mockReturnValue({
+      ...defaultWorkerJobMock,
+      order: { ...mockJobOrderBase, status: 'confirmed', ...contract },
+      startOrder,
+    });
+    render(<WorkerJobDetailScreen jobId="job-123" />);
+    expect(screen.getByTestId('worker-start-order-btn')).toBeEnabled();
+    fireEvent.press(screen.getByTestId('worker-start-order-btn'));
+    await waitFor(() => expect(startOrder).toHaveBeenCalledTimes(1));
   });
 
   it('ignores events for another order', () => {

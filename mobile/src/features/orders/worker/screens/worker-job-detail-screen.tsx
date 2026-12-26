@@ -228,9 +228,10 @@ export function WorkerJobDetailScreen({
     }
   };
 
+  const paymentBlocked = jobId !== 'JOB-1020' && order?.paymentFlow !== 'legacy_postpaid' && order?.paymentState !== 'paid';
   const inspectionBlocked = Boolean(order?.inspectionPolicyVersion && order.canStartRepair !== true);
   const handleStartOrder = async () => {
-    if (inspectionBlocked)
+    if (paymentBlocked || inspectionBlocked)
       return;
     try {
       if (jobId === 'JOB-1020') {
@@ -264,8 +265,8 @@ export function WorkerJobDetailScreen({
       />
 
       <ScrollView testID="worker-job-detail-screen" className="flex-1 p-4">
-        {order?.id && jobId !== 'JOB-1020' ? <WorkerCashPaymentCard key={order.id} orderId={order.id} completed={order.status === 'completed'} verifyCurrentOrder={verifyCurrentOrder} /> : null}
-        {order?.inspectionPolicyVersion ? <OrderInspectionPanel key={order.id} order={order} role="worker" onRefresh={refetch} onDispute={() => setIsDisputeOpen(true)} verifyCurrentOrder={verifyCurrentOrder} assertOnline={assertOnline} /> : null}
+        {order?.id && jobId !== 'JOB-1020' ? <WorkerCashPaymentCard key={`cash-${order.id}`} orderId={order.id} completed={order.status === 'completed'} verifyCurrentOrder={verifyCurrentOrder} /> : null}
+        {order?.inspectionPolicyVersion ? <OrderInspectionPanel key={`inspection-${order.id}`} order={order} role="worker" onRefresh={refetch} onDispute={() => setIsDisputeOpen(true)} verifyCurrentOrder={verifyCurrentOrder} assertOnline={assertOnline} /> : null}
         {savedTimeline && <SavedOrderTimeline timeline={savedTimeline} />}
         {isLoading && (
           <View className="items-center justify-center py-4">
@@ -327,13 +328,19 @@ export function WorkerJobDetailScreen({
             <View className="flex-row items-center justify-between">
               <Text className="text-xs text-neutral-500">Tiền cọc / Giữ chỗ</Text>
               <Text className="text-xs font-bold text-neutral-800 dark:text-neutral-200">
-                {order?.paymentState === 'paid' ? 'Đã thanh toán' : 'Không yêu cầu cọc'}
+                {order?.paymentState === 'paid'
+                  ? 'Đã thanh toán'
+                  : order?.paymentFlow === 'upfront_escrow'
+                    ? 'Chưa thanh toán'
+                    : 'Không yêu cầu cọc'}
               </Text>
             </View>
             <View className="flex-row items-center justify-between">
               <Text className="text-xs text-neutral-500">Phương thức thanh toán</Text>
               <Text className="text-xs font-bold text-emerald-600">
-                Tiền mặt (Thu sau khi xong)
+                {order?.paymentFlow === 'upfront_escrow'
+                  ? 'Ví HandyGo (Thanh toán trước)'
+                  : 'Tiền mặt (Thu sau khi xong)'}
               </Text>
             </View>
           </View>
@@ -344,6 +351,7 @@ export function WorkerJobDetailScreen({
           ? (
               <OrderTrackingTimeline
                 summary={trackingSummary}
+                order={order}
                 isLoading={isTrackingLoading}
                 connectionStatus={connectionStatus}
               />
@@ -401,14 +409,16 @@ export function WorkerJobDetailScreen({
                 label={
                   isStartingOrder
                     ? 'Đang bắt đầu...'
-                    : inspectionBlocked
-                      ? 'Chờ hoàn tất khảo sát'
-                      : isTooEarly
-                        ? 'Chưa tới giờ (Mở trước 30 phút)'
-                        : '2. Bắt Đầu Thi Công (ORD-07)'
+                    : paymentBlocked
+                      ? 'Chờ khách hàng thanh toán'
+                      : inspectionBlocked
+                        ? 'Chờ hoàn tất khảo sát'
+                        : isTooEarly
+                          ? 'Chưa tới giờ (Mở trước 30 phút)'
+                          : '2. Bắt Đầu Thi Công (ORD-07)'
                 }
                 variant="default"
-                disabled={isStartingOrder || isTooEarly || inspectionBlocked}
+                disabled={isStartingOrder || isTooEarly || paymentBlocked || inspectionBlocked}
                 className={`h-12 w-full rounded-2xl ${isTooEarly ? 'bg-neutral-400' : 'bg-blue-600'}`}
                 textClassName="text-sm font-bold text-white"
                 onPress={handleStartOrder}
@@ -418,7 +428,12 @@ export function WorkerJobDetailScreen({
                   🕒 Nút bắt đầu thi công sẽ tự động mở trước giờ hẹn 30 phút.
                 </Text>
               )}
-              {!isTooEarly && (
+              {paymentBlocked && (
+                <Text className="mt-1.5 text-center text-xs text-amber-700 dark:text-amber-300">
+                  Khách hàng cần thanh toán trước. Sau đó bạn đến địa điểm để khảo sát trước khi thi công.
+                </Text>
+              )}
+              {!isTooEarly && !paymentBlocked && !inspectionBlocked && (
                 <Text className="mt-1.5 text-center text-[11px] text-neutral-500 dark:text-neutral-400">
                   Sau khi bắt đầu thi công, bạn sẽ có thể chụp và gửi ảnh nghiệm thu kết quả.
                 </Text>

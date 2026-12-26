@@ -259,6 +259,7 @@ it('does not open a payment if acknowledgement conflicts, refreshes and requires
   const refresh = jest.fn();
   render(<OrderPaymentModal orderId="order-1" amount="200000" serviceName="Sửa máy lạnh" workerName="Thợ A" needsConfirmation={false} allowCash={false} inspectionTerms={terms} onInspectionTermsChanged={refresh} onConfirmCompletion={confirm} onResult={onResult} onClose={jest.fn()} />);
   expect(screen.getByTestId('inspection-payment-notice')).toHaveTextContent(/Phí khảo sát: 50\.000 đ/);
+  expect(screen.getByTestId('inspection-payment-notice')).toHaveTextContent(/Sau khi bạn thanh toán, thợ đến nhà khảo sát và gửi đề xuất giữ giá hoặc tăng giá/);
   expect(screen.getByTestId('inspection-payment-notice')).toHaveTextContent(/phí khảo sát sẽ được giữ lại/);
   expect(screen.getByTestId('inspection-payment-notice')).toHaveTextContent(/30 phút/);
   expect(screen.getByTestId('inspection-payment-notice')).toHaveTextContent(/24 giờ/);

@@ -19,6 +19,9 @@ export function InspectionPaymentNotice({ fee, compact = false }: Props) {
         {`Phí khảo sát: ${formatPointsToVND(fee)} — đã bao gồm trong tổng thanh toán.`}
       </Text>
       <Text className="mt-2 text-xs/5 text-amber-900 dark:text-amber-200">
+        Sau khi bạn thanh toán, thợ đến nhà khảo sát và gửi đề xuất giữ giá hoặc tăng giá. Bạn quyết định có tiếp tục sửa chữa; chi phí tăng thêm chỉ được thanh toán khi bạn đồng ý.
+      </Text>
+      <Text className="mt-2 text-xs/5 text-amber-900 dark:text-amber-200">
         {isFree
           ? 'Thợ sẽ khảo sát trước khi sửa chữa. Bạn không phải trả phí khảo sát.'
           : 'Sau khi có báo cáo khảo sát hợp lệ, nếu bạn từ chối sửa chữa, phí khảo sát sẽ được giữ lại; phần tiền còn lại đủ điều kiện sẽ được hoàn. Phí này không thu thêm ngoài tổng thanh toán.'}

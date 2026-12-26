@@ -25,6 +25,7 @@ const inputClass = 'rounded-xl border border-neutral-300 p-3 text-neutral-900 da
 export function OrderInspectionPanel({ order, role, paymentId, onRefresh, onDispute, verifyCurrentOrder, assertOnline }: Props) {
   const [condition, setCondition] = useState('');
   const [arrived, setArrived] = useState(false);
+  const [surveyStarted, setSurveyStarted] = useState(false);
   const [extra, setExtra] = useState(false);
   const [itemName, setItemName] = useState('');
   const [amountText, setAmountText] = useState('');
@@ -115,8 +116,11 @@ export function OrderInspectionPanel({ order, role, paymentId, onRefresh, onDisp
     return null;
   const deadlineOpen = report && (Boolean(report.decisionResumedAt) || Date.now() < new Date(report.decisionDeadlineAt).getTime());
   const canDecide = role === 'customer' && isActive && deadlineOpen && !report?.decision;
-  const canReject = role === 'customer' && isActive && report?.recommendation === 'additional_cost' && Boolean(cost)
-    && (canDecide || report.decision === 'accept_extra_cost') && (cost?.paymentState === 'unpaid' || cost?.paymentState === 'failed');
+  const canReject = role === 'customer' && isActive && Boolean(report) && (
+    (canDecide && report?.recommendation === 'retain_price' && !report.extraCostId)
+    || (report?.recommendation === 'additional_cost' && Boolean(cost)
+      && (canDecide || report.decision === 'accept_extra_cost') && (cost?.paymentState === 'unpaid' || cost?.paymentState === 'failed'))
+  );
   const canPay = role === 'customer' && isActive && report?.decision === 'accept_extra_cost' && cost?.status === 'approved'
     && (cost.paymentState === 'unpaid' || cost.paymentState === 'failed') && Boolean(paymentId);
   const breakdown = order.inspectionFinancialBreakdown;
@@ -124,7 +128,15 @@ export function OrderInspectionPanel({ order, role, paymentId, onRefresh, onDisp
     <View testID="inspection-panel" className="my-3 gap-3 rounded-2xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
       <Text className="font-bold">Khảo sát trước thi công</Text>
       <Text>{`Phí khảo sát đã gồm trong báo giá: ${formatPointsToVND(order.inspectionFeeSnapshot)}`}</Text>
-      {!report && role === 'worker' && isActive
+      {!report && role === 'worker' && isActive && !surveyStarted
+        ? (
+            <>
+              <Text>Khách hàng đã thanh toán. Khi đến nhà khách, nhấn khảo sát, ghi nhận hiện trạng và gửi đề xuất giữ giá hoặc tăng giá để khách xác nhận.</Text>
+              <Button accessibilityRole="button" label="Khảo sát tại nhà khách" disabled={busy} onPress={() => setSurveyStarted(true)} />
+            </>
+          )
+        : null}
+      {!report && role === 'worker' && isActive && surveyStarted
         ? (
             <>
               <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: arrived }} disabled={busy} onPress={() => setArrived(!arrived)}>
@@ -171,7 +183,13 @@ export function OrderInspectionPanel({ order, role, paymentId, onRefresh, onDisp
             </>
           )
         : !report
-            ? <Text>Chưa có báo cáo khảo sát.</Text>
+            ? (
+                <Text>
+                  {order.status === 'confirmed' && order.paymentState !== 'paid'
+                    ? 'Chờ khách hàng thanh toán trước khi thợ đến khảo sát.'
+                    : 'Chưa có báo cáo khảo sát.'}
+                </Text>
+              )
             : (
                 <>
                   <Text>{report.actualCondition}</Text>
@@ -213,7 +231,7 @@ export function OrderInspectionPanel({ order, role, paymentId, onRefresh, onDisp
                             <Text>
                               {rejectConfirmed ? '☑' : '☐'}
                               {' '}
-                              Xác nhận đã khảo sát và đồng ý giữ phí khảo sát khi hủy.
+                              {`Xác nhận đã khảo sát và đồng ý giữ phí khảo sát ${formatPointsToVND(order.inspectionFeeSnapshot)} khi hủy; phần còn lại được hoàn theo chính sách.`}
                             </Text>
                           </Pressable>
                           <Button accessibilityRole="button" label="Từ chối sửa chữa và hủy đơn" disabled={!rejectConfirmed || busy} onPress={() => { void decide('reject_repair'); }} />
