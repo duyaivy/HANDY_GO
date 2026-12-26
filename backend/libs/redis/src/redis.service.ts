@@ -13,6 +13,11 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(RedisService.name);
   private client!: Redis;
   private isConnected = false;
+  private hasConnectedOnce = false;
+  private hadConnectionFailure = false;
+  private readonly reconnectListeners = new Set<
+    (info?: { isInitialConnect?: boolean }) => void
+  >();
 
   private subClient?: Redis;
 
@@ -27,21 +32,67 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     });
 
     this.client.on('connect', () => {
-      this.isConnected = true;
       this.logger.log('Successfully connected to Redis');
     });
 
+    this.client.on('ready', () => {
+      const isInitialConnect =
+        !this.hasConnectedOnce && !this.hadConnectionFailure;
+      this.hasConnectedOnce = true;
+      this.hadConnectionFailure = false;
+      this.isConnected = true;
+      this.logger.log('Redis client is ready');
+      for (const listener of this.reconnectListeners) {
+        try {
+          listener({ isInitialConnect });
+        } catch (err) {
+          this.logger.warn(
+            `Redis reconnect listener error: ${(err as Error).message}`,
+          );
+        }
+      }
+    });
+
     this.client.on('error', (err) => {
-      this.isConnected = false;
+      this.hadConnectionFailure = true;
+      if (this.client?.status !== 'ready') {
+        this.isConnected = false;
+      }
       this.logger.warn(`Redis client error: ${err.message}`);
     });
 
+    this.client.on('reconnecting', () => {
+      this.hadConnectionFailure = true;
+      this.isConnected = false;
+    });
+
+    this.client.on('close', () => {
+      this.hadConnectionFailure = true;
+      this.isConnected = false;
+    });
+
+    this.client.on('end', () => {
+      this.hadConnectionFailure = true;
+      this.isConnected = false;
+    });
+
     this.client.connect().catch((err) => {
+      this.hadConnectionFailure = true;
       this.logger.warn(`Could not connect to Redis: ${(err as Error).message}`);
     });
   }
 
+  onReconnect(
+    listener: (info?: { isInitialConnect?: boolean }) => void,
+  ): () => void {
+    this.reconnectListeners.add(listener);
+    return () => {
+      this.reconnectListeners.delete(listener);
+    };
+  }
+
   async onModuleDestroy(): Promise<void> {
+    this.reconnectListeners.clear();
     if (this.subClient) {
       await this.subClient.quit().catch(() => {});
     }
@@ -87,6 +138,57 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       this.logger.warn(`Redis del error: ${(error as Error).message}`);
     }
+  }
+
+  /**
+   * Strict variant of `get`: throws when Redis is disconnected or the command fails,
+   * allowing callers (e.g., SessionRevocationService) to distinguish Redis errors from cache misses.
+   */
+  async getStrict<T>(key: string): Promise<T | null> {
+    this.assertConnected();
+    const data = await this.client.get(key);
+    if (data === null) return null;
+    return JSON.parse(data) as T;
+  }
+
+  /**
+   * Strict variant of `set`: throws when Redis is disconnected, value is unserializable, or command fails.
+   */
+  async setStrict(
+    key: string,
+    value: unknown,
+    ttlSeconds?: number,
+  ): Promise<void> {
+    this.assertConnected();
+    const serialized = JSON.stringify(value);
+    if (serialized === undefined) {
+      throw new TypeError(`Value for Redis key "${key}" is not serializable`);
+    }
+    if (ttlSeconds && ttlSeconds > 0) {
+      await this.client.set(key, serialized, 'EX', ttlSeconds);
+    } else {
+      await this.client.set(key, serialized);
+    }
+  }
+
+  /**
+   * Strict variant of `del`: throws when Redis is disconnected or the command fails.
+   */
+  async delStrict(key: string | string[]): Promise<void> {
+    this.assertConnected();
+    const keys = Array.isArray(key) ? key : [key];
+    if (keys.length > 0) {
+      await this.client.del(...keys);
+    }
+  }
+
+  /**
+   * Strict variant of `incr`: atomically increments a numeric counter and throws
+   * when Redis is disconnected or the command fails.
+   */
+  async incrStrict(key: string): Promise<number> {
+    this.assertConnected();
+    return await this.client.incr(key);
   }
 
   async delByPattern(pattern: string): Promise<void> {
@@ -384,7 +486,10 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   private assertConnected(): void {
-    if (!this.isConnected) {
+    if (
+      !this.isConnected ||
+      (this.client?.status && this.client.status !== 'ready')
+    ) {
       throw new Error('Redis is not connected');
     }
   }

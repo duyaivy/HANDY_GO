@@ -24,6 +24,10 @@ describe('RedisService', () => {
 
     service = module.get<RedisService>(RedisService);
     clientMock = {
+      get: vi.fn().mockResolvedValue(JSON.stringify({ ok: true })),
+      set: vi.fn().mockResolvedValue('OK'),
+      del: vi.fn().mockResolvedValue(1),
+      incr: vi.fn().mockResolvedValue(1),
       llen: vi.fn().mockResolvedValue(5),
       zadd: vi.fn().mockResolvedValue(1),
       zrem: vi.fn().mockResolvedValue(1),
@@ -164,5 +168,116 @@ describe('RedisService', () => {
     await expect(
       service.publishStrict('test:chan', { hello: 'world' }),
     ).rejects.toThrow('Redis is not connected');
+    await expect(service.getStrict('auth:session:active:1')).rejects.toThrow(
+      'Redis is not connected',
+    );
+    await expect(
+      service.setStrict('auth:session:revoked:1', { revokedAtMs: 1 }, 60),
+    ).rejects.toThrow('Redis is not connected');
+    await expect(service.delStrict('auth:session:active:1')).rejects.toThrow(
+      'Redis is not connected',
+    );
+    await expect(service.incrStrict('auth:session:cache-epoch')).rejects.toThrow(
+      'Redis is not connected',
+    );
+  });
+
+  it('should throw from strict methods when ioredis client status is not ready', async () => {
+    (service as any).isConnected = true;
+    clientMock.status = 'reconnecting';
+    await expect(service.getStrict('k:1')).rejects.toThrow('Redis is not connected');
+    await expect(service.setStrict('k:1', { a: 1 }, 60)).rejects.toThrow('Redis is not connected');
+    await expect(service.delStrict('k:1')).rejects.toThrow('Redis is not connected');
+    await expect(service.incrStrict('k:epoch')).rejects.toThrow('Redis is not connected');
+
+    clientMock.status = 'ready';
+    expect(await service.incrStrict('k:epoch')).toBe(1);
+    expect(clientMock.incr).toHaveBeenCalledWith('k:epoch');
+  });
+
+  it('should support getStrict, setStrict, delStrict, incrStrict and propagate client errors', async () => {
+    expect(await service.getStrict<{ ok: boolean }>('k:1')).toEqual({ ok: true });
+    expect(clientMock.get).toHaveBeenCalledWith('k:1');
+
+    clientMock.get.mockResolvedValueOnce(null);
+    expect(await service.getStrict('k:missing')).toBeNull();
+
+    await service.setStrict('k:2', { a: 1 }, 300);
+    expect(clientMock.set).toHaveBeenCalledWith('k:2', JSON.stringify({ a: 1 }), 'EX', 300);
+
+    await service.setStrict('k:3', { b: 2 });
+    expect(clientMock.set).toHaveBeenCalledWith('k:3', JSON.stringify({ b: 2 }));
+
+    await service.delStrict(['k:1', 'k:2']);
+    expect(clientMock.del).toHaveBeenCalledWith('k:1', 'k:2');
+
+    clientMock.incr.mockResolvedValueOnce(7);
+    expect(await service.incrStrict('auth:session:cache-epoch')).toBe(7);
+
+    clientMock.get.mockRejectedValueOnce(new Error('READONLY'));
+    await expect(service.getStrict('k:1')).rejects.toThrow('READONLY');
+
+    clientMock.set.mockRejectedValueOnce(new Error('ECONNRESET'));
+    await expect(service.setStrict('k:2', { a: 1 }, 60)).rejects.toThrow('ECONNRESET');
+
+    clientMock.del.mockRejectedValueOnce(new Error('ETIMEDOUT'));
+    await expect(service.delStrict('k:2')).rejects.toThrow('ETIMEDOUT');
+
+    clientMock.incr.mockRejectedValueOnce(new Error('READONLY'));
+    await expect(service.incrStrict('auth:session:cache-epoch')).rejects.toThrow('READONLY');
+
+    await expect(service.setStrict('k:undef', undefined, 60)).rejects.toThrow(TypeError);
+  });
+
+  it('should register and unregister reconnect listeners via onReconnect and distinguish initial connect vs reconnect', () => {
+    const listener = vi.fn();
+    const unsubscribe = service.onReconnect(listener);
+    expect((service as any).reconnectListeners.has(listener)).toBe(true);
+    unsubscribe();
+    expect((service as any).reconnectListeners.has(listener)).toBe(false);
+  });
+
+  it('should track connection readiness accurately across connect, ready, error, reconnecting, and close events', () => {
+    const fresh = new RedisService({
+      redisUrl: 'redis://127.0.0.1:1',
+    } as ConfigService);
+    const received: Array<{ isInitialConnect?: boolean } | undefined> = [];
+    fresh.onReconnect((info) => received.push(info));
+    fresh.onModuleInit();
+
+    const realClient = (fresh as any).client;
+    realClient.status = 'connect';
+    realClient.emit('connect');
+    // 'connect' alone before 'ready' must NOT mark isConnected=true
+    expect((fresh as any).isConnected).toBe(false);
+
+    // First healthy 'ready' -> isInitialConnect: true
+    realClient.status = 'ready';
+    realClient.emit('ready');
+    expect((fresh as any).isConnected).toBe(true);
+    expect(received).toEqual([{ isInitialConnect: true }]);
+
+    // Non-disconnect error while client.status === 'ready' does NOT poison isConnected=false
+    realClient.emit('error', new Error('READONLY'));
+    expect((fresh as any).isConnected).toBe(true);
+
+    // Disconnect ('reconnecting' / 'close') sets isConnected=false, and subsequent 'ready' -> isInitialConnect: false
+    realClient.status = 'reconnecting';
+    realClient.emit('reconnecting');
+    expect((fresh as any).isConnected).toBe(false);
+
+    realClient.status = 'close';
+    realClient.emit('close');
+    expect((fresh as any).isConnected).toBe(false);
+
+    realClient.status = 'ready';
+    realClient.emit('ready');
+    expect((fresh as any).isConnected).toBe(true);
+    expect(received).toEqual([
+      { isInitialConnect: true },
+      { isInitialConnect: false },
+    ]);
+
+    realClient.disconnect();
   });
 });

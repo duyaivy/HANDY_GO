@@ -1,9 +1,19 @@
 import { Global, Module } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { ClientsModule, Transport } from '@nestjs/microservices';
 import { RabbitMQModule } from '@app/rabbitmq';
 import { AuthDatabaseModule, AuthPrismaService } from '@app/database';
-import { AuthModule, AuthSignerModule } from '@app/auth';
+import {
+  AuthModule,
+  AuthSignerModule,
+  SESSION_CACHE_STORE,
+  SESSION_STATUS_AUTHORITY,
+  SESSION_STATUS_CHECKER,
+  SessionRevocationService,
+  type SessionStatusAuthority,
+} from '@app/auth';
+import { RedisModule, RedisService } from '@app/redis';
 import { OutboxPublisherService, OutboxRepository } from '@app/common';
 import { RateLimiterService } from './rate-limit/rate-limiter.service.js';
 import { PostgresThrottlerStorage } from './rate-limit/postgres-throttler-storage.js';
@@ -37,6 +47,7 @@ import {
       },
     ]),
     AuthDatabaseModule,
+    RedisModule,
     AuthModule,
     AuthSignerModule,
     ThrottlerModule.forRootAsync({
@@ -55,7 +66,26 @@ import {
     }),
   ],
   providers: [
+    {
+      provide: SESSION_CACHE_STORE,
+      useExisting: RedisService,
+    },
+    {
+      provide: SESSION_STATUS_AUTHORITY,
+      inject: [ModuleRef],
+      useFactory: (moduleRef: ModuleRef): SessionStatusAuthority => ({
+        inspectSession: (input) =>
+          moduleRef
+            .get(SessionService, { strict: false })
+            .inspectAccessSession(input),
+      }),
+    },
+    SessionRevocationService,
     SessionService,
+    {
+      provide: SESSION_STATUS_CHECKER,
+      useExisting: SessionRevocationService,
+    },
     UserTrustClient,
     AuthSeedService,
     AuthOutboxRepository,
@@ -75,8 +105,11 @@ import {
   exports: [
     RabbitMQModule,
     AuthDatabaseModule,
+    RedisModule,
     AuthModule,
     AuthSignerModule,
+    SessionRevocationService,
+    SESSION_STATUS_CHECKER,
     SessionService,
     UserTrustClient,
     AuthSeedService,
