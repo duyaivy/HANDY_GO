@@ -59,8 +59,8 @@ export class BiddingEventsConsumer {
           payload.customerId ||
           payload.customerUserId ||
           payload.userId,
-        opensAt: payload.opensAt ? new Date(payload.opensAt) : undefined,
-        closesAt: payload.closesAt ? new Date(payload.closesAt) : undefined,
+        opensAt: payload.opensAt || payload.publishedAt ? new Date(payload.opensAt ?? payload.publishedAt) : undefined,
+        closesAt: payload.closesAt || payload.biddingClosesAt ? new Date(payload.closesAt ?? payload.biddingClosesAt) : undefined,
         durationHours: payload.durationHours,
         eventId,
       });
