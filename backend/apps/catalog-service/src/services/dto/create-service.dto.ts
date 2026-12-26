@@ -155,4 +155,17 @@ export class CreateServiceDto {
   @Max(MAX_WHOLE_VND)
   @Validate(IsGreaterThanBasePriceMinConstraint)
   basePriceMax?: number;
+
+  @ApiPropertyOptional({
+    description: 'Inspection fee in whole VND. Zero requires inspection without a fee.',
+    example: 50000,
+    minimum: 0,
+    maximum: MAX_WHOLE_VND,
+    type: 'integer',
+  })
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsInt()
+  @Min(0)
+  @Max(MAX_WHOLE_VND)
+  inspectionFee?: number;
 }

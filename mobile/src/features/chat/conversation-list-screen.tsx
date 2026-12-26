@@ -10,8 +10,9 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useAuthStore } from '@/stores/use-auth-store';
 import { ChatApi } from './chat-api';
+import { denyChatRead, readChatInbox, saveChatInbox } from './chat-read-store';
+import { useChatReadAccess } from './use-chat-read-access';
 
 const AVATAR_PALETTES = [
   { bg: '#DBEAFE', text: '#1E40AF', border: '#BFDBFE' }, // Blue
@@ -71,23 +72,37 @@ function formatConversationTime(dateString?: string | null): string {
 }
 
 export function ConversationListScreen() {
-  const userId = useAuthStore(state => state.user?.id);
+  const { userId, online, opening, scope, denied, current, canRequest } = useChatReadAccess();
   const { requestId } = useLocalSearchParams<{ requestId?: string }>();
   const router = useRouter();
   const list = useInfiniteQuery({
     queryKey: ['chat', userId, 'list'],
-    enabled: Boolean(userId),
+    enabled: online && !opening,
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) => ChatApi.list(pageParam),
+    queryFn: async ({ pageParam, signal }) => {
+      if (!canRequest())
+        throw new Error('Chat is unavailable');
+      const page = await ChatApi.list(pageParam);
+      if (!current() || signal.aborted)
+        throw new Error('Chat request cancelled');
+      page.items.forEach((item) => {
+        if (!item.permissions.read)
+          denyChatRead(scope, item.id);
+      });
+      if (!pageParam)
+        saveChatInbox(scope, page);
+      return page;
+    },
     getNextPageParam: page => page.nextCursor || undefined,
   });
+  const saved = !opening && userId ? readChatInbox(scope) : undefined;
   const conversations = [
     ...new Map(
-      list.data?.pages
-        .flatMap(page => page.items)
+      (list.data?.pages.flatMap(page => page.items) ?? saved?.items ?? [])
         .map(item => [item.id, item]),
     ).values(),
-  ].filter(item => !requestId || item.requestId === requestId);
+  ].filter(item => !denied.has(item.id) && (!requestId || item.requestId === requestId));
+  const showingSaved = !online || (!list.data && Boolean(saved));
   return (
     <SafeAreaView edges={['bottom']} style={{ flex: 1, backgroundColor: '#F5F7FA' }}>
       <Stack.Screen
@@ -97,7 +112,7 @@ export function ConversationListScreen() {
         ? (
             <Text>Vui lòng đăng nhập để xem trò chuyện.</Text>
           )
-        : list.isPending
+        : opening || (online && list.isPending && !saved)
           ? (
               <ActivityIndicator />
             )
@@ -106,28 +121,35 @@ export function ConversationListScreen() {
                 contentContainerStyle={{ paddingTop: 8, paddingBottom: 16 }}
                 data={conversations}
                 keyExtractor={item => item.id}
-                refreshing={list.isRefetching}
-                onRefresh={() => {
-                  void list.refetch();
-                }}
+                refreshing={online && list.isRefetching}
+                onRefresh={online
+                  ? () => {
+                      void list.refetch();
+                    }
+                  : undefined}
                 onEndReached={() => {
-                  if (list.hasNextPage && !list.isFetchingNextPage)
+                  if (online && list.hasNextPage && !list.isFetchingNextPage)
                     void list.fetchNextPage();
                 }}
                 ListEmptyComponent={(
                   <Text style={{ padding: 24 }}>
-                    Chưa có cuộc trò chuyện cho yêu cầu dịch vụ.
+                    {showingSaved ? 'Chưa có cuộc trò chuyện đã lưu. Kết nối mạng để tải hộp thư.' : 'Chưa có cuộc trò chuyện cho yêu cầu dịch vụ.'}
                   </Text>
                 )}
                 ListHeaderComponent={
-                  list.isError
-                    ? (
-                        <Text style={{ padding: 16 }}>
-                          Không tải được danh sách. Kéo xuống để thử lại.
-                        </Text>
-                      )
-                    : null
+                  showingSaved
+                    ? <Text style={{ padding: 16 }}>Hộp thư đã lưu</Text>
+                    : list.isError
+                      ? (
+                          <Text style={{ padding: 16 }}>
+                            Không tải được danh sách. Kéo xuống để thử lại.
+                          </Text>
+                        )
+                      : null
                 }
+                ListFooterComponent={showingSaved && saved?.nextCursor
+                  ? <Text style={{ padding: 16 }}>Kết nối mạng để xem thêm cuộc trò chuyện.</Text>
+                  : null}
                 renderItem={({ item }) => {
                   const read
                     = item.readStates.find(state => state.userId === userId)
@@ -135,21 +157,23 @@ export function ConversationListScreen() {
                   const isCustomer = item.customerId === userId;
                   const name = (isCustomer ? item.workerName : item.customerName)?.trim()
                     || (isCustomer ? 'Thợ dịch vụ' : 'Khách hàng');
-                  const avatarUrl = isCustomer ? item.workerAvatarUrl : item.customerAvatarUrl;
+                  const avatarUrl = online && (isCustomer ? item.workerAvatarUrl : item.customerAvatarUrl);
                   const service = item.serviceName?.trim() || 'Yêu cầu dịch vụ';
                   const disabled = !item.permissions.read;
-                  const unreadDiff = BigInt(item.lastSequence || '0') - BigInt(read);
-                  const unreadCount = unreadDiff > 0n ? Number(unreadDiff) : 0;
-                  const hasUnread = unreadCount > 0;
+                  const preview = saved?.previews.get(item.id);
+                  const latestPreview = preview && BigInt(preview.sequence) >= BigInt(item.lastSequence || '0') ? preview : undefined;
+                  const unreadDiff = BigInt(latestPreview?.sequence || item.lastSequence || '0') - BigInt(read);
+                  const hasUnread = unreadDiff > 0n;
+                  const snippet = latestPreview?.content || (latestPreview?.messageType === 'VIDEO' ? 'Video' : latestPreview?.messageType === 'IMAGE' ? 'Ảnh' : '');
                   const initials = getInitials(name);
                   const palette = getAvatarPalette(item.id || name);
-                  const timeText = formatConversationTime(item.lastMessageAt || item.updatedAt);
+                  const timeText = formatConversationTime(latestPreview?.createdAt || item.lastMessageAt || item.updatedAt);
 
                   return (
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={`${name}, ${service}`}
-                      accessibilityHint={hasUnread ? `${unreadCount} tin nhắn chưa đọc` : undefined}
+                      accessibilityHint={hasUnread ? `${unreadDiff} tin nhắn chưa đọc` : undefined}
                       accessibilityState={{ disabled }}
                       disabled={disabled}
                       onPress={disabled ? undefined : () => router.push(`/chat/${item.id}?name=${encodeURIComponent(name)}` as Href)}
@@ -269,11 +293,11 @@ export function ConversationListScreen() {
                               marginRight: 8,
                             }}
                           >
-                            {hasUnread
+                            {snippet || (hasUnread
                               ? 'Có tin chưa đọc'
                               : item.permissions.send
                                 ? 'Có thể nhắn tin'
-                                : 'Chưa thể nhắn tin'}
+                                : 'Chưa thể nhắn tin')}
                           </Text>
                           {hasUnread && (
                             <View
@@ -289,7 +313,7 @@ export function ConversationListScreen() {
                               }}
                             >
                               <Text style={{ color: 'white', fontSize: 11, fontWeight: '700' }}>
-                                {unreadCount > 99 ? '99+' : unreadCount}
+                                {unreadDiff > 99n ? '99+' : String(unreadDiff)}
                               </Text>
                             </View>
                           )}

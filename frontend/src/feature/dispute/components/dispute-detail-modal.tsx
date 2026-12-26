@@ -33,6 +33,7 @@ import type {
 } from "../types";
 
 import DisputeActionTab from "./dispute-action-tab";
+import InspectionSummary from "./inspection-summary";
 import DisputeEvidenceTab, {
   type UnifiedDisputeEvidence,
 } from "./dispute-evidence-tab";
@@ -97,6 +98,10 @@ export default function DisputeDetailModal({
     setAction,
     refundAmountVnd,
     setRefundAmountVnd,
+    isInspectionDispute,
+    hasInspectionReport,
+    inspectionDisposition,
+    setInspectionDisposition,
     note,
     setNote,
     confirming,
@@ -175,8 +180,19 @@ export default function DisputeDetailModal({
       });
     }
 
+    const source = detail?.id === dispute?.orderId ? detail : dispute;
+    const report = source?.inspection;
+    for (const photo of report?.photos ?? []) {
+      merged.set(photo.id, {
+        id: photo.id, mediaType: "image", mediaUrl: photo.mediaUrl,
+        description: report?.actualCondition ?? null,
+        submittedByUserId: source?.workerUserId ?? null,
+        createdAt: report?.submittedAt ?? "",
+        isInspection: true,
+      });
+    }
     return [...merged.values()];
-  }, [dispute?.evidences, detail?.evidences]);
+  }, [dispute, detail]);
 
   const evidenceCount = evidences.length;
   const history = detail?.statusHistory ?? [];
@@ -396,6 +412,25 @@ export default function DisputeDetailModal({
 
   const actionForm = (
     <>
+      {isInspectionDispute && action === "cancel" && (
+        <div className="mt-4 space-y-2">
+          <label htmlFor="inspection-disposition" className="block text-sm font-semibold">Kết luận phí khảo sát</label>
+          <select id="inspection-disposition" className={inputClass}
+            disabled={isBusy}
+            value={inspectionDisposition}
+            onChange={(event) => {
+              const value = event.target.value;
+              setInspectionDisposition(value === "valid_inspection_fee" || value === "no_inspection_fee" ? value : "");
+              setConfirming(false);
+              setActionError("");
+            }}>
+            <option value="">Chọn kết luận</option>
+            <option value="valid_inspection_fee" disabled={!hasInspectionReport}>Khảo sát hợp lệ – giữ phí đã chốt</option>
+            <option value="no_inspection_fee">Không thu phí khảo sát</option>
+          </select>
+          <p className="text-xs text-slate-500">Hệ thống tính tiền từ snapshot và xác minh hoàn tiền/giải ngân; Admin không nhập số tiền tùy ý.</p>
+        </div>
+      )}
       <label
         htmlFor="dispute-action-note"
         className="mt-5 block text-[13px] font-medium text-slate-900"
@@ -750,6 +785,7 @@ export default function DisputeDetailModal({
                       })}
                     </div>
                   </section>
+                  <InspectionSummary data={detail?.id === dispute.orderId ? detail : dispute} />
                   <DisputeActionTab
                     disputeReason={disputeReason}
                     disputeCategory={disputeCategory}
@@ -757,6 +793,7 @@ export default function DisputeDetailModal({
                     completedAt={completedAt}
                     previousStatus={previousStatus}
                     isWarrantyCycle={isWarrantyCycle}
+                    isInspectionDispute={isInspectionDispute}
                     agreedPrice={rawAgreedPrice}
                     resolutionNote={resolutionNote}
                     resolution={activeResolution}
@@ -908,7 +945,9 @@ export default function DisputeDetailModal({
               id="dispute-confirm-description"
               className="mt-2 text-[13px] leading-6 text-slate-500"
             >
-              {action === "refund"
+              {isInspectionDispute && action === "cancel"
+                ? `Xác nhận ${inspectionDisposition === "valid_inspection_fee" ? "giữ phí khảo sát đã chốt" : "không thu phí khảo sát"}? Kết quả tài chính sẽ chờ dịch vụ Thanh toán xác minh.`
+                : action === "refund"
                 ? "Bạn có chắc chắn muốn gửi quyết định hoàn tiền này? Hệ thống sẽ ghi nhận quyết định và chờ dịch vụ Thanh toán xác nhận."
                 : "Bạn có chắc chắn muốn giải quyết khiếu nại này không? Hành động sẽ cập nhật trạng thái đơn hàng."}
             </p>

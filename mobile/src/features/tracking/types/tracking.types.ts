@@ -241,22 +241,27 @@ export function computeMilestonesFromSummary(
   const isPaymentCompleted = payment?.status === 'succeeded' || payment?.status === 'completed' || payment?.status === 'paid';
   const isAwaitingConfirmation = orderStatus === 'awaiting_customer_confirmation' || phase === 'AWAITING_CONFIRMATION' || phase === 'ORDER_FINISHED';
   const isOrderAccepted = orderStatus === 'completed' || phase === 'COMPLETED';
-  const isPaymentPending = isAwaitingConfirmation || isOrderAccepted || payment?.status === 'pending';
+  const isMilestoneCompleted = isPaymentCompleted && isOrderAccepted;
+  const isPaymentPending = isPaymentCompleted || isAwaitingConfirmation || isOrderAccepted || payment?.status === 'pending';
 
   milestones.push({
     key: 'payment_completion',
     title: 'Nghiệm thu & Thanh toán',
-    description: isPaymentCompleted
+    description: isMilestoneCompleted
       ? 'Đã thanh toán và hoàn tất dịch vụ'
-      : isAwaitingConfirmation
-        ? 'Chờ khách hàng nghiệm thu và thanh toán'
-        : isOrderAccepted
-          ? 'Đơn đã nghiệm thu, đang chờ xác nhận thanh toán'
-          : isPaymentPending
-            ? 'Đang chờ xác nhận thanh toán'
-            : 'Thanh toán sau khi hoàn thành',
-    status: isPaymentCompleted ? 'completed' : isPaymentPending ? 'in_progress' : 'pending',
-    reachedAt: isPaymentCompleted ? payment?.lastEventAt || null : null,
+      : isPaymentCompleted
+        ? isAwaitingConfirmation
+          ? 'Đã thanh toán trước, chờ khách hàng nghiệm thu'
+          : 'Đã thanh toán trước, chờ hoàn thành và nghiệm thu'
+        : isAwaitingConfirmation
+          ? 'Chờ khách hàng nghiệm thu và thanh toán'
+          : isOrderAccepted
+            ? 'Đơn đã nghiệm thu, đang chờ xác nhận thanh toán'
+            : isPaymentPending
+              ? 'Đang chờ xác nhận thanh toán'
+              : 'Thanh toán sau khi hoàn thành',
+    status: isMilestoneCompleted ? 'completed' : isPaymentPending ? 'in_progress' : 'pending',
+    reachedAt: isMilestoneCompleted ? payment?.lastEventAt || null : null,
   });
 
   return milestones;

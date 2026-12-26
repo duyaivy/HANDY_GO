@@ -2,14 +2,18 @@ import type {
   BookingProposal,
   CreateBookingProposalPayload,
   CreateServiceRequestPayload,
+  DecideInspectionPayload,
   EstimatePricePayload,
   EstimatePriceResponse,
+  InspectionReport,
+  InspectionTerms,
   OpenDisputePayload,
   Order,
   OrderEvidence,
   OrderStatusHistoryItem,
   PaginatedList,
   ServiceRequest,
+  SubmitInspectionPayload,
   UpdateServiceRequestPayload,
   UploadEvidencePayload,
 } from '../types/order.types';
@@ -17,11 +21,11 @@ import { ApiClient } from '@/services/api/api-client';
 
 function createFormImageFile(uri: string, name: string): Blob {
   const extension = uri.match(/\.([a-z0-9]+)(?:[?#]|$)/i)?.[1]?.toLowerCase();
-  const isPng = extension === 'png';
+  const format = extension === 'png' || extension === 'webp' ? extension : 'jpeg';
   return {
     uri,
-    name: `${name}.${isPng ? 'png' : 'jpg'}`,
-    type: isPng ? 'image/png' : 'image/jpeg',
+    name: `${name}.${format === 'jpeg' ? 'jpg' : format}`,
+    type: `image/${format}`,
   } as unknown as Blob;
 }
 
@@ -40,23 +44,27 @@ export const OrdersApi = {
     );
   },
 
-  createRequest: async (payload: CreateServiceRequestPayload) => {
+  createRequest: async (payload: CreateServiceRequestPayload, signal?: AbortSignal) => {
     return ApiClient.post<{ statusCode: number; message: string; data: ServiceRequest }>(
       '/service-requests',
       payload,
+      signal ? { signal } : undefined,
     );
   },
 
-  updateRequest: async (id: string, payload: UpdateServiceRequestPayload) => {
+  updateRequest: async (id: string, payload: UpdateServiceRequestPayload, signal?: AbortSignal) => {
     return ApiClient.patch<{ statusCode: number; message: string; data: ServiceRequest }>(
       `/service-requests/${id}`,
       payload,
+      signal ? { signal } : undefined,
     );
   },
 
-  publishRequest: async (id: string) => {
+  publishRequest: async (id: string, signal?: AbortSignal) => {
     return ApiClient.post<{ statusCode: number; message: string; data: ServiceRequest }>(
       `/service-requests/${id}/publish`,
+      undefined,
+      signal ? { signal } : undefined,
     );
   },
 
@@ -160,6 +168,12 @@ export const OrdersApi = {
     );
   },
 
+  getProposalDetail: async (id: string) => {
+    return ApiClient.get<{ statusCode: number; message: string; data: BookingProposal }>(
+      `/booking-proposals/${encodeURIComponent(id)}`,
+    );
+  },
+
   acceptProposal: async (id: string) => {
     return ApiClient.post<{ statusCode: number; message: string; data: Order }>(
       `/booking-proposals/${id}/accept`,
@@ -224,6 +238,27 @@ export const OrdersApi = {
     );
   },
 
+  acknowledgeInspection: async (id: string, payload: InspectionTerms) => {
+    return ApiClient.post<{ statusCode: number; message: string; data: InspectionTerms & { acknowledgedAt: string } }>(
+      `/orders/${id}/inspection-acknowledgement`,
+      payload,
+    );
+  },
+
+  submitInspection: async (id: string, payload: SubmitInspectionPayload) => {
+    return ApiClient.post<{ statusCode: number; message: string; data: InspectionReport }>(
+      `/orders/${id}/inspection`,
+      payload,
+    );
+  },
+
+  decideInspection: async (id: string, payload: DecideInspectionPayload) => {
+    return ApiClient.post<{ statusCode: number; message: string; data: InspectionReport }>(
+      `/orders/${id}/inspection/decision`,
+      payload,
+    );
+  },
+
   confirmReadiness: async (id: string) => {
     return ApiClient.post<{ statusCode: number; message: string; data: Order }>(
       `/orders/${id}/confirm-readiness`,
@@ -268,10 +303,10 @@ export const OrdersApi = {
     );
   },
 
-  cancelOrder: async (id: string, cancelReason?: string) => {
+  cancelOrder: async (id: string, reason?: string, inspectionReportId?: string) => {
     return ApiClient.post<{ statusCode: number; message: string; data: Order }>(
       `/orders/${id}/cancel`,
-      { cancelReason },
+      { reason, ...(inspectionReportId ? { inspectionReportId } : {}) },
     );
   },
 

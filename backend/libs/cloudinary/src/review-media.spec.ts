@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Writable } from 'node:stream';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CloudinaryService } from './cloudinary.service.js';
 const owner = '11111111-1111-4111-8111-111111111111';
 const config = {
@@ -109,5 +109,25 @@ describe('review upload ownership', () => {
         { ...config, cloudinaryApiSecret: undefined } as any,
       ).verifyReviewMedia({ ...input, uploadReceipt: 'forged' }),
     ).toBe(false);
+  });
+});
+
+describe('inspection image ownership and provider lookup', () => {
+  const input = { publicId: 'images/pump', ownerId: owner, uploadReceipt: crypto.createHmac('sha256', 'secret').update(`${owner}:image:images/pump`).digest('hex') };
+  const url = 'https://res.cloudinary.com/handygo/image/upload/v123/images/pump.jpg';
+  it('uses the verified provider URL and rejects forged receipts before remote lookup', async () => {
+    const resource = vi.fn().mockResolvedValue({ public_id: input.publicId, resource_type: 'image', type: 'upload', secure_url: url });
+    const service = new CloudinaryService({ api: { resource } } as any, config as any);
+    expect(await service.verifyInspectionPhoto({...input, ownerId: 'other'})).toBeNull();
+    expect(await service.verifyInspectionPhoto({...input, uploadReceipt: 'a'.repeat(64)})).toBeNull();
+    expect(resource).not.toHaveBeenCalled();
+    expect(await service.verifyInspectionPhoto(input)).toBe(url);
+    expect(resource).toHaveBeenCalledWith(input.publicId, { resource_type:'image', type:'upload', timeout:1500 });
+  });
+  it('fails closed when asset is unavailable or its URL is outside the configured Cloudinary account', async () => {
+    const resource = vi.fn().mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce({public_id:input.publicId,resource_type:'image',type:'upload',secure_url:url.replace('/handygo/','/other/')});
+    const service = new CloudinaryService({ api:{resource} } as any, config as any);
+    expect(await service.verifyInspectionPhoto(input)).toBeNull();
+    expect(await service.verifyInspectionPhoto(input)).toBeNull();
   });
 });

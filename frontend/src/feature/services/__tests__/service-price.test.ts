@@ -530,6 +530,21 @@ describe("service-price utilities", () => {
       expect(rangeParsed.isPriceRangeError).toBe(true);
     });
 
+    it("maps 400 INVALID_INSPECTION_FEE to inspectionFee inline error", () => {
+      const feeErr = new HttpError({
+        status: 400,
+        payload: {
+          code: "INVALID_INSPECTION_FEE",
+          message: "Phí khảo sát không hợp lệ",
+        },
+      });
+      const feeParsed = extractServiceApiError(feeErr, "Fallback");
+      expect(feeParsed.fieldErrors.inspectionFee).toBe(
+        "Phí khảo sát không hợp lệ",
+      );
+      expect(feeParsed.shouldRefresh).toBe(false);
+    });
+
     it("detects baseline changes accurately via hasServiceBaselineChanged", () => {
       expect(
         hasServiceBaselineChanged(configuredService, {
@@ -637,5 +652,45 @@ describe("service-price utilities", () => {
       expect(changed.url).toBe("https://cdn.example.com/b.png");
       expect(upload).toHaveBeenCalledTimes(2);
     });
+  });
+});
+
+describe("HG-111 inspection fee", () => {
+  const form = {
+    name: configuredService.name, categoryId: configuredService.categoryId,
+    description: configuredService.description ?? "", iconUrl: configuredService.iconUrl,
+    isActive: true, basePriceMinInput: "150000", basePriceMaxInput: "450000",
+  };
+
+  it.each(["0", "50000", "9999999999"])("creates numeric fee %s", (fee) => {
+    const result = validateAndBuildCreateServiceBody({ ...form, inspectionFeeInput: fee });
+    expect(result).toMatchObject({ success: true, body: { inspectionFee: Number(fee) } });
+  });
+  it.each(["-1", "1.5", "50,000", "10000000000", "abc"])("rejects invalid fee %s", (fee) => {
+    expect(validateAndBuildCreateServiceBody({ ...form, inspectionFeeInput: fee })).toMatchObject({
+      success: false, fieldErrors: { inspectionFee: expect.any(String) },
+    });
+  });
+  it("omits absent fee and leaves unchanged zero out of PATCH", () => {
+    const create = validateAndBuildCreateServiceBody({ ...form, inspectionFeeInput: "" });
+    expect(create.success && create.body).not.toHaveProperty("inspectionFee");
+    const edit = validateAndBuildEditServiceBody({ ...form, service: { ...configuredService, inspectionFee: "0" }, inspectionFeeInput: "00" });
+    expect(edit).toEqual({ success: true, hasChanges: false, body: {} });
+  });
+  it("sets zero from legacy; blocks clearing configured fee because API does not accept null", () => {
+    expect(validateAndBuildEditServiceBody({ ...form, service: configuredService, inspectionFeeInput: "0" }))
+      .toEqual({ success: true, hasChanges: true, body: { inspectionFee: 0 } });
+    expect(validateAndBuildEditServiceBody({ ...form, service: { ...configuredService, inspectionFee: "50000" }, inspectionFeeInput: "" }))
+      .toMatchObject({ success: false, fieldErrors: { inspectionFee: expect.any(String) } });
+  });
+  it("recognizes server fee change and merges untouched fee without overwriting it", () => {
+    const previousBaseline = { ...configuredService, inspectionFee: "0" };
+    const latestService = { ...configuredService, inspectionFee: "70000" };
+    expect(hasServiceBaselineChanged(previousBaseline, latestService)).toBe(true);
+    const merged = resolveConflictBaselineState({ previousBaseline, latestService, currentForm: { ...form, inspectionFeeInput: "0" } });
+    expect(merged.dirtyFields.inspectionFee).toBe(false);
+    expect(merged.nextForm.inspectionFeeInput).toBe("70000");
+    const dirty = resolveConflictBaselineState({ previousBaseline, latestService, currentForm: { ...form, inspectionFeeInput: "50000" } });
+    expect(dirty.nextForm.inspectionFeeInput).toBe("50000");
   });
 });

@@ -28,10 +28,10 @@ import {
   BidEligibilityResponseDto,
 } from './dto/bid-eligibility.dto.js';
 import { WorkerProfileEnricherService } from './services/worker-profile-enricher.service.js';
-import { RequestEligibilityVerifierService } from './services/request-eligibility-verifier.service.js';
+import { RequestEligibilityVerifierService, resolveMinimumAllowedPrice } from './services/request-eligibility-verifier.service.js';
 import { ConfigService } from '@app/config';
 import { isTrustedGateway } from '../common/utils/security.util.js';
-import { AppException, EVENT_PATTERNS, isWholeVndAmount, LEGACY_MINIMUM_BID, OutboxPublisherService } from '@app/common';
+import { AppException, EVENT_PATTERNS, isWholeVndAmount, OutboxPublisherService } from '@app/common';
 import { SseEventBridgeService } from '../sse/sse-event-bridge.service.js';
 import type { Bid, BidRevision, Prisma } from '@prisma/bidding-client';
 
@@ -128,11 +128,7 @@ export class BidsService {
     const eligibility = await this.requestEligibilityVerifier.verifyEligibility(
       serviceRequestId, workerId, revision,
     );
-    const snapshot = eligibility.minimumBidPriceSnapshot;
-    if (snapshot !== null && !isWholeVndAmount(snapshot)) {
-      throw new ServiceUnavailableException('Không thể xác minh giá báo tối thiểu từ dịch vụ Order.');
-    }
-    const minimumAllowedPrice = snapshot ?? LEGACY_MINIMUM_BID;
+    const minimumAllowedPrice = resolveMinimumAllowedPrice(eligibility);
     if (amount < minimumAllowedPrice) {
       throw new AppException(
         HttpStatus.BAD_REQUEST,

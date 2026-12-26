@@ -108,7 +108,7 @@ pnpm run lint
 | | `HttpExceptionFilter` | **Global Exception Filter & Detailed Error Logger.** Catches all exceptions, formats standardized JSON error responses, logs full 5xx/4xx error context with method, URL, message & stack traces, and injects error details into `pino-http`. |
 | | `OutboxPublisherService`<br>`OutboxRepository` | **Reliable Transactional Outbox Pattern.** Persists domain events into the database within the same transaction and asynchronously dispatches to RabbitMQ with DLQ & retry support. |
 | | `renderEmailTemplate(template, vars)` | **HTML Email Template Renderer.** Injects dynamic placeholders `{{variable}}` into branded HANDY GO responsive HTML email layouts. |
-| | `EVENT_PATTERNS` | **Standardized Domain Event Constants.** E.g., `EVENT_PATTERNS.USER_REGISTERED` (eventVersion: 3, unified payload containing `roles: ["Customer", "Worker"]`). |
+| | `EVENT_PATTERNS` | **Standardized Domain Event Constants.** E.g., `EVENT_PATTERNS.USER_REGISTERED` (eventVersion: 3, unified payload containing `roles: ["Customer", "Worker"]`). HG-111: `EVENT_PATTERNS.ORDER_INSPECTION_REMINDER` v1 from the Order deadline scheduler; reportId, participants and decisionDeadlineAt are emitted atomically with the persisted reminder marker. |
 | | `ApiResponseEnvelope`<br>`ApiResponseDto`<br>`buildSuccessResponse(data, message, statusCode)` | **Standardized API Response Envelope Engine.** Wraps all HTTP responses across microservices in `{ statusCode: 200, message: '...', data: T }` structure. |
 | **`@app/auth`**<br>`libs/auth/src/` | `@Public()` | Disables default JWT authentication guard for open endpoints (e.g., login, register, health). |
 | | `@RequirePermissions(...)` | Enforces declarative RBAC permission codes on routes. E.g., `@RequirePermissions(StandardPermissions.AUTH_ME)`. |
@@ -120,10 +120,14 @@ pnpm run lint
 | **`@app/database`**<br>`libs/database/src/` | `AuthPrismaService` | Prisma client connected to `auth_db` with connection pooling. |
 | | `UserTrustPrismaService` | Prisma client connected to `user_trust_db` with connection pooling. |
 | **`@app/config`**<br>`libs/config/src/` | `ConfigModule.forRoot(...)`<br>`ConfigService` | Strongly-typed environment variables, port definitions, secrets (`isProduction`, `nodeEnv`, `cloudinaryVideoChunkSizeMb`, etc.), and required key validation. |
-| **`@app/rabbitmq`**<br>`libs/rabbitmq/src/` | `RabbitMQService` | RabbitMQ event broadcasting and RPC request-reply communications. |
+| **`@app/rabbitmq`**<br>`libs/rabbitmq/src/` | `RabbitMQService`, `connectRabbitMQ(app, queue, prefetchCount?)` | RabbitMQ events and RPC. In service bootstrap use `connectRabbitMQ(app, RABBITMQ_QUEUES.ORDER, 10)` to share the transport TCP connection with a dedicated confirm publisher channel. `emit` preserves the Nest pattern/data envelope, persistent delivery and broker confirms with a 5s timeout; disconnected transports reject without opening a second connection. `isConnected()` exposes transport readiness. RPC/standalone clients keep their existing ClientProxy behavior. Consumer-only services such as Tracking keep `createRabbitMQOptions` directly. |
 | **`@app/redis`**<br>`libs/redis/src/` | `RedisService` | Redis cache access: best-effort `get`, `set`, `del`, `expire`; strict error-propagating `getStrict`, `setStrict`, `delStrict`, `incrStrict`, `publishStrict`; reconnect hook `onReconnect(listener)` with `{ isInitialConnect }` distinction. |
 | **`@app/logger`**<br>`libs/logger/src/` | `LoggerModule.forRoot(name)` | High-performance Pino structured JSON logging module. |
 | **`@app/cloudinary`**<br>`libs/cloudinary/src/` | `CloudinaryModule`<br>`CloudinaryService` | **Cloudinary Media Storage Integration.** Streaming image upload (`uploadImage`) and signed direct big-video chunk upload initialization (`createVideoUploadSignature`). |
+| `@app/cloudinary` | `CloudinaryService.verifyInspectionPhoto({publicId, ownerId, uploadReceipt})` | Verifies exact image receipt ownership then resolves the existing public provider URL; returns null for invalid or unavailable media. Used by Order T04. |
+| `@app/common` | `EVENT_PATTERNS.ORDER_INSPECTION_REPORTED` | Transactional report-submitted event carrying report ID, participant IDs and decision deadline. Use via Order outbox; no financial entitlement. |
+| `@app/common` | `EVENT_PATTERNS.ORDER_INSPECTION_RESOLUTION_UPDATED` | Appeal outcome with unchanged resolution ID; Payment re-verifies current disposition before adjustment. |
+| `@app/common` | `EVENT_PATTERNS.ORDER_INSPECTION_DECIDED` | A/B decision event written with inspection and extra-cost updates in Order outbox. Extra payment success now includes additive attemptId. |
 
 ---
 
@@ -131,6 +135,17 @@ pnpm run lint
 
 | File Path | Function / Class | Purpose & Usage Contract |
 | :--- | :--- | :--- |
+| `apps/payment-service/src/order-events/inspection-resolution.service.ts` | `InspectionResolutionService.record/processDue/reserveVerified`, `allocateInspectionRefund` | Durable inspection cancellation intent, Order verification outside lock, reserve exact funded refund, appeal adjustment with same ID; reuse RefundsService reconciler; T08 schedules fee-only settlement after verified refund/appeal gate. |
+| `apps/payment-service/src/common/clients/order-eligibility.client.ts` | `getInspectionResolution(orderId)` | Validate Order resolution UUIDs, fee, appeal timestamps, authoritative status before financial mutation. |
+| `apps/order-service/src/internal/internal-order.service.ts` | `getInspectionResolution(orderId)` | Internal Order outcome GET with committed resolution ID, disposition, immutable fee, appeal deadline/open state and resolution time; Payment must verify before reserving/refunding/settling. |
+| `apps/order-service/src/orders/workers/inspection-deadline-scheduler.service.ts` | `InspectionDeadlineSchedulerService.scan(now)` | Polls durable report deadlines every 15s; calls OrdersService.expireInspection under Order lock; no debit/credit. |
+| `apps/order-service/src/common/utils/inspection-decision.ts` | `inspectionExtraDecisionId(order, report, extra)`, `inspectionCanStart(order, report)` | Shared Order-owned eligibility checks for approved prestart linked charge and repair start. No external state or DB calls. |
+| `apps/catalog-service/src/services/services.service.ts`<br>`apps/catalog-service/src/services/dashboard-services.controller.ts` | `ServicesService.getServicePricing(id)` | Fetches current Catalog pricing directly from the database. Internal consumers call `GET /api/v1/internal/services/:id/pricing` with the internal service secret. `data.inspectionFee` is a whole-VND string or null, with `"0"` distinct from null. |
+| `apps/order-service/src/service-requests/services/catalog-pricing.client.ts` | `CatalogPricingClient.getInspectionPricing(request)` | Resolves the current Catalog inspection fee and the effective floor for an Inspection-enabled request. Call with the published request's Catalog service ID and frozen base floor. Missing or invalid pricing fails closed. Import `CatalogPricingModule` to inject the client. |
+| `apps/bidding-service/src/bids/services/request-eligibility-verifier.service.ts` | `resolveMinimumAllowedPrice(eligibility)` | Validates the Order bidding eligibility price fields, including the consistency of the effective floor for an Inspection-enabled request. Used by both submit and revise. |
+| `libs/common/src/events/order-tracking-payloads.ts` | `OrderCreatedPayload` | Order outbox contract consumed by Payment and Tracking. Inspection-enabled events add the immutable whole-VND `inspectionFeeSnapshot` string and `inspectionPolicyVersion`. Legacy payloads may omit both. |
+| `apps/order-service/src/common/utils/inspection-acknowledgement.ts` | `hasInspectionAcknowledgement(order)` | Checks that a stored acknowledgement has a timestamp, the Order's customer identity, and the Order's policy version. Used by acknowledgement replay and payment eligibility. |
+| `apps/payment-service/src/common/domain/inspection-terms.ts`<br>`apps/payment-service/src/common/clients/order-eligibility.client.ts` | `parseInspectionTerms(snapshot, policyVersion, agreedAmount)`<br>`OrderEligibilityClient.getEligibility(orderId)` | Validate the Order snapshot format before storing or checking Payment. The eligibility client also reads acknowledgement state for the open and debit paths. A zero fee is stored as `0n`. |
 | `apps/api-gateway/src/dev/dev-video-upload.controller.ts` | `DevVideoUploadController` | **Development Video Upload Tester.** Serves HTML/JS tester page at `GET /dev/video-upload` in non-production environments (`NODE_ENV !== 'production'`) for direct-to-Cloudinary chunked video upload testing. Throws `404` in production. |
 | `common/utils/client-ip.util.ts` | `resolveClientIp(config, req, fallbackIp)` | **IP Spoofing Prevention.** Only trusts `x-forwarded-for` when validated against `x-internal-secret` from the API Gateway. Falls back to socket IP. |
 | `common/utils/phone.util.ts` | `normalizeVietnamesePhone(rawPhone)` | **E.164 Vietnamese Mobile Phone Normalization.** Converts valid 10-digit mobile numbers (03, 05, 07, 08, 09) to `+84xxxxxxxxx`. Handles leading zeros (`840...`, `+840...`). Throws `BadRequestException` on invalid formats. |
@@ -326,3 +341,8 @@ The following route patterns are whitelisted at the Gateway and forwarded withou
 | `/docs` | GET | Swagger UI |
 
 > **Critical:** `POST/PUT/PATCH/DELETE` on `/api/v1/catalog` and `/api/v1/categories` are **protected**. Only `GET` is public.
+
+
+### Local broker connection pooling
+
+`docker-compose.amqproxy.yml` and `scripts/run-local-amqproxy.mjs` provide optional local AMQP channel pooling through the pinned official AMQProxy image. Run `node scripts/run-local-amqproxy.mjs config --quiet` then `node scripts/run-local-amqproxy.mjs up -d --no-build`; the helper preserves the running development stack’s Compose overrides, derives the private proxy URL without logging credentials, and retains the original TLS upstream for reruns. The proxy exposes no host port and does not change broker limits, vhost, exchange or queue ownership. Runtime verification must include broker connection counts, confirms and downstream consumers, not only HTTP liveness.

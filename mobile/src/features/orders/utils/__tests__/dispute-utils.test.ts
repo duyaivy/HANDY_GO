@@ -105,3 +105,18 @@ describe('dispute-utils', () => {
     expect(getDisputeErrorMessage(networkErr)).toContain('Không có kết nối mạng');
   });
 });
+
+it('allows only the customer to appeal a valid inspection cancellation before the exact deadline', () => {
+  const now = Date.parse('2026-12-24T00:00:00Z');
+  const order = {
+    status: 'cancelled' as const,
+    paymentState: 'partially_refunded' as const,
+    inspectionPolicyVersion: 'inspection-v1',
+    inspectionDisposition: 'valid_inspection_fee' as const,
+    inspectionAppealDeadlineAt: new Date(now + 1000).toISOString(),
+  };
+  expect(getDisputeEligibility(order, 'customer', now).canDispute).toBe(true);
+  expect(getDisputeEligibility(order, 'worker', now).canDispute).toBe(false);
+  expect(getDisputeEligibility(order, 'customer', now + 1000).canDispute).toBe(false);
+  expect(getDisputeEligibility({ ...order, inspectionAppealResolvedAt: new Date(now).toISOString() }, 'customer', now).canDispute).toBe(false);
+});

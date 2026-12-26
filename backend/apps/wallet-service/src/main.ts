@@ -1,6 +1,6 @@
-﻿import { WalletServiceModule } from './wallet-service.module.js';
+import { WalletServiceModule } from './wallet-service.module.js';
 import { bootstrapApplication } from '@app/common';
-import { createRabbitMQOptions } from '@app/rabbitmq';
+import { connectRabbitMQ } from '@app/rabbitmq';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { BigIntSerializerInterceptor } from './common/interceptors/bigint-serializer.interceptor.js';
 
@@ -17,6 +17,6 @@ await bootstrapApplication(WalletServiceModule, {
     SwaggerModule.setup('docs', app, SwaggerModule.createDocument(app, swaggerConfig));
   },
   connectMicroservices: (app) => {
-    app.connectMicroservice(createRabbitMQOptions('wallet-service-events'));
+    connectRabbitMQ(app, 'wallet-service-events');
   },
 });

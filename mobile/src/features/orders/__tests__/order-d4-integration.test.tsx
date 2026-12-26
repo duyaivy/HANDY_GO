@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderHook } from '@testing-library/react-native';
 import * as React from 'react';
 import CustomerBookingSelectAddressScreen from '@/app/customer/booking/select-address';
+import { resetOrderTestSession, setOrderTestSession } from '@/features/orders/__tests__/order-test-session';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@/lib/test-utils';
 import { DeviceLocationService } from '@/services/location/device-location';
 import { OrdersApi } from '../api/orders.api';
@@ -26,7 +27,12 @@ jest.mock('expo-router', () => ({
 // Mock Alert
 jest.spyOn(require('react-native').Alert, 'alert').mockImplementation(() => {});
 
+beforeEach(() => {
+  setOrderTestSession();
+});
+
 afterEach(() => {
+  void resetOrderTestSession();
   cleanup();
   jest.clearAllMocks();
   useBookingDraftStore.getState().resetDraft();
@@ -339,6 +345,7 @@ describe('d4 — Mobile P2 và Nghiệm thu toàn luồng (MOB-01 & MOB-02)', ()
     });
 
     it('supports worker jobs infinite query for proposals and active orders', async () => {
+      setOrderTestSession('Worker');
       const page1Props = Array.from({ length: 10 }, (_, i) => createMockProposal(`prop-${i + 1}`));
       const page2Props = Array.from({ length: 2 }, (_, i) => createMockProposal(`prop-p2-${i + 1}`));
 
@@ -370,7 +377,10 @@ describe('d4 — Mobile P2 và Nghiệm thu toàn luồng (MOB-01 & MOB-02)', ()
 
       const { result } = renderHook(() => useWorkerJobs(), { wrapper });
 
-      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      await waitFor(() => {
+        expect(result.current.isLoadingOrders).toBe(false);
+        expect(result.current.isLoadingProposals).toBe(false);
+      });
       expect(result.current.proposals).toHaveLength(10);
       expect(result.current.hasNextProposals).toBe(true);
       expect(OrdersApi.getMyWorkerProposals).toHaveBeenCalledWith(
@@ -518,9 +528,10 @@ describe('d4 — Mobile P2 và Nghiệm thu toàn luồng (MOB-01 & MOB-02)', ()
         expect(screen.getByText('GPS thiết bị: Đã định vị chính xác')).toBeOnTheScreen();
       });
 
-      // At this point, store still has old coords until user confirms
-      expect(useBookingDraftStore.getState().latitude).toBe(16.0748);
-      expect(useBookingDraftStore.getState().longitude).toBe(108.1499);
+      // A successful GPS selection is durable even before the next step.
+      expect(useBookingDraftStore.getState().latitude).toBe(10.7769);
+      expect(useBookingDraftStore.getState().longitude).toBe(106.7009);
+      expect(useBookingDraftStore.getState().addressVerified).toBe(true);
 
       // Press confirm
       const confirmBtn = screen.getByTestId('select-address-confirm-btn');
@@ -559,6 +570,7 @@ describe('d4 — Mobile P2 và Nghiệm thu toàn luồng (MOB-01 & MOB-02)', ()
       // Store MUST contain the newly selected coordinates (16.0820, 108.2200), NOT the old 16.0748
       expect(useBookingDraftStore.getState().latitude).toBe(16.0820);
       expect(useBookingDraftStore.getState().longitude).toBe(108.2200);
+      expect(useBookingDraftStore.getState().addressVerified).toBe(false);
       expect(useBookingDraftStore.getState().addressText).toBe('100 Nguyễn Văn Linh, Đà Nẵng');
       expect(mockPush).toHaveBeenCalledWith('/customer/booking/select-time');
     });
@@ -590,6 +602,7 @@ describe('d4 — Mobile P2 và Nghiệm thu toàn luồng (MOB-01 & MOB-02)', ()
       // Store has the selected coordinates (16.0900, 108.2500)
       expect(useBookingDraftStore.getState().latitude).toBe(16.0900);
       expect(useBookingDraftStore.getState().longitude).toBe(108.2500);
+      expect(useBookingDraftStore.getState().addressVerified).toBe(false);
       expect(useBookingDraftStore.getState().addressText).toBe('Số 10 Nguyễn Huệ, Huế');
       expect(mockPush).toHaveBeenCalledWith('/customer/booking/select-time');
     });

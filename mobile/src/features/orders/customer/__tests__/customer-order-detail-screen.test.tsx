@@ -3,6 +3,7 @@ import * as React from 'react';
 import { Alert, Linking } from 'react-native';
 import { CatalogApi } from '@/features/catalog/api/catalog.api';
 import { ChatApi } from '@/features/chat/chat-api';
+import { resetOrderTestSession, setOrderTestSession } from '@/features/orders/__tests__/order-test-session';
 import { PaymentApi } from '@/features/wallet/api/payment.api';
 import { WalletApi } from '@/features/wallet/api/wallet.api';
 import { queryClient } from '@/lib/api/query-client';
@@ -43,6 +44,7 @@ const initialAuthState = useAuthStore.getState();
 const testPayment = { id: 'payment-1', orderId: 'ord-test-001', amount: '450000', method: 'point', status: 'pending' };
 
 beforeEach(() => {
+  setOrderTestSession('Customer', 'cust-1');
   // Keep fallback lookups deterministic; unit tests must not contact the configured backend.
   jest.spyOn(OrdersApi, 'getWorkerProfile').mockRejectedValue(new Error('Worker profile unavailable in this fixture'));
   jest.spyOn(OrdersApi, 'getBidDetail').mockRejectedValue(new Error('Bid unavailable in this fixture'));
@@ -64,11 +66,11 @@ beforeEach(() => {
   jest.spyOn(ReviewsApi, 'getOrderReview').mockResolvedValue(null);
 });
 
-afterEach(() => {
-  jest.useRealTimers();
+afterEach(async () => {
   cleanup();
   queryClient.clear();
-  useAuthStore.setState(initialAuthState, true);
+  jest.useRealTimers();
+  await resetOrderTestSession();
   jest.restoreAllMocks();
   jest.clearAllMocks();
 });
@@ -215,6 +217,7 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
     useAuthStore.setState({
       ...initialAuthState,
       isAuthenticated: true,
+      isHydrated: true,
       user: { id: 'cust-1', fullName: 'Khách Hàng', role: 'Customer', roles: ['Customer'] } as any,
       activeMode: 'Customer',
     });
@@ -508,6 +511,64 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
     });
 
     expect(cancelOrderSpy).toHaveBeenCalledWith('ord-test-001', 'Khách hàng yêu cầu hủy đơn');
+  });
+
+  it.each(['50000', '0', null])('shows the agreed inspection fee %s before opening upfront checkout', async (fee) => {
+    jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
+      data: { ...baseOrder, status: 'confirmed', paymentFlow: 'upfront_escrow', inspectionPolicyVersion: fee == null ? null : 'inspection-v1', inspectionFeeSnapshot: fee },
+      statusCode: 200,
+      message: 'OK',
+    } as any);
+    jest.mocked(PaymentApi.getPaymentByOrder).mockResolvedValue({ data: testPayment, statusCode: 200, message: 'OK' } as any);
+    render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
+    expect(await screen.findByTestId('customer-pay-upfront-btn')).toBeOnTheScreen();
+    expect(screen.queryByTestId('order-payment-modal')).toBeNull();
+    if (fee == null) {
+      expect(screen.queryByTestId('inspection-payment-notice')).toBeNull();
+    }
+    else {
+      expect(screen.getByTestId('inspection-payment-notice')).toHaveTextContent(fee === '0' ? /Khảo sát miễn phí/ : /Phí khảo sát: 50\.000 đ/);
+      expect(screen.getByTestId('inspection-payment-notice')).toHaveTextContent(/đã bao gồm trong tổng thanh toán/);
+    }
+  });
+
+  it('warns about the immutable fee and confirms the current report when cancelling after inspection', async () => {
+    const inspectionOrder = {
+      ...baseOrder,
+      status: 'confirmed',
+      paymentState: 'paid',
+      paymentFlow: 'upfront_escrow',
+      inspectionPolicyVersion: 'inspection-v1',
+      inspectionFeeSnapshot: '50000',
+      inspection: {
+        reportId: 'report-1',
+        actualCondition: 'Needs repair',
+        recommendation: 'retain_price',
+        submittedAt: new Date().toISOString(),
+        decisionDeadlineAt: new Date(Date.now() + 1800000).toISOString(),
+        photos: [],
+        extraCostId: null,
+        decision: 'accept_original',
+        decisionId: 'decision-1',
+        decidedAt: new Date().toISOString(),
+      },
+      canStartRepair: true,
+    };
+    jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({ data: inspectionOrder, statusCode: 200, message: 'OK' } as any);
+    const cancelSpy = jest.spyOn(OrdersApi, 'cancelOrder').mockResolvedValue({ data: { ...inspectionOrder, status: 'cancelled' }, statusCode: 200, message: 'OK' } as any);
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
+    expect(await screen.findByText('Needs repair')).toBeOnTheScreen();
+    alert.mockClear();
+    fireEvent.press(screen.getByTestId('customer-cancel-order-btn'));
+    const dialog = alert.mock.calls.find(call => call[0] === 'Hủy đơn hàng');
+    expect(dialog?.[1]).toContain('Hủy sau khảo sát sẽ giữ phí');
+    expect(dialog?.[1]).toMatch(/50[.,]000/);
+    expect(cancelSpy).not.toHaveBeenCalled();
+    await act(async () => {
+      await dialog?.[2]?.find(button => button.text === 'Xác nhận hủy')?.onPress?.();
+    });
+    expect(cancelSpy).toHaveBeenCalledWith('ord-test-001', 'Khách hàng yêu cầu hủy đơn', 'report-1');
   });
 
   it('renders cancelled order banner with reason and cancelled timestamp', async () => {
@@ -1198,11 +1259,13 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
     });
 
     it('P2-03: hides warranty dispute button automatically when clock crosses 168h boundary', async () => {
+      // Use the real notification clock; switching timer implementations can strand
+      // pending React Query notifications in the following tests.
       const completedOrder = {
         ...baseOrder,
         status: 'completed',
         paymentState: 'paid',
-        completedAt: new Date(Date.now() - (7 * 24 * 60 * 60 * 1000 - 800)).toISOString(),
+        completedAt: new Date(Date.now() - (7 * 24 * 60 * 60 * 1000 - 4000)).toISOString(),
       };
 
       jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
@@ -1213,13 +1276,13 @@ describe('customerOrderDetailScreen redesign (TASK-08)', () => {
 
       render(<CustomerOrderDetailScreen orderId="ord-test-001" />);
 
-      expect(await screen.findByTestId('customer-open-dispute-btn')).toBeOnTheScreen();
+      expect(await screen.findByTestId('customer-open-dispute-btn', {}, { timeout: 3000 })).toBeOnTheScreen();
 
       await waitFor(() => {
         expect(screen.queryByTestId('customer-open-dispute-btn')).toBeNull();
         expect(screen.getByTestId('customer-dispute-expired-note')).toBeOnTheScreen();
-      }, { timeout: 3000 });
-    });
+      }, { timeout: 6000 });
+    }, 12000);
 
     it('P2-05 & P2-06: does not let stale succeeded payment override refunded order, refetches payment on refresh, and separates non-dispute refund from dispute card', async () => {
       const completedYesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();

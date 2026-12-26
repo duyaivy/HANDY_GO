@@ -1,15 +1,17 @@
 import type { ServiceResponseDto } from '@/features/catalog/types';
 import { useRouter } from 'expo-router';
 import * as React from 'react';
-import { Pressable, ScrollView, View } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { withUniwind } from 'uniwind';
 import { Button } from '@/components/ui/button';
 import { MapPinIcon, SparklesIcon } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { RouteNames } from '@/constants/route-names';
-import { usePopularServices } from '@/features/catalog/hooks/use-services';
-import { useBookingDraftStore } from '@/features/orders/stores/use-booking-draft-store';
+import { CatalogStatus } from '@/features/catalog/components/catalog-status';
+import { useCatalog } from '@/features/catalog/hooks/use-catalog';
+import { startCatalogBooking } from '@/features/catalog/start-catalog-booking';
+import { ContinueBooking } from '@/features/orders/customer/components/continue-booking';
 import { useAppModeSwitch } from '@/features/profile/hooks/use-app-mode-switch';
 import { useAuthStore } from '@/stores/use-auth-store';
 import {
@@ -35,14 +37,8 @@ export function CustomerHomeScreen() {
   const user = useAuthStore.use.user();
   const isAuthenticated = useAuthStore.use.isAuthenticated();
 
-  const {
-    data: servicesData,
-    isLoading: servicesLoading,
-    isError: servicesError,
-    refetch: refetchServices,
-  } = usePopularServices(8);
-
-  const services = React.useMemo(() => servicesData?.data ?? [], [servicesData?.data]);
+  const catalog = useCatalog();
+  const services = React.useMemo(() => catalog.data?.services.slice(0, 8) ?? [], [catalog.data?.services]);
   const displayName = React.useMemo(
     () => (user as any)?.fullName || user?.email?.split('@')[0] || 'Khách hàng',
     [user],
@@ -68,32 +64,9 @@ export function CustomerHomeScreen() {
     router.push('/customer/category' as never);
   }, [router]);
 
-  const handleServiceSelect = React.useCallback(
-    (serviceId: string, service?: ServiceResponseDto) => {
-      const targetId = serviceId || service?.id || 'srv-01';
-      const targetName = service?.name || 'Sửa ống nước';
-      const categoryId = service?.categoryId;
-      const categoryName = service?.category?.name;
-
-      useBookingDraftStore.getState().startBookingForService(targetId, targetName, {
-        categoryId,
-        categoryName,
-        serviceSuggestionGroups: service?.suggestionGroups ?? null,
-        categorySuggestionGroups: service?.category?.suggestionGroups ?? null,
-      });
-
-      router.push({
-        pathname: RouteNames.CUSTOMER_BOOKING,
-        params: {
-          serviceId: targetId,
-          serviceName: targetName,
-          ...(categoryId ? { categoryId } : {}),
-          ...(categoryName ? { categoryName } : {}),
-        },
-      } as any);
-    },
-    [router],
-  );
+  const handleServiceSelect = React.useCallback((_: string, service: ServiceResponseDto) => {
+    startCatalogBooking(router, service);
+  }, [router]);
 
   const handleSwitchToWorker = () => {
     switchToMode('Worker');
@@ -113,6 +86,7 @@ export function CustomerHomeScreen() {
         style={{ flex: 1 }}
         contentContainerStyle={SCROLL_CONTENT_STYLE}
         showsVerticalScrollIndicator={false}
+        refreshControl={<RefreshControl refreshing={catalog.isRefreshing} onRefresh={catalog.refresh} />}
         testID="home-customer-screen"
       >
         {/* Top Location & Role Switcher Bar */}
@@ -174,6 +148,7 @@ export function CustomerHomeScreen() {
 
         {/* Header (Ảnh 9) */}
         <HomeHeader displayName={displayName} />
+        <ContinueBooking />
 
         {/* Hero Banner with Search */}
         <HeroBanner onSearch={handleSearch} />
@@ -181,14 +156,17 @@ export function CustomerHomeScreen() {
         {/* AI Diagnosis Banner */}
         <AiDiagnosisBanner />
 
+        {catalog.data && (
+          <CatalogStatus isRefreshing={catalog.isRefreshing} isUsingSavedData={catalog.isUsingSavedData} onRetry={catalog.refresh} />
+        )}
         {/* Popular Services Section */}
         <PopularServicesSection
           services={services}
-          isLoading={servicesLoading}
-          isError={servicesError}
+          isLoading={catalog.isLoading}
+          isError={catalog.isUnavailable}
           onSelectService={handleServiceSelect}
           onViewAll={handleViewAllServices}
-          onRetry={refetchServices}
+          onRetry={catalog.refresh}
         />
 
         {/* Promo Event Banner */}

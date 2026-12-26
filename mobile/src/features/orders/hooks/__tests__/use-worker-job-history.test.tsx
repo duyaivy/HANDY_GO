@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderHook, waitFor } from '@testing-library/react-native';
 import * as React from 'react';
+import { resetOrderTestSession, setOrderTestSession } from '@/features/orders/__tests__/order-test-session';
 import { OrdersApi } from '../../api/orders.api';
 import { useWorkerJobHistory } from '../use-worker-job-history';
 
@@ -29,7 +30,13 @@ function createWrapper() {
 
 describe('useWorkerJobHistory', () => {
   beforeEach(() => {
+    setOrderTestSession('Worker');
     jest.clearAllMocks();
+  });
+
+  afterEach(() => {
+    void resetOrderTestSession();
+    void resetOrderTestSession();
   });
 
   it('queries strictly status=cancelled (without disputed) on "cancelled" tab (HG-72 P2)', async () => {

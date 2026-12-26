@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { type ExecutionContext, ValidationPipe } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { PermissionsGuard, StandardPermissions } from '@app/auth';
 import { Prisma } from '@prisma/catalog-client';
 import { CategoriesService } from '../categories/categories.service.js';
+import { CreateServiceDto } from './dto/create-service.dto.js';
+import { UpdateServiceDto } from './dto/update-service.dto.js';
+import { ServicesController } from './services.controller.js';
 import { ServicesService } from './services.service.js';
 import { SUGGESTION_GROUPS_SWAGGER_EXAMPLE } from '../common/dto/suggestion-group.dto.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
@@ -87,7 +93,7 @@ for (const kind of ['categories', 'services'] as const) {
           totalPages: 2,
         });
         expect(redis.set).toHaveBeenCalledWith(
-          expect.stringContaining(`catalog:${kind}:list:v3:`),
+          expect.stringContaining(`catalog:${kind}:list:`),
           result,
           300,
         );
@@ -142,7 +148,7 @@ for (const kind of ['categories', 'services'] as const) {
   });
 }
 
-describe('ServicesService suggestionGroups & cache behavior', () => {
+describe('ServicesService writes and reads', () => {
   let servicesService: ServicesService;
   let prisma: any;
   let outboxPublisher: any;
@@ -163,6 +169,7 @@ describe('ServicesService suggestionGroups & cache behavior', () => {
     iconUrl: null,
     suggestionGroups: SUGGESTION_GROUPS_SWAGGER_EXAMPLE,
     isActive: true,
+    inspectionFee: null,
     createdAt: new Date('2026-10-01T00:00:00.000Z'),
     updatedAt: new Date('2026-10-01T00:00:00.000Z'),
     category: mockCategory,
@@ -204,6 +211,105 @@ describe('ServicesService suggestionGroups & cache behavior', () => {
     );
   });
 
+  const createInput = {
+    categoryId: mockCategory.id,
+    name: 'Sửa máy lạnh',
+    basePriceMin: 150000,
+    basePriceMax: 400000,
+  };
+
+  it.each([0, 50_000, 9_999_999_999])('persists and returns the fee %s on create and update', async (fee) => {
+    const row = { ...mockServiceRow, inspectionFee: new Prisma.Decimal(fee) };
+    prisma.service.create.mockResolvedValue(row);
+    prisma.service.update.mockResolvedValue(row);
+
+    expect(await servicesService.create({ ...createInput, inspectionFee: fee }))
+      .toMatchObject({ inspectionFee: String(fee) });
+    expect(prisma.service.create.mock.calls[0][0].data.inspectionFee).toBe(fee);
+
+    redis.delByPattern.mockClear();
+    expect(await servicesService.update(mockServiceRow.id, { inspectionFee: fee }))
+      .toMatchObject({ inspectionFee: String(fee) });
+    expect(prisma.service.update.mock.calls[0][0].data.inspectionFee).toBe(fee);
+    expect(redis.delByPattern).toHaveBeenCalledWith('catalog:service:*');
+    expect(redis.delByPattern).toHaveBeenCalledWith('catalog:services:*');
+  });
+
+  it('leaves the configured fee intact when an unrelated patch omits it', async () => {
+    const row = { ...mockServiceRow, inspectionFee: new Prisma.Decimal(50000) };
+    prisma.service.findUnique.mockResolvedValue(row);
+    prisma.service.update.mockResolvedValue(row);
+
+    expect(await servicesService.update(row.id, { description: 'New description' }))
+      .toMatchObject({ inspectionFee: '50000' });
+    expect(prisma.service.update.mock.calls[0][0].data).not.toHaveProperty('inspectionFee');
+  });
+
+  it.each([null, new Prisma.Decimal(0)])('rejects a fee update when the previous value %s has changed', async (previousFee) => {
+    const row = { ...mockServiceRow, inspectionFee: previousFee };
+    prisma.service.findUnique.mockResolvedValue(row);
+    prisma.service.update.mockRejectedValue(new Prisma.PrismaClientKnownRequestError(
+      'Record to update not found',
+      { code: 'P2025', clientVersion: 'test' },
+    ));
+
+    await expect(servicesService.update(row.id, { inspectionFee: 50000 }))
+      .rejects.toMatchObject({ status: 409 });
+    expect(prisma.service.update.mock.calls[0][0].where).toEqual({ id: row.id, inspectionFee: previousFee });
+    expect(prisma.outboxEvent.create).not.toHaveBeenCalled();
+    expect(redis.delByPattern).not.toHaveBeenCalled();
+  });
+
+  it.each([null, 0, 50000])('returns the same fee format for detail, list and uncached pricing (%s)', async (fee) => {
+    const row = { ...mockServiceRow, inspectionFee: fee === null ? null : new Prisma.Decimal(fee) };
+    const expectedFee = fee === null ? null : String(fee);
+    prisma.service.findUnique.mockResolvedValue(row);
+    prisma.service.findMany.mockResolvedValue([row]);
+    prisma.service.count = vi.fn().mockResolvedValue(1);
+
+    expect(await servicesService.findOne(row.id)).toMatchObject({ inspectionFee: expectedFee });
+    expect(await servicesService.findAll({})).toMatchObject({ data: [{ inspectionFee: expectedFee }] });
+    redis.get.mockClear();
+    expect(await servicesService.getServicePricing(row.id)).toMatchObject({ inspectionFee: expectedFee });
+    expect(redis.get).not.toHaveBeenCalled();
+    expect(prisma.service.findUnique).toHaveBeenLastCalledWith(expect.objectContaining({
+      select: expect.objectContaining({ inspectionFee: true }),
+    }));
+  });
+
+  it.each([-1, 0.001, 50000.5, 10_000_000_000, '50000', true, null])(
+    'rejects invalid fees at the HTTP and service boundaries (%s)',
+    async (fee) => {
+      const pipe = new ValidationPipe({ transform: true, whitelist: true });
+      const create = { ...createInput, inspectionFee: fee as number };
+      const patch = { inspectionFee: fee as number };
+      await expect(pipe.transform(create, { type: 'body', metatype: CreateServiceDto })).rejects.toMatchObject({ status: 400 });
+      await expect(pipe.transform(patch, { type: 'body', metatype: UpdateServiceDto })).rejects.toMatchObject({ status: 400 });
+      await expect(servicesService.create(create)).rejects.toMatchObject({ status: 400 });
+      await expect(servicesService.update(mockServiceRow.id, patch)).rejects.toMatchObject({ status: 400 });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['create', CreateServiceDto, StandardPermissions.CATALOG_CREATE, StandardPermissions.CATALOG_UPDATE],
+    ['update', UpdateServiceDto, StandardPermissions.CATALOG_UPDATE, StandardPermissions.CATALOG_CREATE],
+  ] as const)('%s requires the existing permission and accepts a zero fee', async (route, dto, required, other) => {
+    const guard = new PermissionsGuard(new Reflector());
+    const context = (permissions: string[]) => ({
+      getType: () => 'http',
+      getHandler: () => ServicesController.prototype[route],
+      getClass: () => ServicesController,
+      switchToHttp: () => ({ getRequest: () => ({ user: { permissions } }) }),
+    }) as unknown as ExecutionContext;
+    expect(() => guard.canActivate(context([other]))).toThrow();
+    expect(guard.canActivate(context([required]))).toBe(true);
+
+    const pipe = new ValidationPipe({ transform: true, whitelist: true });
+    const data = route === 'create' ? { ...createInput, inspectionFee: 0 } : { inspectionFee: 0 };
+    await expect(pipe.transform(data, { type: 'body', metatype: dto })).resolves.toMatchObject({ inspectionFee: 0 });
+  });
+
   it('persists suggestionGroups on create, includes category.suggestionGroups, and invalidates caches', async () => {
     const created = await servicesService.create({
       categoryId: mockCategory.id,
@@ -237,7 +343,7 @@ describe('ServicesService suggestionGroups & cache behavior', () => {
     expect(redis.delByPattern).toHaveBeenCalledWith('catalog:category:*');
   });
 
-  it('includes category.suggestionGroups on findOne and caches under catalog:service:v2:${id}', async () => {
+  it('includes category.suggestionGroups on findOne and caches the response', async () => {
     const found = await servicesService.findOne(mockServiceRow.id);
 
     expect(found).toEqual(mockServiceRow);
@@ -257,7 +363,7 @@ describe('ServicesService suggestionGroups & cache behavior', () => {
       },
     });
     expect(redis.set).toHaveBeenCalledWith(
-      `catalog:service:v2:${mockServiceRow.id}`,
+      expect.stringMatching(new RegExp(`^catalog:service:v\\d+:${mockServiceRow.id}$`)),
       mockServiceRow,
       3600,
     );

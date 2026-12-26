@@ -325,6 +325,38 @@ describe('PaymentOrdersController.payExtraCostWithPoints', () => {
 });
 
 describe('PaymentOrdersService.payExtraCostWithPoints', () => {
+  it('allows confirmed-order checkout only for an explicit inspection decision and matching reservation', async () => {
+    const h = buildExtraCostHarness({inspectionPolicyVersion:'inspection-v1', inspectionFeeSnapshot:0n});
+    const extraCostId = randomUUID();
+    const inspectionDecisionId = randomUUID();
+    const details = approvedExtraCost(extraCostId, {orderStatus:'confirmed',inspectionDecisionId});
+    h.orders.getExtraCost.mockResolvedValue(details);
+    h.orders.reserveExtraCostPayment.mockImplementation(async (_orderId, _extraCostId, attemptId) => ({
+      outcome:'reserved', extraCost: {...details, paymentState:'pending',activePaymentAttemptId:attemptId} as any,
+    }));
+    h.wallet.debitPayment.mockResolvedValue({outcome:'ok',status:200,data:{status:'completed'}});
+    await h.service.payExtraCostWithPoints(customerId,h.state.payment.id,extraCostId);
+    expect(h.wallet.debitPayment).toHaveBeenCalledTimes(1);
+    expect(h.state.outboxEvents).toContainEqual(expect.objectContaining({
+      eventType:'payment.extra_cost.succeeded',
+      payload:expect.objectContaining({extraCostId,attemptId:h.state.attempts[1].id}),
+    }));
+  });
+
+  it('never debits a confirmed order when the inspection decision is missing from read or reservation', async () => {
+    const h = buildExtraCostHarness({inspectionPolicyVersion:'inspection-v1', inspectionFeeSnapshot:0n});
+    const extraCostId = randomUUID();
+    h.orders.getExtraCost.mockResolvedValue(approvedExtraCost(extraCostId,{orderStatus:'confirmed'}));
+    await expect(h.service.payExtraCostWithPoints(customerId,h.state.payment.id,extraCostId)).rejects.toMatchObject({status:409});
+    expect(h.wallet.debitPayment).not.toHaveBeenCalled();
+    h.orders.getExtraCost.mockResolvedValue(approvedExtraCost(extraCostId,{orderStatus:'confirmed',inspectionDecisionId:randomUUID()}));
+    h.orders.reserveExtraCostPayment.mockImplementation(async (_orderId,_extraId,attemptId)=>({
+      outcome:'reserved',extraCost:approvedExtraCost(extraCostId,{orderStatus:'confirmed',paymentState:'pending',activePaymentAttemptId:attemptId}) as any,
+    }));
+    await expect(h.service.payExtraCostWithPoints(customerId,h.state.payment.id,extraCostId)).rejects.toMatchObject({status:409});
+    expect(h.wallet.debitPayment).not.toHaveBeenCalled();
+  });
+
   it('debits extra cost into ORDER_ESCROW (including HTTP fallback before RabbitMQ event), accumulates Payment & Settlement, recalculates fee/earning, and emits payment.extra_cost.succeeded', async () => {
     const h = buildExtraCostHarness({ commissionRatePercent: '12.50', platformFee: 43750n, workerEarning: 306250n });
     h.state.settlement.platformFee = 43750n;

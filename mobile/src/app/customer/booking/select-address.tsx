@@ -16,20 +16,25 @@ import { Button } from '@/components/ui/button';
 import { Screen } from '@/components/ui/screen';
 import { Text } from '@/components/ui/text';
 import { RouteNames } from '@/constants/route-names';
-import { useBookingDraftStore } from '@/features/orders/stores/use-booking-draft-store';
+import { flushBookingDraft, getBookingDraftScope, useBookingDraftStore } from '@/features/orders/stores/use-booking-draft-store';
+import { useConnectivity } from '@/lib/network/connectivity';
 import { DeviceLocationService } from '@/services/location/device-location';
 import { MapboxService } from '@/services/map/mapbox-service';
 
 export default function CustomerBookingSelectAddressRoute() {
   const router = useRouter();
-  const { addressText, latitude, longitude, setAddress } = useBookingDraftStore();
+  const { addressText, addressVerified, latitude, longitude, localDraftId, setAddress } = useBookingDraftStore();
+  const isOffline = useConnectivity(state => state.connected === false);
+  const scope = getBookingDraftScope();
+  const isCurrent = React.useCallback(() => scope === getBookingDraftScope()
+    && localDraftId === useBookingDraftStore.getState().localDraftId, [scope, localDraftId]);
   const mapRef = React.useRef<HandyMapRef>(null);
   const [currentAddress, setCurrentAddress] = React.useState(
     addressText || '',
   );
   const [currentCoords, setCurrentCoords] = React.useState<HandyCoordinates>({
-    latitude: latitude || 16.0748,
-    longitude: longitude || 108.1499,
+    latitude: latitude ?? 16.0748,
+    longitude: longitude ?? 108.1499,
   });
   const [isLocating, setIsLocating] = React.useState(false);
   const [gpsStatus, setGpsStatus] = React.useState<
@@ -62,6 +67,10 @@ export default function CustomerBookingSelectAddressRoute() {
   }, []);
 
   const fetchDeviceGpsLocation = React.useCallback(async (showFeedback = false) => {
+    if (isOffline) {
+      return;
+    }
+    const seq = forwardGeocodeSeqRef.current;
     if (showFeedback) {
       Keyboard.dismiss();
       isInputFocusedRef.current = false;
@@ -70,6 +79,9 @@ export default function CustomerBookingSelectAddressRoute() {
     setGpsStatus('locating');
     try {
       const result = await DeviceLocationService.getDeviceLocationResult();
+      if (!isCurrent() || seq !== forwardGeocodeSeqRef.current) {
+        return;
+      }
       if (result.status === 'gps_success' && result.coordinates) {
         // P1-03: Chỉ tự cập nhật vị trí GPS khi chưa có địa chỉ xác nhận trước đó,
         // hoặc khi người dùng chủ động bấm nút "Dùng vị trí hiện tại" (showFeedback = true).
@@ -82,6 +94,7 @@ export default function CustomerBookingSelectAddressRoute() {
           forwardGeocodeSeqRef.current += 1;
 
           setCurrentAddress(result.coordinates.addressText);
+          setAddress(result.coordinates.addressText, result.coordinates.latitude, result.coordinates.longitude);
           setCurrentCoords({ latitude: result.coordinates.latitude, longitude: result.coordinates.longitude });
           setGpsStatus('success');
           triggerProgrammaticMove({ latitude: result.coordinates.latitude, longitude: result.coordinates.longitude }, 16);
@@ -124,116 +137,96 @@ export default function CustomerBookingSelectAddressRoute() {
     finally {
       setIsLocating(false);
     }
-  }, [triggerProgrammaticMove]);
+  }, [isCurrent, isOffline, setAddress, triggerProgrammaticMove]);
 
-  const handleRegionChange = React.useCallback(
-    (coords: HandyCoordinates) => {
-      setCurrentCoords(coords);
-
-      // 1. Chỉ ẩn bàn phím nếu người dùng thực sự dùng ngón tay vuốt bản đồ,
-      // TUYỆT ĐỐI không ẩn bàn phím nếu do input đang focus hoặc do map programmatic move
-      if (!isInputFocusedRef.current && !isProgrammaticMovingRef.current) {
-        Keyboard.dismiss();
+  const verifyMapPin = React.useCallback(async ({ latitude, longitude }: HandyCoordinates) => {
+    if (isOffline) {
+      return;
+    }
+    const seq = ++reverseGeocodeSeqRef.current;
+    try {
+      const streetAddress = await MapboxService.reverseGeocode(latitude, longitude);
+      if (isCurrent() && seq === reverseGeocodeSeqRef.current && streetAddress
+        && !isInputFocusedRef.current && !isProgrammaticMovingRef.current) {
+        currentAddressRef.current = streetAddress;
+        setCurrentAddress(streetAddress);
+        setAddress(streetAddress, latitude, longitude);
       }
+    }
+    catch {
+      // The selected coordinates remain stored for the next verification attempt.
+    }
+  }, [isCurrent, isOffline, setAddress]);
 
-      // 2. Không reverse geocode đè lên input nếu người dùng đang chủ động gõ / focus hoặc map đang tự di chuyển
-      if (isInputFocusedRef.current || isProgrammaticMovingRef.current) {
-        return;
+  const handleRegionChange = React.useCallback((coords: HandyCoordinates) => {
+    const previous = currentCoordsRef.current;
+    setCurrentCoords(coords);
+    if (isInputFocusedRef.current || isProgrammaticMovingRef.current
+      || (Math.abs(coords.latitude - previous.latitude) < 0.000001
+        && Math.abs(coords.longitude - previous.longitude) < 0.000001)) {
+      return;
+    }
+    Keyboard.dismiss();
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+    }
+    if (forwardGeocodeTimerRef.current) {
+      clearTimeout(forwardGeocodeTimerRef.current);
+    }
+    ++forwardGeocodeSeqRef.current;
+    ++reverseGeocodeSeqRef.current;
+    useBookingDraftStore.setState({ addressText: currentAddressRef.current, ...coords, addressVerified: false });
+    if (!isOffline) {
+      debounceTimerRef.current = setTimeout(() => void verifyMapPin(coords), 500);
+    }
+  }, [isOffline, verifyMapPin]);
+
+  const verifyTypedAddress = React.useCallback(async (text: string) => {
+    if (isOffline || text.trim().length < 3) {
+      return;
+    }
+    const seq = ++forwardGeocodeSeqRef.current;
+    try {
+      const result = await MapboxService.forwardGeocode(text.trim(), currentCoordsRef.current);
+      if (isCurrent() && seq === forwardGeocodeSeqRef.current && result) {
+        const { latitude, longitude } = result;
+        setCurrentCoords({ latitude, longitude });
+        setAddress(text, latitude, longitude);
+        triggerProgrammaticMove({ latitude, longitude }, 16);
       }
+    }
+    catch {
+      // Keep the typed address available for the next verification attempt.
+    }
+  }, [isCurrent, isOffline, setAddress, triggerProgrammaticMove]);
 
-      // 3. Chỉ thực hiện reverse geocode khi người dùng chủ động kéo thả bản đồ bằng tay
-      if (debounceTimerRef.current) {
-        clearTimeout(debounceTimerRef.current);
-      }
+  const handleAddressInputChange = (text: string) => {
+    currentAddressRef.current = text;
+    setCurrentAddress(text);
+    setAddress(text);
+    ++reverseGeocodeSeqRef.current;
+    ++forwardGeocodeSeqRef.current;
+    if (forwardGeocodeTimerRef.current) {
+      clearTimeout(forwardGeocodeTimerRef.current);
+    }
+    if (!isOffline && text.trim().length >= 3) {
+      forwardGeocodeTimerRef.current = setTimeout(() => void verifyTypedAddress(text), 700);
+    }
+  };
 
-      const seq = ++reverseGeocodeSeqRef.current;
-      debounceTimerRef.current = setTimeout(async () => {
-        try {
-          const streetAddress = await MapboxService.reverseGeocode(coords.latitude, coords.longitude);
-          // P2-03: Kiểm tra seq ID để đảm bảo request về muộn không ghi đè lựa chọn mới hơn
-          if (
-            seq === reverseGeocodeSeqRef.current
-            && streetAddress
-            && !isInputFocusedRef.current
-            && !isProgrammaticMovingRef.current
-          ) {
-            setCurrentAddress(streetAddress);
-            setAddress(streetAddress, coords.latitude, coords.longitude);
-          }
-        }
-        catch {
-          // Giữ địa chỉ hiện tại nếu lỗi mạng
-        }
-      }, 500);
-    },
-    [setAddress],
-  );
-
-  const handleAddressInputChange = React.useCallback(
-    (text: string) => {
-      setCurrentAddress(text);
-
-      if (forwardGeocodeTimerRef.current) {
-        clearTimeout(forwardGeocodeTimerRef.current);
-      }
-
-      if (text.trim().length < 3) {
-        return;
-      }
-
-      const seq = ++forwardGeocodeSeqRef.current;
-      forwardGeocodeTimerRef.current = setTimeout(async () => {
-        try {
-          const result = await MapboxService.forwardGeocode(text, currentCoordsRef.current);
-          // P2-03: Kiểm tra seq ID để đảm bảo response về muộn không ghi đè lựa chọn mới hơn
-          if (seq === forwardGeocodeSeqRef.current && result) {
-            setCurrentCoords({ latitude: result.latitude, longitude: result.longitude });
-            setAddress(text, result.latitude, result.longitude);
-            triggerProgrammaticMove({ latitude: result.latitude, longitude: result.longitude }, 16);
-          }
-        }
-        catch {
-          // Giữ nguyên vị trí nếu lỗi mạng
-        }
-      }, 700);
-    },
-    [setAddress, triggerProgrammaticMove],
-  );
-
-  const handleAddressSubmitEditing = React.useCallback(async () => {
+  const handleAddressSubmitEditing = () => {
     Keyboard.dismiss();
     isInputFocusedRef.current = false;
     if (forwardGeocodeTimerRef.current) {
       clearTimeout(forwardGeocodeTimerRef.current);
     }
-    const trimmed = currentAddress.trim();
-    if (trimmed.length >= 3) {
-      const seq = ++forwardGeocodeSeqRef.current;
-      try {
-        const result = await MapboxService.forwardGeocode(trimmed, currentCoordsRef.current);
-        if (seq === forwardGeocodeSeqRef.current && result) {
-          setCurrentCoords({ latitude: result.latitude, longitude: result.longitude });
-          setAddress(trimmed, result.latitude, result.longitude);
-          triggerProgrammaticMove({ latitude: result.latitude, longitude: result.longitude }, 16);
-        }
-      }
-      catch {
-        // Safe fallback
-      }
-    }
-  }, [currentAddress, setAddress, triggerProgrammaticMove]);
-
-  const handleClearAddress = React.useCallback(() => {
-    if (forwardGeocodeTimerRef.current) {
-      clearTimeout(forwardGeocodeTimerRef.current);
-    }
-    reverseGeocodeSeqRef.current += 1;
-    forwardGeocodeSeqRef.current += 1;
-    setCurrentAddress('');
-  }, []);
+    void verifyTypedAddress(currentAddressRef.current);
+  };
 
   React.useEffect(() => {
     return () => {
+      ++forwardGeocodeSeqRef.current;
+      ++reverseGeocodeSeqRef.current;
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current);
       }
@@ -264,30 +257,26 @@ export default function CustomerBookingSelectAddressRoute() {
       return;
     }
 
-    if (
-      typeof currentCoords?.latitude !== 'number'
-      || typeof currentCoords?.longitude !== 'number'
-      || Number.isNaN(currentCoords.latitude)
-      || Number.isNaN(currentCoords.longitude)
-    ) {
-      Alert.alert(
-        'Chưa có vị trí',
-        'Vui lòng chọn vị trí hợp lệ trên bản đồ hoặc định vị GPS.',
-      );
-      return;
-    }
-
+    ++reverseGeocodeSeqRef.current;
     if (debounceTimerRef.current) {
       clearTimeout(debounceTimerRef.current);
     }
     if (forwardGeocodeTimerRef.current) {
       clearTimeout(forwardGeocodeTimerRef.current);
     }
-    if (programmaticMovingTimerRef.current) {
-      clearTimeout(programmaticMovingTimerRef.current);
+    if (!isCurrent()) {
+      return;
     }
-
-    setAddress(finalAddress, currentCoords.latitude, currentCoords.longitude);
+    const draft = useBookingDraftStore.getState();
+    if (!draft.addressVerified && !isOffline) {
+      if (draft.latitude !== null && draft.longitude !== null) {
+        void verifyMapPin({ latitude: draft.latitude, longitude: draft.longitude });
+      }
+      else {
+        void verifyTypedAddress(currentAddressRef.current);
+      }
+    }
+    flushBookingDraft();
     router.push(RouteNames.CUSTOMER_BOOKING_SELECT_TIME as any);
   };
 
@@ -337,6 +326,7 @@ export default function CustomerBookingSelectAddressRoute() {
 
         <Pressable
           testID="select-address-search-btn"
+          disabled={isOffline}
           onPress={handleSearchAnother}
           className="active:opacity-70"
           hitSlop={8}
@@ -478,6 +468,12 @@ export default function CustomerBookingSelectAddressRoute() {
             </View>
           </View>
 
+          {currentAddress.trim() && !addressVerified && (
+            <Text className="mb-2 text-xs text-amber-700 dark:text-amber-300">
+              {isOffline ? 'Địa chỉ đã lưu. Hãy xác minh khi có mạng.' : 'Địa chỉ cần được xác minh trước khi gửi.'}
+            </Text>
+          )}
+
           {/* Ô nhập địa chỉ chi tiết bằng tay */}
           <View className="relative mb-4">
             <TextInput
@@ -505,7 +501,7 @@ export default function CustomerBookingSelectAddressRoute() {
             {currentAddress.length > 0 && (
               <Pressable
                 testID="address-input-clear-btn"
-                onPress={handleClearAddress}
+                onPress={() => handleAddressInputChange('')}
                 hitSlop={8}
                 className="absolute top-3 right-3 size-6 items-center justify-center rounded-full bg-neutral-300 active:opacity-70 dark:bg-neutral-700"
               >

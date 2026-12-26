@@ -6,11 +6,15 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/order-client';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { CatalogPricingClient } from '../service-requests/services/catalog-pricing.client.js';
+import { inspectionExtraDecisionId } from '../common/utils/inspection-decision.js';
+import { hasInspectionAcknowledgement } from '../common/utils/inspection-acknowledgement.js';
 import { resolveSettlementHoldMs } from '../common/constants/order.constants.js';
 import {
   ORDER_ERROR_CODES,
   ORDER_ERROR_MESSAGES,
 } from '../common/constants/order-errors.js';
+import type { InspectionResolutionResponseDto } from './dto/inspection-resolution-response.dto.js';
 import type { BiddingEligibilityResponseDto } from './dto/bidding-eligibility-response.dto.js';
 import type {
   InternalOrderExtraCostResponseDto,
@@ -68,7 +72,29 @@ function parseSettlementClaimGeneration(claimId: string): number | null {
 
 @Injectable()
 export class InternalOrderService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly catalogPricing?: CatalogPricingClient,
+  ) {}
+
+  async getInspectionResolution(orderId: string): Promise<InspectionResolutionResponseDto> {
+    const order = await this.prisma.order.findUnique({ where: { id: orderId } });
+    if (!order) throw new NotFoundException('Order not found');
+    if (!order.inspectionPolicyVersion || !order.inspectionResolutionId || order.inspectionFeeSnapshot == null ||
+        !order.cancelledAt || !order.inspectionCancellationReason ||
+        (order.status !== 'cancelled' && order.status !== 'disputed') ||
+        (order.inspectionDisposition !== 'valid_inspection_fee' && order.inspectionDisposition !== 'no_inspection_fee')) {
+      throw new ConflictException('No committed inspection resolution');
+    }
+    return {
+      orderId, customerUserId: order.customerUserId, workerUserId: order.workerUserId,
+      decisionId: order.inspectionResolutionId, disposition: order.inspectionDisposition,
+      inspectionFeeSnapshot: order.inspectionFeeSnapshot.toString(), orderStatus: order.status,
+      appealDeadlineAt: order.inspectionAppealDeadlineAt?.toISOString() ?? null,
+      appealResolvedAt: order.inspectionAppealResolvedAt?.toISOString() ?? null,
+      cancelledAt: order.cancelledAt.toISOString(), cancellationReason: order.inspectionCancellationReason,
+    };
+  }
 
   private async lockOrderRow(
     tx: Prisma.TransactionClient,
@@ -154,6 +180,14 @@ export class InternalOrderService {
         'Khách hàng không thể tự gửi báo giá cho yêu cầu dịch vụ của chính mình';
     }
 
+    const snapshot = request.minimumBidPriceSnapshot == null ? null : Number(request.minimumBidPriceSnapshot);
+    // Revisions can still be eligible via Bidding's local deadline.
+    const mayRevise = (isStatusOpen || request.status === 'bidding_closed') &&
+      hasValidServiceId && workerId !== request.customerUserId;
+    const inspectionPricing = request.inspectionPolicyVersion != null && (isEligible || mayRevise)
+      ? await this.catalogPricing!.getInspectionPricing(request)
+      : null;
+
     return {
       serviceRequestId: request.id,
       eligible: isEligible,
@@ -162,10 +196,10 @@ export class InternalOrderService {
       requestStatus: request.status,
       biddingClosesAt: request.biddingClosesAt,
       serviceId: request.serviceId ?? undefined,
-      minimumBidPriceSnapshot:
-        request.minimumBidPriceSnapshot == null
-          ? null
-          : Number(request.minimumBidPriceSnapshot),
+      minimumBidPriceSnapshot: snapshot,
+      inspectionPolicyVersion: request.inspectionPolicyVersion ?? null,
+      inspectionFee: inspectionPricing?.inspectionFee ?? null,
+      minimumAllowedPrice: inspectionPricing?.minimumAllowedPrice ?? snapshot,
       customerUserId: request.customerUserId,
       reason,
     };
@@ -299,7 +333,10 @@ export class InternalOrderService {
       order.paymentState === 'unpaid' ||
       order.paymentState === 'pending' ||
       order.paymentState === 'failed';
-    const isEligibleForPayment = isStatusPayable && isPaymentStatePayable;
+    const requiresInspectionAcknowledgement = order.inspectionFeeSnapshot != null || order.inspectionPolicyVersion != null;
+    const inspectionAcknowledged = order.inspectionFeeSnapshot != null && hasInspectionAcknowledgement(order);
+    const isEligibleForPayment = isStatusPayable && isPaymentStatePayable &&
+      (!requiresInspectionAcknowledgement || inspectionAcknowledged);
 
     let paymentReason: string | undefined;
     if (!isStatusPayable) {
@@ -309,6 +346,8 @@ export class InternalOrderService {
           : `Order status is '${order.status}', upfront payment is only allowed in 'created' or 'confirmed'`;
     } else if (!isPaymentStatePayable) {
       paymentReason = `Order is already in '${order.paymentState}' payment state`;
+    } else if (requiresInspectionAcknowledgement && !inspectionAcknowledged) {
+      paymentReason = 'Inspection terms must be acknowledged before payment';
     }
 
     const agreedDec = toDecimal(order.agreedPrice);
@@ -340,6 +379,11 @@ export class InternalOrderService {
       completedAt,
       settlementEligibleAt,
       isEligibleForPayment,
+      ...(requiresInspectionAcknowledgement && {
+        inspectionFeeSnapshot: order.inspectionFeeSnapshot?.toString() ?? null,
+        inspectionPolicyVersion: order.inspectionPolicyVersion,
+        inspectionAcknowledged,
+      }),
       paymentReason,
       isEligibleForSettlement,
       hasOpenDispute,
@@ -367,8 +411,27 @@ export class InternalOrderService {
         });
       }
 
-      const evaluated = await this.evaluateOrderSettlementState(tx, order, now);
+      let evaluated = await this.evaluateOrderSettlementState(tx, order, now);
       const claimState = resolveSettlementClaimState(order);
+      if (dto.purpose === 'inspection' || dto.decisionId || order.inspectionResolutionId) {
+        const eligibleAt = order.inspectionAppealResolvedAt ?? order.inspectionAppealDeadlineAt;
+        const matches = dto.purpose === 'inspection' && order.inspectionResolutionId != null &&
+          dto.decisionId === order.inspectionResolutionId && order.inspectionPolicyVersion != null &&
+          order.inspectionDisposition === 'valid_inspection_fee' && order.inspectionFeeSnapshot != null &&
+          Number(order.inspectionFeeSnapshot) > 0;
+        const eligible = matches && order.status === 'cancelled' && eligibleAt != null && eligibleAt <= now &&
+          ['paid','partially_refunded'].includes(order.paymentState) && !evaluated.hasOpenDispute;
+        if (!matches || (!eligible && claimState !== 'none')) {
+          return {
+            outcome: 'denied' as const, orderId: order.id, status: order.status, paymentState: order.paymentState,
+            paymentFlow: evaluated.paymentFlow, hasOpenDispute: evaluated.hasOpenDispute,
+            denyCode: evaluated.hasOpenDispute ? 'DISPUTE_ACTIVE' as const : 'NOT_ELIGIBLE' as const,
+            settlementEligibleAt: eligibleAt, reason: 'Inspection claim must match a verified cancellation and appeal hold',
+          };
+        }
+        evaluated = { ...evaluated, isEligibleForSettlement: eligible, settlementEligibleAt: eligibleAt,
+          reason: eligible ? undefined : 'Inspection appeal or payment condition not satisfied' };
+      }
 
       if (claimState === 'settled') {
         return {
@@ -520,6 +583,9 @@ export class InternalOrderService {
       const currentGen = order.settlementClaimGeneration ?? 0;
 
       if (dto.settled) {
+        if (order.inspectionResolutionId && (claimState === 'none' || order.settlementClaimId !== dto.claimId)) {
+          return { outcome: 'claim_mismatch' as const, orderId: order.id, settlementClaimState: claimState };
+        }
         if (claimState === 'settled') {
           return {
             outcome: 'already_settled' as const,
@@ -651,7 +717,10 @@ export class InternalOrderService {
       });
     }
 
-    return this.formatInternalExtraCost(order, extraCost);
+    const report = order.inspectionPolicyVersion != null
+      ? await this.prisma.orderInspection.findUnique({ where: { orderId } }) : null;
+    const decisionId = inspectionExtraDecisionId(order, report, extraCost);
+    return this.formatInternalExtraCost(order, extraCost, decisionId);
   }
 
   /**
@@ -687,6 +756,9 @@ export class InternalOrderService {
         });
       }
 
+      const report = order.inspectionPolicyVersion != null
+        ? await tx.orderInspection.findUnique({ where: { orderId } }) : null;
+      const decisionId = inspectionExtraDecisionId(order, report, extraCost);
       if (extraCost.status !== 'approved') {
         throw new ConflictException({
           code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
@@ -696,22 +768,23 @@ export class InternalOrderService {
 
       if (extraCost.paymentState === 'paid') {
         return {
-          ...this.formatInternalExtraCost(order, extraCost),
+          ...this.formatInternalExtraCost(order, extraCost, decisionId),
           outcome: 'already_paid' as const,
         };
       }
 
-      if (order.status !== 'in_progress') {
+      if ((order.status !== 'in_progress' && !decisionId) ||
+          (report?.extraCostId === extraCostId && !decisionId)) {
         throw new ConflictException({
           code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
-          message: `Order status is '${order.status}'; extra costs can only be reserved while in_progress`,
+          message: `Order status is '${order.status}'; extra costs require in_progress or a matching approved inspection decision`,
         });
       }
 
       if (extraCost.paymentState === 'pending') {
         if (extraCost.activePaymentAttemptId === dto.attemptId) {
           return {
-            ...this.formatInternalExtraCost(order, extraCost),
+            ...this.formatInternalExtraCost(order, extraCost, decisionId),
             outcome: 'reserved' as const,
           };
         }
@@ -743,7 +816,7 @@ export class InternalOrderService {
       });
 
       return {
-        ...this.formatInternalExtraCost(order, updated),
+        ...this.formatInternalExtraCost(order, updated, decisionId),
         outcome: 'reserved' as const,
       };
     });
@@ -816,6 +889,7 @@ export class InternalOrderService {
       activePaymentAttemptId?: string | null;
       approvedAt?: Date | null;
     },
+    inspectionDecisionId?: string | null,
   ): InternalOrderExtraCostResponseDto {
     return {
       orderId: order.id,
@@ -833,6 +907,7 @@ export class InternalOrderService {
       paymentState: extraCost.paymentState,
       activePaymentAttemptId: extraCost.activePaymentAttemptId ?? null,
       approvedAt: extraCost.approvedAt ?? null,
+      ...(inspectionDecisionId ? { inspectionDecisionId } : {}),
     };
   }
 }
