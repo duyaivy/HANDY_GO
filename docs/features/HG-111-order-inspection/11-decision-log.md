@@ -23,3 +23,10 @@ Khi có quyết định mới, thêm một dòng với ID mới, ngày, bối c�
 | DL-12 | 2026-12-24 | Hủy và dispute inspection | BD-03/06 | Hủy trước báo cáo hoặc lỗi thợ không phí; khách hủy sau report hợp lệ giữ phí; thợ chuyển dispute; 24h khiếu nại sau hủy; freeze tiền khi bất định/dispute | APPROVED | BD-03/06, T06–T10 |
 
 | DL-13 | 2026-12-24 | Giải ngân phí khảo sát | Trả ngay hoặc chờ appeal | Hoàn phần còn lại khi đủ điều kiện, phí snapshot commission 0 giải ngân sau 24h hoặc Admin giải quyết dispute | APPROVED | BD-01, T07–T08 |
+
+
+## 2026-12-26 — Bổ sung từ chối sau đề xuất giữ giá
+
+Chủ dự án chốt trực tiếp trong phiên sửa demo: khách chọn thợ → thợ chấp nhận → khách thanh toán → thợ đến khảo sát → đề xuất giữ/tăng giá → khách quyết định tiếp tục hoặc từ chối và giữ phí khảo sát. Cần popup giải thích trước thanh toán.
+
+`reject_repair` được bổ sung cho `retain_price` chưa quyết định, cùng consent, report ID và disposition `valid_inspection_fee`. Không thay đổi fee snapshot, giải ngân/hoàn tiền, cửa sổ khiếu nại, quyền sở hữu hoặc khóa transaction. Sau khi đã accept_original, dùng luồng hủy hiện có. Fee null vẫn là hợp đồng cũ; không áp hồi tố lên đơn đã trả. Xem [báo cáo demo](15-demo-flow-audit.md).
