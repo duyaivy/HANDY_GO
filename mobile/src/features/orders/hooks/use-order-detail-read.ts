@@ -116,7 +116,14 @@ export function useOrderDetailRead(role: OrderReadRole, id: string, enabled: boo
     if (!order || denied) {
       throw new Error('Tải lại đơn trước khi thực hiện thao tác.');
     }
-    const current = await client.fetchQuery(orderOptions);
+    // Realtime refetches may cancel the screen query while an action awaits it.
+    // Verify through an unobserved query so screen refreshes cannot cancel it.
+    const current = await client.fetchQuery({
+      ...orderOptions,
+      queryKey: [...orderOptions.queryKey, 'action-verification'],
+      gcTime: 0,
+    });
+    client.setQueryData(orderOptions.queryKey, current);
     access.assertOnline();
     if (current.status !== order.status || current.paymentState !== order.paymentState || current.updatedAt !== order.updatedAt || inspectionActionVersion(current) !== inspectionActionVersion(order)) {
       throw new Error('Đơn đã thay đổi. Vui lòng kiểm tra và xác nhận lại.');

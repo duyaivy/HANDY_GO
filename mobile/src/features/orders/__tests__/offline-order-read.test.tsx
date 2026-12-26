@@ -9,6 +9,7 @@ import { OrdersApi } from '../api/orders.api';
 import { SavedOrderList } from '../components/saved-order-read';
 import { useCustomerOrderHistory } from '../hooks/use-customer-order-history';
 import { useCustomerOrderDetail } from '../hooks/use-customer-orders';
+import { useWorkerJobDetail } from '../hooks/use-worker-jobs';
 import { saveOrderDetail, saveOrderPage, setOrderReadAccount, useOrderReadStore } from '../stores/order-read-store';
 import { WorkerJobsScreen } from '../worker/screens/worker-jobs-screen';
 import { resetOrderTestSession, setOrderTestSession } from './order-test-session';
@@ -299,6 +300,41 @@ it('reconnects an inspection order, rejects a stale pre-report cancellation and 
   });
   expect(cancel).toHaveBeenCalledTimes(1);
   expect(cancel).toHaveBeenCalledWith(saved.id, 'Explicit cancellation', 'report-current');
+  unmount();
+  client.clear();
+});
+
+it('keeps worker start verification alive when realtime refreshes the screen query', async () => {
+  setOrderTestSession('Worker');
+  setOrderReadAccount('worker-1', 'worker');
+  useConnectivity.setState({ connected: true });
+  const saved = order('start-race', 'confirmed');
+  const get = jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue(response(saved));
+  jest.spyOn(OrdersApi, 'getStatusHistory').mockResolvedValue(response([]));
+  const start = jest.spyOn(OrdersApi, 'startOrder').mockResolvedValue(response({ ...saved, status: 'in_progress' }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const { result, unmount } = renderHook(() => useWorkerJobDetail(saved.id), {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+  await waitFor(() => expect(result.current.order?.id).toBe(saved.id));
+  let finishVerification!: (value: { data: Order; statusCode: number; message: string }) => void;
+  get.mockImplementationOnce(() => new Promise((resolve) => {
+    finishVerification = resolve;
+  }));
+  const previousCalls = get.mock.calls.length;
+  let action!: Promise<unknown>;
+  act(() => {
+    action = result.current.startOrder();
+  });
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(previousCalls + 1));
+  await act(async () => {
+    await result.current.refetch();
+  });
+  await act(async () => {
+    finishVerification(response(saved));
+    await expect(action).resolves.toMatchObject({ status: 'in_progress' });
+  });
+  expect(start).toHaveBeenCalledTimes(1);
   unmount();
   client.clear();
 });
