@@ -1,7 +1,8 @@
 import type { Order } from '../../types/order.types';
 import * as ImagePicker from 'expo-image-picker';
+import { Alert } from 'react-native';
 import { PaymentApi } from '@/features/wallet/api/payment.api';
-import { fireEvent, render, screen, waitFor } from '@/lib/test-utils';
+import { act, fireEvent, render, screen, waitFor } from '@/lib/test-utils';
 import { OrdersApi } from '../../api/orders.api';
 import { OrderInspectionPanel } from '../order-inspection-panel';
 
@@ -37,17 +38,29 @@ it('keeps legacy orders unchanged', () => {
 });
 
 it('requires a verified upload and uses the same report ID when retrying', async () => {
+  const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  jest.spyOn(ImagePicker, 'requestMediaLibraryPermissionsAsync').mockResolvedValue({ status: 'granted' } as any);
   jest.spyOn(ImagePicker, 'launchImageLibraryAsync').mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///photo.jpg' }] } as any);
   jest.spyOn(OrdersApi, 'uploadImageDetailed').mockResolvedValueOnce({ url: 'https://example.com/photo.jpg' }).mockResolvedValueOnce({ url: 'https://example.com/photo.jpg', publicId: 'images/photo', uploadReceipt: 'a'.repeat(64) });
   const submit = jest.spyOn(OrdersApi, 'submitInspection').mockRejectedValueOnce(new Error('Mất mạng')).mockResolvedValueOnce({ statusCode: 201, message: 'OK', data: report });
+  const pressAlertOption = (label: string) => {
+    const buttons = alertSpy.mock.calls.at(-1)?.[2] as Array<{ text: string; onPress?: () => void }>;
+    act(() => {
+      buttons.find(item => item.text === label)?.onPress?.();
+    });
+    return buttons;
+  };
   render(<OrderInspectionPanel order={order} role="worker" onRefresh={jest.fn().mockResolvedValue(undefined)} onDispute={jest.fn()} verifyCurrentOrder={jest.fn().mockResolvedValue(undefined)} assertOnline={jest.fn()} />);
-  fireEvent.press(screen.getByRole('button', { name: 'Khảo sát tại nhà khách' }));
+  fireEvent.press(screen.getByRole('button', { name: 'Tiến hành khảo sát' }));
   fireEvent.press(screen.getByRole('checkbox'));
   fireEvent.changeText(screen.getByLabelText('Hiện trạng thực tế'), 'Hỏng máy bơm');
   fireEvent.press(screen.getByText('Thêm ảnh khảo sát (1–5)'));
+  const buttons = pressAlertOption('Chọn từ thư viện ảnh');
+  expect(buttons.map(item => item.text)).toEqual(expect.arrayContaining(['Chụp ảnh trực tiếp', 'Chọn từ thư viện ảnh']));
   await screen.findByText('Ảnh chưa được xác minh. Vui lòng tải lại.');
   expect(screen.getByRole('button', { name: 'Gửi báo cáo khảo sát' })).toBeDisabled();
   fireEvent.press(screen.getByText('Thêm ảnh khảo sát (1–5)'));
+  pressAlertOption('Chọn từ thư viện ảnh');
   await screen.findByText('Xóa ảnh');
   fireEvent.press(screen.getByText('Gửi báo cáo khảo sát'));
   await screen.findByText('Mất mạng');
@@ -57,9 +70,52 @@ it('requires a verified upload and uses the same report ID when retrying', async
   expect(submit).toHaveBeenCalledWith('order', expect.objectContaining({ clientReportId: 'stable-id', photos: [{ publicId: 'images/photo', uploadReceipt: 'a'.repeat(64) }] }));
 });
 
+it('supports taking an inspection photo directly and handles denied camera permission', async () => {
+  const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  const cameraPermission = jest.spyOn(ImagePicker, 'requestCameraPermissionsAsync')
+    .mockResolvedValueOnce({ status: 'denied' } as any)
+    .mockResolvedValueOnce({ status: 'granted' } as any);
+  const camera = jest.spyOn(ImagePicker, 'launchCameraAsync').mockResolvedValue({ canceled: false, assets: [{ uri: 'file:///camera.jpg' }] } as any);
+  jest.spyOn(OrdersApi, 'uploadImageDetailed').mockResolvedValue({ url: 'https://example.com/camera.jpg', publicId: 'images/camera', uploadReceipt: 'b'.repeat(64) });
+  const pressAlertOption = (label: string) => {
+    const buttons = alertSpy.mock.calls.at(-1)?.[2] as Array<{ text: string; onPress?: () => void }>;
+    act(() => {
+      buttons.find(item => item.text === label)?.onPress?.();
+    });
+  };
+  render(<OrderInspectionPanel order={order} role="worker" onRefresh={jest.fn().mockResolvedValue(undefined)} onDispute={jest.fn()} verifyCurrentOrder={jest.fn().mockResolvedValue(undefined)} assertOnline={jest.fn()} />);
+  fireEvent.press(screen.getByRole('button', { name: 'Tiến hành khảo sát' }));
+  fireEvent.press(screen.getByText('Thêm ảnh khảo sát (1–5)'));
+  pressAlertOption('Chụp ảnh trực tiếp');
+  await screen.findByText('Vui lòng cấp quyền truy cập Máy ảnh để chụp ảnh khảo sát.');
+  expect(camera).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByText('Thêm ảnh khảo sát (1–5)'));
+  pressAlertOption('Chụp ảnh trực tiếp');
+  await screen.findByText('Xóa ảnh');
+  expect(cameraPermission).toHaveBeenCalledTimes(2);
+  expect(camera).toHaveBeenCalledWith({ mediaTypes: ['images'], quality: 0.8, allowsEditing: false });
+});
+
+it('opens fullscreen preview when tapping a submitted inspection photo and shows fallback on error', () => {
+  const photoOrder: Order = {
+    ...order,
+    inspection: { ...report, photos: [{ id: 'p1', mediaUrl: 'https://example.com/p1.jpg' }] },
+  };
+  render(<OrderInspectionPanel order={photoOrder} role="customer" onRefresh={jest.fn()} onDispute={jest.fn()} verifyCurrentOrder={jest.fn()} assertOnline={jest.fn()} />);
+  expect(screen.getByText('Ảnh khảo sát (1) • Chạm để phóng to')).toBeOnTheScreen();
+  fireEvent.press(screen.getByRole('button', { name: 'Xem ảnh khảo sát 1' }));
+  expect(screen.getByText('Ảnh 1 / 1')).toBeOnTheScreen();
+  fireEvent.press(screen.getByRole('button', { name: 'Đóng xem ảnh' }));
+  expect(screen.queryByText('Ảnh 1 / 1')).toBeNull();
+  const preview = screen.getByRole('button', { name: 'Xem ảnh khảo sát 1' });
+  fireEvent(preview.children[0] as any, 'error');
+  expect(screen.getByText('Lỗi tải ảnh')).toBeOnTheScreen();
+});
+
 it('only offers original price acceptance for retain-price reports', async () => {
   const decide = jest.spyOn(OrdersApi, 'decideInspection').mockResolvedValue({ statusCode: 200, message: 'OK', data: report });
   render(<OrderInspectionPanel order={{ ...order, inspection: report }} role="customer" onRefresh={jest.fn().mockResolvedValue(undefined)} onDispute={jest.fn()} verifyCurrentOrder={jest.fn().mockResolvedValue(undefined)} assertOnline={jest.fn()} />);
+  expect(screen.getByRole('button', { name: 'Mở tranh chấp khảo sát' })).toBeOnTheScreen();
   expect(screen.getByRole('button', { name: 'Từ chối sửa chữa và hủy đơn' })).toBeDisabled();
   fireEvent.press(screen.getByText('Đồng ý giá ban đầu'));
   await waitFor(() => expect(decide).toHaveBeenCalledWith('order', { reportId: 'report', requestId: 'stable-id', decision: 'accept_original' }));
@@ -84,9 +140,13 @@ it('allows declining the original price only after explicit consent to the exact
 it('waits for upfront payment before offering the worker a survey', () => {
   const { rerender } = render(<OrderInspectionPanel order={{ ...order, paymentState: 'unpaid' }} role="worker" onRefresh={jest.fn()} onDispute={jest.fn()} verifyCurrentOrder={jest.fn()} assertOnline={jest.fn()} />);
   expect(screen.getByText('Chờ khách hàng thanh toán trước khi thợ đến khảo sát.')).toBeOnTheScreen();
-  expect(screen.queryByRole('button', { name: 'Khảo sát tại nhà khách' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Tiến hành khảo sát' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Mở tranh chấp khảo sát' })).toBeNull();
   rerender(<OrderInspectionPanel order={order} role="worker" onRefresh={jest.fn()} onDispute={jest.fn()} verifyCurrentOrder={jest.fn()} assertOnline={jest.fn()} />);
-  fireEvent.press(screen.getByRole('button', { name: 'Khảo sát tại nhà khách' }));
+  expect(screen.queryByText('Chưa có báo cáo khảo sát.')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Mở tranh chấp khảo sát' })).toBeNull();
+  fireEvent.press(screen.getByRole('button', { name: 'Tiến hành khảo sát' }));
+  expect(screen.queryByRole('button', { name: 'Mở tranh chấp khảo sát' })).toBeNull();
   expect(screen.getByLabelText('Hiện trạng thực tế')).toBeOnTheScreen();
   expect(screen.getByRole('button', { name: 'Gửi báo cáo khảo sát' })).toBeDisabled();
 });
