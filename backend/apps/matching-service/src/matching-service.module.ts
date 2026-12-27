@@ -1,10 +1,16 @@
 import { Module, type OnModuleInit } from '@nestjs/common';
-import { ConfigModule } from '@app/config';
+import { ConfigModule, ConfigService } from '@app/config';
 import { LoggerModule } from '@app/logger';
 import { RabbitMQModule } from '@app/rabbitmq';
 import { MatchingDatabaseModule } from '@app/database';
 import { JwtModule } from '@nestjs/jwt';
-import { TokenVerifierService, JwtAuthGuard } from '@app/auth';
+import {
+  createOptionalHttpSessionStatusAuthority,
+  JwtAuthGuard,
+  SessionRevocationModule,
+  TokenVerifierService,
+} from '@app/auth';
+import { RedisModule, RedisService } from '@app/redis';
 
 import { HealthModule } from './health/health.module.js';
 
@@ -57,6 +63,19 @@ import { MatchingEventConsumer } from './consumers/matching-event.consumer.js';
     RabbitMQModule,
     MatchingDatabaseModule,
     JwtModule.register({}),
+    RedisModule,
+    SessionRevocationModule.forRootAsync({
+      imports: [RedisModule],
+      inject: [ConfigService, RedisService],
+      useFactory: (config: ConfigService, redis: RedisService) => ({
+        cache: redis,
+        authority: createOptionalHttpSessionStatusAuthority({
+          authServiceUrl: config.get('AUTH_SERVICE_URL'),
+          internalSecret: config.internalServiceSecret,
+          apiPrefix: config.get('API_PREFIX'),
+        }),
+      }),
+    }),
   ],
   controllers: [
     CustomerMatchingController,

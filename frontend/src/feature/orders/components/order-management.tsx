@@ -222,7 +222,23 @@ export default function OrderManagement() {
 
   const detailQuery = useOrderDetailQuery(selectedOrderId ?? undefined);
   const history = detailQuery.data?.statusHistory ?? [];
-  const evidences = detailQuery.data?.evidences ?? [];
+  const detail = detailQuery.data?.id === selectedOrderId ? detailQuery.data : undefined;
+  const evidenceMap = new Map((detail?.evidences ?? []).map((evidence) => [evidence.id, evidence]));
+  if (detail?.inspection) {
+    const report = detail.inspection;
+    for (const photo of report.photos ?? []) {
+      evidenceMap.set(photo.id, {
+        id: photo.id,
+        orderId: detail.id,
+        mediaType: "image",
+        mediaUrl: photo.mediaUrl,
+        description: report.actualCondition,
+        createdAt: report.submittedAt,
+        isInspection: true,
+      });
+    }
+  }
+  const evidences = [...evidenceMap.values()];
 
   // MUTATIONS
   const cancelMutation = useCancelOrderMutation();

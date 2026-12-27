@@ -116,12 +116,26 @@ describe('parseOrderEvent', () => {
 });
 
 describe('OrderEventsService', () => {
-  it('registers all eight order lifecycle, dispute, and extra-cost handlers', () => {
+  it('persists a zero-fee enabled snapshot and rejects replay with different terms', async () => {
+    const terms = { inspectionFeeSnapshot: '0', inspectionPolicyVersion: 'inspection-v1' };
+    const fresh = setup();
+    await fresh.service.onCreated({ ...created, ...terms }, fresh.tx);
+    expect(fresh.txMock.payment.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+      inspectionFeeSnapshot: 0n, inspectionPolicyVersion: 'inspection-v1', amount: 350000n,
+    }) }));
+    const existing = setup(stored('pending', { ...terms, inspectionFeeSnapshot: 0n }));
+    await expect(existing.service.onCreated({ ...created, ...terms, inspectionFeeSnapshot: '1' }, existing.tx))
+      .rejects.toThrow(PermanentInboundError);
+    expect(existing.txMock.payment.create).not.toHaveBeenCalled();
+  });
+
+  it('registers order lifecycle, inspection, dispute, and extra-cost handlers', () => {
     const { service, inbox } = setup();
     service.onModuleInit();
     expect(inbox.register.mock.calls.map(([type]) => type)).toEqual([
       'order.created',
       'order.completed',
+      'order.inspection.resolution_updated',
       'order.cancelled',
       'order.warranty.completed',
       'order.disputed',
@@ -230,6 +244,14 @@ describe('OrderEventsService', () => {
       }),
     });
     expect(h.txMock.payment.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('does not run generic full refund for an inspection cancellation before T07', async () => {
+    const h = setup(stored('succeeded', { method: 'point', inspectionPolicyVersion: 'inspection-v1', inspectionFeeSnapshot: 50000n }), {
+      settlement: { id: randomUUID(), status: 'pending', grossAmount: 350000n },
+    });
+    await expect(h.service.onCancelled({ ...created, inspectionDisposition: 'valid_inspection_fee' }, h.tx)).rejects.toBeInstanceOf(RetryableInboundError);
+    expect(h.txMock.refund.create).not.toHaveBeenCalled();
   });
 
   it('is idempotent on replayed order.cancelled and ignores already-settled payments', async () => {

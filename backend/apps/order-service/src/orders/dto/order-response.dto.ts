@@ -1,4 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { InspectionViewDto } from './inspection-view.dto.js';
 import { OrderEvidenceResponseDto } from './order-evidence-response.dto.js';
 import { OrderExtraCostResponseDto } from './order-extra-cost-response.dto.js';
 
@@ -64,6 +65,34 @@ export class OrderResponseDto {
     example: '350000.00',
   })
   agreedPrice: string;
+
+  @ApiPropertyOptional({ type: String, nullable: true, description: 'Immutable inspection fee in whole VND.' })
+  inspectionFeeSnapshot?: string | null;
+
+  @ApiPropertyOptional({ type: String, nullable: true })
+  inspectionPolicyVersion?: string | null;
+
+  @ApiPropertyOptional({ type: Date, nullable: true })
+  inspectionAcknowledgedAt?: Date | null;
+
+  @ApiPropertyOptional({ type: InspectionViewDto, nullable: true })
+  inspection?: InspectionViewDto | null;
+
+  @ApiPropertyOptional({ type: String, nullable: true })
+  inspectionResolutionId?: string | null;
+  @ApiPropertyOptional({ type: String, nullable: true })
+  inspectionDisposition?: string | null;
+  @ApiPropertyOptional({ type: Date, nullable: true })
+  inspectionAppealDeadlineAt?: Date | null;
+  @ApiPropertyOptional({ type: Date, nullable: true })
+  inspectionAppealResolvedAt?: Date | null;
+  @ApiPropertyOptional({ type: String, nullable: true })
+  inspectionFinancialStatus?: string | null;
+  @ApiPropertyOptional({ type: Object, nullable: true })
+  inspectionFinancialBreakdown?: Record<string, string> | null;
+
+  @ApiPropertyOptional({ description: "False until an inspection decision authorizes repair." })
+  canStartRepair?: boolean;
 
   @ApiProperty({
     description: 'Cumulative total of paid upfront extra costs (decimal string)',

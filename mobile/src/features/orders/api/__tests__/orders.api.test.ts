@@ -210,3 +210,15 @@ describe('ordersApi.openDispute', () => {
     });
   });
 });
+
+describe('ordersApi.cancelOrder compatibility', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('sends canonical reason and the acknowledged report only when needed', async () => {
+    const post = jest.spyOn(ApiClient, 'post').mockResolvedValue({ statusCode: 200, message: 'OK', data: {} } as any);
+    await OrdersApi.cancelOrder('order-1', 'Customer cancelled');
+    await OrdersApi.cancelOrder('order-1', 'Customer cancelled', 'report-1');
+    expect(post).toHaveBeenNthCalledWith(1, '/orders/order-1/cancel', { reason: 'Customer cancelled' });
+    expect(post).toHaveBeenNthCalledWith(2, '/orders/order-1/cancel', { reason: 'Customer cancelled', inspectionReportId: 'report-1' });
+  });
+});

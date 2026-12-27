@@ -2,6 +2,7 @@ import type { UploadImageOptions } from '../../api/orders.api';
 import type { TrackingEventItem } from '@/features/tracking';
 import * as ImagePicker from 'expo-image-picker';
 import { Alert } from 'react-native';
+import { resetOrderTestSession, setOrderTestSession } from '@/features/orders/__tests__/order-test-session';
 import { useTrackingEvents } from '@/features/tracking';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@/lib/test-utils';
 import { ApiError } from '@/services/api/api-error';
@@ -29,11 +30,18 @@ describe('WorkerJobCompleteScreen - Evidence Photo Attachment (TASK-11)', () => 
   let alertSpy: jest.SpyInstance;
 
   beforeEach(() => {
+    setOrderTestSession('Worker');
     (globalThis as any).__USE_REAL_PHOTO_PICKER__ = true;
     alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => { });
     mockPush.mockClear();
     mockBack.mockClear();
     capturedTrackingEvent = undefined;
+    jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
+      data: { id: 'ORD-TEST-999', workerUserId: 'worker-1', status: 'in_progress', evidences: [] },
+      statusCode: 200,
+      message: 'OK',
+    } as any);
+    jest.spyOn(OrdersApi, 'getStatusHistory').mockResolvedValue({ data: [], statusCode: 200, message: 'OK' });
     (useTrackingEvents as jest.Mock).mockImplementation((_serviceRequestId, onEvent) => {
       capturedTrackingEvent = onEvent;
       return { connectionStatus: 'connected' };
@@ -41,6 +49,7 @@ describe('WorkerJobCompleteScreen - Evidence Photo Attachment (TASK-11)', () => 
   });
 
   afterEach(() => {
+    void resetOrderTestSession();
     cleanup();
     delete (globalThis as any).__USE_REAL_PHOTO_PICKER__;
     alertSpy.mockRestore();
@@ -208,7 +217,7 @@ describe('WorkerJobCompleteScreen - Evidence Photo Attachment (TASK-11)', () => 
   it('Kịch bản 6: Nộp thành công hoàn tất đơn hàng (uploadEvidence -> finishOrder -> Chuyển màn hình)', async () => {
     let orderStatus = 'in_progress';
     jest.spyOn(OrdersApi, 'getOrderDetail').mockImplementation(async () => ({
-      data: { id: 'ORD-TEST-999', status: orderStatus, evidences: [] },
+      data: { id: 'ORD-TEST-999', workerUserId: 'worker-1', status: orderStatus, evidences: [] },
       statusCode: 200,
       message: 'OK',
     } as any));
@@ -220,7 +229,7 @@ describe('WorkerJobCompleteScreen - Evidence Photo Attachment (TASK-11)', () => 
     } as any);
     const finishOrderSpy = jest.spyOn(OrdersApi, 'finishOrder').mockImplementation(async () => {
       orderStatus = 'awaiting_customer_confirmation';
-      return { data: { id: 'ORD-TEST-999', status: orderStatus, evidences: [] } } as any;
+      return { data: { id: 'ORD-TEST-999', workerUserId: 'worker-1', status: orderStatus, evidences: [] } } as any;
     });
 
     render(<WorkerJobCompleteScreen jobId="ORD-TEST-999" />);
@@ -297,6 +306,7 @@ describe('WorkerJobCompleteScreen - Evidence Photo Attachment (TASK-11)', () => 
     jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
       data: {
         id: 'ORD-TEST-999',
+        workerUserId: 'worker-1',
         status: 'confirmed',
       },
       statusCode: 200,
@@ -321,6 +331,7 @@ describe('WorkerJobCompleteScreen - Evidence Photo Attachment (TASK-11)', () => 
     jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
       data: {
         id: 'ORD-TEST-999',
+        workerUserId: 'worker-1',
         status: 'cancelled',
       },
       statusCode: 200,
@@ -342,6 +353,7 @@ describe('WorkerJobCompleteScreen - Evidence Photo Attachment (TASK-11)', () => 
     jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
       data: {
         id: 'ORD-TEST-999',
+        workerUserId: 'worker-1',
         status: 'completed',
       },
       statusCode: 200,
@@ -362,6 +374,7 @@ describe('WorkerJobCompleteScreen - Evidence Photo Attachment (TASK-11)', () => 
   it('unlocks evidence submission when a customer rework event updates the Order status', async () => {
     const initialOrder = {
       id: 'ORD-TEST-999',
+      workerUserId: 'worker-1',
       serviceRequestId: 'REQ-TEST-999',
       status: 'awaiting_customer_confirmation',
       evidences: [],
@@ -395,7 +408,7 @@ describe('WorkerJobCompleteScreen - Evidence Photo Attachment (TASK-11)', () => 
   });
 
   it('lets the worker refresh an old awaiting-confirmation status after missing SSE', async () => {
-    const initialOrder = { id: 'ORD-TEST-999', status: 'awaiting_customer_confirmation', evidences: [] };
+    const initialOrder = { id: 'ORD-TEST-999', workerUserId: 'worker-1', status: 'awaiting_customer_confirmation', evidences: [] };
     let currentOrder = initialOrder;
     jest.spyOn(OrdersApi, 'getOrderDetail').mockImplementation(async () => ({
       statusCode: 200,
@@ -440,7 +453,7 @@ describe('WorkerJobCompleteScreen - Evidence Photo Attachment (TASK-11)', () => 
     });
 
     const finishOrderSpy = jest.spyOn(OrdersApi, 'finishOrder').mockResolvedValue({
-      data: { id: 'ORD-TEST-999', status: 'awaiting_customer_confirmation' } as any,
+      data: { id: 'ORD-TEST-999', workerUserId: 'worker-1', status: 'awaiting_customer_confirmation' } as any,
     } as any);
 
     render(<WorkerJobCompleteScreen jobId="ORD-TEST-999" />);
@@ -528,7 +541,7 @@ describe('WorkerJobCompleteScreen - Evidence Photo Attachment (TASK-11)', () => 
         throw new Error('Lỗi máy chủ khi chuyển trạng thái đơn (500)');
       }
       return {
-        data: { id: 'ORD-TEST-999', status: 'awaiting_customer_confirmation' },
+        data: { id: 'ORD-TEST-999', workerUserId: 'worker-1', status: 'awaiting_customer_confirmation' },
       } as any;
     });
 
@@ -592,7 +605,7 @@ describe('WorkerJobCompleteScreen - Evidence Photo Attachment (TASK-11)', () => 
         throw new Error('Network timeout');
       }
       return {
-        data: { id: 'ORD-TEST-999', status: 'awaiting_customer_confirmation' },
+        data: { id: 'ORD-TEST-999', workerUserId: 'worker-1', status: 'awaiting_customer_confirmation' },
       } as any;
     });
 
@@ -639,6 +652,7 @@ describe('WorkerJobCompleteScreen - Evidence Photo Attachment (TASK-11)', () => 
     jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
       data: {
         id: 'ORD-TEST-999',
+        workerUserId: 'worker-1',
         status: 'in_progress',
         evidences: [
           {
@@ -657,7 +671,7 @@ describe('WorkerJobCompleteScreen - Evidence Photo Attachment (TASK-11)', () => 
 
     const uploadEvidenceSpy = jest.spyOn(OrdersApi, 'uploadEvidence');
     const finishOrderSpy = jest.spyOn(OrdersApi, 'finishOrder').mockResolvedValue({
-      data: { id: 'ORD-TEST-999', status: 'awaiting_customer_confirmation' } as any,
+      data: { id: 'ORD-TEST-999', workerUserId: 'worker-1', status: 'awaiting_customer_confirmation' } as any,
     } as any);
 
     render(<WorkerJobCompleteScreen jobId="ORD-TEST-999" />);
@@ -682,6 +696,7 @@ describe('WorkerJobCompleteScreen - Evidence Photo Attachment (TASK-11)', () => 
     jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
       data: {
         id: 'ORD-TEST-999',
+        workerUserId: 'worker-1',
         status: 'in_progress',
         evidences: [
           {
@@ -753,6 +768,7 @@ describe('WorkerJobCompleteScreen - Evidence Photo Attachment (TASK-11)', () => 
     jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
       data: {
         id: 'ORD-TEST-999',
+        workerUserId: 'worker-1',
         status: 'in_progress',
         evidences: [{
           id: 'backend-evi-failed-delete',

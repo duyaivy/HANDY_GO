@@ -10,9 +10,17 @@ type ChatMediaCardProps = {
   onOpen: () => void;
   onRefresh?: () => Promise<string>;
   footer?: ReactNode;
+  offline?: boolean;
 };
 
 export function ChatMediaCard(props: ChatMediaCardProps) {
+  if (props.offline) {
+    return (
+      <View style={{ minHeight: 84, padding: 12, marginBottom: 4, justifyContent: 'center', borderRadius: 18, backgroundColor: '#E2E8F0' }}>
+        <Text>{props.attachment.mediaType === 'VIDEO' ? 'Kết nối mạng để xem video' : 'Kết nối mạng để xem ảnh'}</Text>
+      </View>
+    );
+  }
   return <ChatMediaCardContent key={`${props.attachment.id}:${props.attachment.url}`} {...props} />;
 }
 

@@ -5,7 +5,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@app/config';
-import { isWholeVndAmount } from '@app/common';
+import { isWholeVndAmount, LEGACY_MINIMUM_BID } from '@app/common';
 
 export interface RequestEligibilityResult {
   eligible: boolean;
@@ -13,6 +13,31 @@ export interface RequestEligibilityResult {
   reason?: string;
   requestStatus?: string;
   minimumBidPriceSnapshot: number | null;
+  inspectionPolicyVersion?: string | null;
+  inspectionFee?: number | null;
+  minimumAllowedPrice?: number | null;
+}
+
+export function resolveMinimumAllowedPrice(result: {
+  minimumBidPriceSnapshot?: unknown;
+  inspectionPolicyVersion?: unknown;
+  inspectionFee?: unknown;
+  minimumAllowedPrice?: unknown;
+}): number {
+  const { minimumBidPriceSnapshot: snapshot, inspectionPolicyVersion: policy, inspectionFee, minimumAllowedPrice } = result;
+  if (snapshot !== null && !isWholeVndAmount(snapshot)) {
+    throw new ServiceUnavailableException('Không thể xác minh giá báo tối thiểu từ dịch vụ Order.');
+  }
+  if (policy == null && inspectionFee == null &&
+    (minimumAllowedPrice === undefined || minimumAllowedPrice === snapshot)) {
+    return snapshot ?? LEGACY_MINIMUM_BID;
+  }
+  if (typeof policy !== 'string' || !policy.trim() || snapshot === null ||
+    !(inspectionFee === 0 || isWholeVndAmount(inspectionFee)) ||
+    minimumAllowedPrice !== Math.max(snapshot, inspectionFee)) {
+    throw new ServiceUnavailableException('Không thể xác minh phí kiểm tra từ dịch vụ Order.');
+  }
+  return minimumAllowedPrice;
 }
 
 const SERVICE_ID_DOMAIN_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -103,14 +128,16 @@ export class RequestEligibilityVerifierService {
           );
         }
 
-        const minimumBidPriceSnapshot = rawResult.minimumBidPriceSnapshot;
-        if (minimumBidPriceSnapshot !== null && !isWholeVndAmount(minimumBidPriceSnapshot)) {
-          throw new ServiceUnavailableException('Không thể xác minh giá báo tối thiểu từ dịch vụ Order.');
-        }
+        resolveMinimumAllowedPrice(rawResult);
 
         return {
           eligible: true,
-          minimumBidPriceSnapshot,
+          minimumBidPriceSnapshot: rawResult.minimumBidPriceSnapshot as number | null,
+          ...(rawResult.inspectionPolicyVersion != null && {
+            inspectionPolicyVersion: rawResult.inspectionPolicyVersion as string,
+            inspectionFee: rawResult.inspectionFee as number,
+            minimumAllowedPrice: rawResult.minimumAllowedPrice as number,
+          }),
           serviceId: (rawResult.serviceId as string).trim(),
           reason:
             typeof rawResult.reason === 'string' ? rawResult.reason : undefined,

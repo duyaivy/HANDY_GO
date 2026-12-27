@@ -71,6 +71,14 @@ export class ServiceResponseDto {
   @ApiPropertyOptional({ description: 'Upper AI pricing reference in VND', type: String, example: '400000', nullable: true })
   basePriceMax?: string | null;
 
+  @ApiProperty({
+    description: 'Inspection fee in whole VND, or null when not configured.',
+    type: String,
+    example: '50000',
+    nullable: true,
+  })
+  inspectionFee!: string | null;
+
   @ApiProperty({ example: '2026-10-01T00:00:00.000Z' })
   createdAt!: Date;
 
@@ -79,6 +87,26 @@ export class ServiceResponseDto {
 
   @ApiPropertyOptional({ type: () => ServiceCategorySummaryDto })
   category?: ServiceCategorySummaryDto;
+}
+
+export class ServicePricingResponseDto {
+  @ApiProperty({ example: '987e6543-e21b-12d3-a456-426614174000' })
+  id!: string;
+
+  @ApiProperty({ example: 'Air Conditioner Repair' })
+  name!: string;
+
+  @ApiProperty({ example: true })
+  isActive!: boolean;
+
+  @ApiProperty({ type: Number, nullable: true, example: 150000 })
+  basePriceMin!: number | null;
+
+  @ApiProperty({ type: Number, nullable: true, example: 400000 })
+  basePriceMax!: number | null;
+
+  @ApiProperty({ type: String, nullable: true, example: '50000' })
+  inspectionFee!: string | null;
 }
 
 export class PaginatedServiceDataDto {

@@ -44,21 +44,23 @@ export function useRequestPricing(requestId: string, enabled = true) {
     retry: false,
   });
   const [confirmed, setConfirmed] = useState<{ requestId: string; minimum: number } | null>(null);
-  const snapshot = query.data?.minimumBidPriceSnapshot;
-  const snapshotMinimum = snapshot === null ? LEGACY_MINIMUM_BID : readMinimumPrice(snapshot);
+  const inspectionEnabled = query.data?.inspectionPolicyVersion != null;
+  const snapshot = inspectionEnabled ? query.data?.minimumAllowedPrice : query.data?.minimumBidPriceSnapshot;
+  const snapshotMinimum = snapshot === null && !inspectionEnabled ? LEGACY_MINIMUM_BID : readMinimumPrice(snapshot);
   const status = query.isError
     ? 'error'
     : query.isPending || (query.isFetching && snapshotMinimum === null)
       ? 'loading'
       : snapshot === undefined
         ? 'missing'
-        : snapshot === null
+        : snapshot === null && !inspectionEnabled
           ? 'legacy'
           : snapshotMinimum === null ? 'malformed' : 'ready';
 
   return {
     request: query.data,
-    minimum: confirmed?.requestId === requestId ? confirmed.minimum : snapshotMinimum,
+    inspectionFee: inspectionEnabled ? query.data?.inspectionFee : null,
+    minimum: confirmed?.requestId === requestId ? Math.max(confirmed.minimum, snapshotMinimum ?? 0) : snapshotMinimum,
     canSubmit: enabled && (status === 'ready' || status === 'legacy'),
     status,
     aiMin: readMinimumPrice(query.data?.aiRefPriceMin),

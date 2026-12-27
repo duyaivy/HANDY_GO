@@ -50,6 +50,10 @@ describe('getCancelErrorMessage', () => {
     expect(getCancelErrorMessage(networkRegex)).toBe('Lỗi kết nối mạng. Vui lòng kiểm tra internet và thử lại.');
   });
 
+  it('directs a stale cancellation to inspection detail rather than charging silently', () => {
+    expect(getCancelErrorMessage({ code: 'INSPECTION_CANCEL_TERMS_REQUIRED', statusCode: 409 })).toContain('mở chi tiết đơn');
+  });
+
   it('allows clean Vietnamese messages to pass through', () => {
     const viError = new Error('Tài khoản của bạn đã bị khóa tạm thời');
     expect(getCancelErrorMessage(viError)).toBe('Tài khoản của bạn đã bị khóa tạm thời');

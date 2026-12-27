@@ -12,7 +12,7 @@ const FALLBACK_LOGO = ((): any => require('../../../../assets/logoMobile.png'))(
 export type CategorySectionCardProps = {
   category: CategoryResponseDto;
   services: ServiceResponseDto[];
-  onSelectService: (serviceId: string, service: ServiceResponseDto) => void;
+  onSelectService?: (serviceId: string, service: ServiceResponseDto) => void;
 };
 
 export const CategorySectionCard = React.memo(
@@ -21,15 +21,6 @@ export const CategorySectionCard = React.memo(
     services,
     onSelectService,
   }: CategorySectionCardProps) => {
-    // Deterministic technician count for visual fidelity matching Stitch design (e.g. 113, 119)
-    const technicianCount = React.useMemo(() => {
-      let hash = 0;
-      for (let i = 0; i < category.name.length; i++) {
-        hash = (hash * 31 + category.name.charCodeAt(i)) % 30;
-      }
-      return 105 + hash;
-    }, [category.name]);
-
     const thumbnailSource = React.useMemo(
       () => (category.imageUrl ? { uri: category.imageUrl } : FALLBACK_LOGO),
       [category.imageUrl],
@@ -70,15 +61,6 @@ export const CategorySectionCard = React.memo(
                 </Text>
               </View>
 
-              {/* Technicians Available Badge */}
-              <View className="flex-row items-center gap-1 rounded-full border border-orange-200 bg-orange-50 px-2 py-0.5">
-                <Svg width={10} height={10} viewBox="0 0 20 20" fill="#FF6C00">
-                  <Path d="M10.894 2.553a1 1 0 00-1.788 0l-7 14a1 1 0 001.169 1.409l5-1.429A1 1 0 009 15.571V11a1 1 0 112 0v4.571a1 1 0 00.725.962l5 1.428a1 1 0 001.17-1.408l-7-14z" />
-                </Svg>
-                <Text className="text-[11px] font-bold text-orange-600">
-                  {`${technicianCount} thợ gần bạn`}
-                </Text>
-              </View>
             </View>
           </View>
         </View>
@@ -88,7 +70,7 @@ export const CategorySectionCard = React.memo(
           {services.length === 0
             ? (
                 <View className="w-full items-center py-4">
-                  <Text className="text-xs text-neutral-400">Đang cập nhật dịch vụ...</Text>
+                  <Text className="text-xs text-neutral-400">Chưa có dịch vụ trong nhóm này.</Text>
                 </View>
               )
             : (

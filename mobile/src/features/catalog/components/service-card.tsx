@@ -10,7 +10,7 @@ const BLURHASH_PLACEHOLDER = 'L6PZfSi_.AyE_3t7t7R**0o#DgR4';
 
 export type ServiceCardProps = {
   service: ServiceResponseDto;
-  onSelect: (serviceId: string, service: ServiceResponseDto) => void;
+  onSelect?: (serviceId: string, service: ServiceResponseDto) => void;
   variant?: 'grid' | 'list' | 'category-grid';
   testID?: string;
 };
@@ -25,7 +25,7 @@ const ServiceCardCategoryGrid = React.memo(({
   testID,
 }: Omit<ServiceCardProps, 'variant'>) => {
   const handlePress = React.useCallback(() => {
-    onSelect(service.id, service);
+    onSelect?.(service.id, service);
   }, [service, onSelect]);
 
   const imageSource = React.useMemo(
@@ -36,9 +36,9 @@ const ServiceCardCategoryGrid = React.memo(({
   return (
     <Pressable
       testID={testID}
-      onPress={handlePress}
+      onPress={onSelect && handlePress}
       className="mb-4 w-1/4 items-center px-0.5 active:scale-95 active:opacity-80"
-      accessibilityRole="button"
+      accessibilityRole={onSelect ? 'button' : undefined}
       accessibilityLabel={`Dịch vụ: ${service.name}`}
     >
       <View className="size-[74px] items-center justify-center">
@@ -67,7 +67,7 @@ const ServiceCardGrid = React.memo(({
   testID,
 }: Omit<ServiceCardProps, 'variant'>) => {
   const handlePress = React.useCallback(() => {
-    onSelect(service.id, service);
+    onSelect?.(service.id, service);
   }, [service, onSelect]);
 
   const imageSource = React.useMemo(
@@ -78,9 +78,9 @@ const ServiceCardGrid = React.memo(({
   return (
     <Pressable
       testID={testID}
-      onPress={handlePress}
+      onPress={onSelect && handlePress}
       className="flex-1 items-center px-px py-0.5 active:scale-95 active:opacity-80"
-      accessibilityRole="button"
+      accessibilityRole={onSelect ? 'button' : undefined}
       accessibilityLabel={`Dịch vụ: ${service.name}`}
     >
       <View className="size-[74px] items-center justify-center">
@@ -108,7 +108,7 @@ const ServiceCardList = React.memo(({
   testID,
 }: Omit<ServiceCardProps, 'variant'>) => {
   const handlePress = React.useCallback(() => {
-    onSelect(service.id, service);
+    onSelect?.(service.id, service);
   }, [service, onSelect]);
 
   const imageSource = React.useMemo(
@@ -119,9 +119,9 @@ const ServiceCardList = React.memo(({
   return (
     <Pressable
       testID={testID}
-      onPress={handlePress}
+      onPress={onSelect && handlePress}
       className="flex-row items-center gap-3 rounded-2xl bg-white p-3.5 shadow-sm active:opacity-85"
-      accessibilityRole="button"
+      accessibilityRole={onSelect ? 'button' : undefined}
       accessibilityLabel={`Dịch vụ: ${service.name}`}
     >
       <View className="size-16 shrink-0 overflow-hidden rounded-xl bg-primary-50">

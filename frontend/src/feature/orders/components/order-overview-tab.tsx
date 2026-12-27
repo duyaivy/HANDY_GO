@@ -1,5 +1,6 @@
 
 import type { ReactNode } from "react";
+import InspectionSummary from "@/feature/dispute/components/inspection-summary";
 import { MapPin } from "lucide-react";
 
 import { formatCurrency, PAYMENT_LABELS } from "@/lib/order-utils";
@@ -79,6 +80,7 @@ export default function OrderOverviewTab({
         </p>
       </div>
 
+      <InspectionSummary data={detail} />
       <dl className="mt-5 grid grid-cols-1 gap-x-6 gap-y-4 sm:mt-7 sm:grid-cols-2 sm:gap-x-8 sm:gap-y-5">
         {field(
           "Khách hàng",

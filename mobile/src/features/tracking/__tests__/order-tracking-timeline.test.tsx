@@ -1,4 +1,5 @@
 import type { TrackingMilestone, TrackingSummaryResponse } from '../types/tracking.types';
+import type { Order } from '@/features/orders/types/order.types';
 import * as React from 'react';
 import { render, screen } from '@/lib/test-utils';
 import { OrderTrackingTimeline } from '../components/order-tracking-timeline';
@@ -169,5 +170,61 @@ describe('OrderTrackingTimeline', () => {
     expect(screen.getByText('Tiến trình công việc')).toBeOnTheScreen();
     expect(screen.getByText('Đăng yêu cầu')).toBeOnTheScreen();
     expect(screen.getByText('Tìm thợ & Báo giá')).toBeOnTheScreen();
+  });
+  const inspectionOrder = {
+    id: 'ord-001',
+    serviceRequestId: 'req-001',
+    status: 'confirmed',
+    paymentState: 'paid',
+    paymentFlow: 'upfront_escrow',
+    inspectionPolicyVersion: 'inspection-v1',
+    inspectionFeeSnapshot: '50000',
+  } as Order;
+
+  it('shows inspection before execution even when tracking returns its own milestones', () => {
+    render(<OrderTrackingTimeline summary={mockSummary} order={inspectionOrder} isLoading={false} connectionStatus="connected" />);
+    expect(screen.getByText('Khảo sát & xác nhận giá')).toBeOnTheScreen();
+    expect(screen.getByText('Chờ thợ đến nhà khảo sát và gửi đề xuất giữ giá hoặc tăng giá')).toBeOnTheScreen();
+    expect(screen.getAllByTestId(/^milestone-item-/).map(item => item.props.testID)).toEqual([
+      'milestone-item-service_request',
+      'milestone-item-inspection',
+      'milestone-item-order_execution',
+    ]);
+    expect(screen.getByText('Chờ thợ bắt đầu công việc')).toBeOnTheScreen();
+  });
+
+  it.each([
+    { inspectionPolicyVersion: null, inspectionFeeSnapshot: null },
+    { id: 'another-order' },
+    { serviceRequestId: 'another-request' },
+  ])('does not invent inspection for a legacy or mismatched order (%p)', (fields) => {
+    render(<OrderTrackingTimeline summary={mockSummary} order={{ ...inspectionOrder, ...fields }} isLoading={false} connectionStatus="connected" />);
+    expect(screen.queryByText('Khảo sát & xác nhận giá')).toBeNull();
+  });
+
+  it('keeps free inspections visible and waits for payment before a survey', () => {
+    render(<OrderTrackingTimeline summary={mockSummary} order={{ ...inspectionOrder, inspectionFeeSnapshot: '0', paymentState: 'unpaid' }} isLoading={false} connectionStatus="connected" />);
+    expect(screen.getByText('Khảo sát & xác nhận giá')).toBeOnTheScreen();
+    expect(screen.getByText('Chờ khách thanh toán trước khi khảo sát')).toBeOnTheScreen();
+  });
+
+  it.each([
+    { decision: null, decisionId: null, recommendation: 'retain_price', extraCostId: null, text: 'Thợ đã gửi báo cáo, chờ khách đồng ý hoặc từ chối sửa chữa' },
+    { decision: 'accept_original', decisionId: 'decision', recommendation: 'retain_price', extraCostId: null, text: 'Khách đã đồng ý giá và hoàn tất thanh toán cần thiết' },
+    { decision: 'accept_extra_cost', decisionId: 'decision', recommendation: 'additional_cost', extraCostId: 'extra', text: 'Khách đã đồng ý tăng giá, chờ thanh toán phát sinh' },
+  ])('renders the authoritative report decision (%p)', ({ text, ...fields }) => {
+    const inspection = { reportId: 'report', submittedAt: '2026-12-26T00:00:00Z', decidedAt: null, ...fields } as Order['inspection'];
+    render(<OrderTrackingTimeline summary={mockSummary} order={{ ...inspectionOrder, inspection }} isLoading={false} connectionStatus="connected" />);
+    expect(screen.getByText(text)).toBeOnTheScreen();
+  });
+
+  it('updates stale payment tracking from the order after payment succeeds', () => {
+    const staleSummary = {
+      ...mockSummary,
+      milestones: [...mockSummary.milestones, { key: 'payment_completion', title: 'Nghiệm thu & Thanh toán', description: 'Đang chờ xác nhận thanh toán', status: 'in_progress' as const, reachedAt: null }],
+    };
+    render(<OrderTrackingTimeline summary={staleSummary} order={inspectionOrder} isLoading={false} connectionStatus="connected" />);
+    expect(screen.queryByText('Đang chờ xác nhận thanh toán')).toBeNull();
+    expect(screen.getByText('Đã thanh toán trước, chờ hoàn thành và nghiệm thu')).toBeOnTheScreen();
   });
 });

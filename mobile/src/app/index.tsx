@@ -7,6 +7,7 @@ import { Screen } from '@/components/ui/screen';
 import { Text } from '@/components/ui/text';
 import { RouteNames } from '@/constants/route-names';
 import { getDestinationByRoles } from '@/lib/auth/navigation';
+import { useConnectivity } from '@/lib/network/connectivity';
 import { useAuthStore } from '@/stores/use-auth-store';
 
 export default function IndexScreen() {
@@ -18,7 +19,9 @@ export default function IndexScreen() {
   const activeMode = useAuthStore.use.activeMode?.() ?? null;
 
   const hydrationError = useAuthStore.use.hydrationError();
-  const hydrate = useAuthStore.use.hydrate();
+  const offlineCustomerId = useAuthStore.use.offlineCustomerId?.();
+  const offlineWorkerId = useAuthStore.use.offlineWorkerId?.();
+  const isOffline = useConnectivity(state => state.connected === false);
   const logout = useAuthStore.use.logout();
   const isMountedRef = React.useRef(true);
 
@@ -48,10 +51,6 @@ export default function IndexScreen() {
       return;
     }
 
-    if (hydrationError) {
-      return;
-    }
-
     const safeReplace = (target: string) => {
       if (!isMountedRef.current) {
         return;
@@ -64,7 +63,16 @@ export default function IndexScreen() {
       }
     };
 
-    if (destination.type === 'ROUTE') {
+    if (offlineCustomerId) {
+      safeReplace(RouteNames.CUSTOMER_HOME);
+    }
+    else if (offlineWorkerId) {
+      safeReplace(RouteNames.WORKER_JOBS);
+    }
+    else if (!isAuthenticated && (hydrationError || isOffline)) {
+      safeReplace(RouteNames.PUBLIC_CATALOG_HOME);
+    }
+    else if (destination.type === 'ROUTE') {
       safeReplace(destination.path);
     }
     else if (destination.type === 'WELCOME') {
@@ -79,44 +87,7 @@ export default function IndexScreen() {
         clearTimeout(timer);
       }
     };
-  }, [rootNavigationState?.key, isHydrated, hydrationError, destination, router]);
-
-  // If session couldn't be verified due to network outage, offer Retry or Go to Login
-  if (isHydrated && hydrationError) {
-    return (
-      <Screen safeArea className="bg-neutral-50 dark:bg-neutral-950">
-        <View testID="session-network-error" className="flex-1 items-center justify-center px-6">
-          <View className="mb-4 size-16 items-center justify-center rounded-2xl bg-amber-500/10">
-            <Text className="text-3xl">📡</Text>
-          </View>
-          <Text className="text-center text-xl font-bold text-neutral-900 dark:text-white">
-            Không thể kết nối máy chủ
-          </Text>
-          <Text className="mt-2 text-center text-sm text-neutral-600 dark:text-neutral-400">
-            Không thể xác minh phiên đăng nhập của bạn lúc này. Vui lòng kiểm tra kết nối mạng và thử lại.
-          </Text>
-
-          <View className="mt-8 w-full max-w-xs space-y-3">
-            <Button
-              testID="retry-hydration-btn"
-              label="Thử lại kết nối"
-              variant="default"
-              onPress={() => hydrate()}
-            />
-            <Button
-              testID="goto-login-btn"
-              label="Đến trang Đăng nhập"
-              variant="outline"
-              onPress={async () => {
-                await logout();
-                router.replace(RouteNames.AUTH_LOGIN as any);
-              }}
-            />
-          </View>
-        </View>
-      </Screen>
-    );
-  }
+  }, [rootNavigationState?.key, isHydrated, isAuthenticated, hydrationError, isOffline, offlineCustomerId, offlineWorkerId, destination, router]);
 
   // Admin-only unsupported screen
   if (isHydrated && destination.type === 'ADMIN_UNSUPPORTED') {
@@ -160,6 +131,12 @@ export default function IndexScreen() {
         <Text className="mt-4 text-sm font-medium text-neutral-500 dark:text-neutral-400">
           Đang khôi phục phiên đăng nhập...
         </Text>
+        <Button
+          className="mt-4"
+          label="Xem danh mục dịch vụ"
+          variant="outline"
+          onPress={() => router.replace(RouteNames.PUBLIC_CATALOG_HOME)}
+        />
       </View>
     </Screen>
   );

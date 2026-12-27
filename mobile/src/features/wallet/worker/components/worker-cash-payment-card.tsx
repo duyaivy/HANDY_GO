@@ -8,10 +8,10 @@ import { useWorkerConfirmCash } from '../../hooks/use-worker-confirm-cash';
 import { walletQueryKeys } from '../../hooks/wallet-query-keys';
 import { formatPointsToVND } from '../../utils/formatters';
 
-export function WorkerCashPaymentCard({ orderId, completed }: { orderId: string; completed: boolean }) {
+export function WorkerCashPaymentCard({ orderId, completed, verifyCurrentOrder }: { orderId: string; completed: boolean; verifyCurrentOrder?: () => Promise<void> }) {
   const userId = useAuthStore.use.user()?.id;
   const query = useQuery({ queryKey: walletQueryKeys.paymentByOrder(orderId), queryFn: async () => (await PaymentApi.getPaymentByOrder(orderId)).data, enabled: completed, retry: false, refetchInterval: state => state.state.data && ['pending', 'processing', 'failed'].includes(state.state.data.status) ? 5000 : false });
-  const confirmation = useWorkerConfirmCash();
+  const confirmation = useWorkerConfirmCash(verifyCurrentOrder);
   const lock = useRef(false);
   const [error, setError] = useState<string | null>(null);
   if (!completed)

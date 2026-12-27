@@ -3,12 +3,13 @@ import * as React from 'react';
 import { Pressable, TouchableOpacity, View } from 'react-native';
 import { LoadingState, Text } from '@/components/ui';
 import { ServiceCard } from '@/features/catalog/components/service-card';
+import { CATALOG_FIRST_LOAD_MESSAGE } from '@/features/catalog/hooks/use-catalog';
 
 export type PopularServicesSectionProps = {
   services: ServiceResponseDto[];
   isLoading: boolean;
   isError: boolean;
-  onSelectService: (serviceId: string, service: ServiceResponseDto) => void;
+  onSelectService?: (serviceId: string, service: ServiceResponseDto) => void;
   onViewAll: () => void;
   onRetry: () => void;
 };
@@ -61,7 +62,8 @@ export const PopularServicesSection = React.memo(({
           onPress={onRetry}
         >
           <Text className="text-center text-[13px] font-medium text-red-600">
-            Không tải được dịch vụ. Nhấn để thử lại.
+            {CATALOG_FIRST_LOAD_MESSAGE}
+            {' Thử lại'}
           </Text>
         </Pressable>
       )}

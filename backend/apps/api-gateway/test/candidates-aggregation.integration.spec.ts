@@ -21,7 +21,7 @@ import { Test, type TestingModule } from '@nestjs/testing';
 import { type INestApplication, ValidationPipe } from '@nestjs/common';
 import request from 'supertest';
 import { ApiGatewayModule } from '../src/api-gateway.module.js';
-import { TokenVerifierService } from '@app/auth';
+import { SESSION_STATUS_CHECKER, TokenVerifierService } from '@app/auth';
 import { OrderClient } from '../src/candidates/clients/order.client.js';
 import { BiddingClient } from '../src/candidates/clients/bidding.client.js';
 import { MatchingClient } from '../src/candidates/clients/matching.client.js';
@@ -56,6 +56,12 @@ describe('Candidates Aggregation API Integration', () => {
     })
       .overrideProvider(TokenVerifierService)
       .useValue(mockTokenVerifier)
+      .overrideProvider(SESSION_STATUS_CHECKER)
+      .useValue({
+        isSessionActive: vi
+          .fn()
+          .mockResolvedValue({ active: true, source: 'authority' }),
+      })
       .overrideProvider(OrderClient)
       .useValue(mockOrderClient)
       .overrideProvider(BiddingClient)

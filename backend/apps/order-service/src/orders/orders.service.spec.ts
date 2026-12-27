@@ -4,6 +4,7 @@ import {
   ConflictException,
   ForbiddenException,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/order-client';
 import { OrdersService } from './orders.service.js';
@@ -272,8 +273,110 @@ describe('OrdersService', () => {
     );
   });
 
+  describe('acknowledgeInspection', () => {
+    const terms = { inspectionFeeSnapshot: '0', policyVersion: 'inspection-v1' };
+
+    it('records the owner and order policy once, and returns the stored acknowledgement on retry', async () => {
+      const configured = { ...validBaseOrder, inspectionFeeSnapshot: new Prisma.Decimal(0), inspectionPolicyVersion: terms.policyVersion };
+      const storedDate = new Date();
+      txMock.order.findUnique.mockResolvedValueOnce(configured).mockResolvedValueOnce({
+        ...configured, inspectionAcknowledgedAt: storedDate,
+        inspectionAcknowledgedBy: mockCustomerId, inspectionAcknowledgedVersion: terms.policyVersion,
+      });
+      txMock.order.update.mockResolvedValue({ inspectionAcknowledgedAt: storedDate });
+      await expect(service.acknowledgeInspection(mockOrderId, mockCustomerId, terms)).resolves.toMatchObject(terms);
+      await expect(service.acknowledgeInspection(mockOrderId, mockCustomerId, terms)).resolves.toMatchObject({
+        ...terms, acknowledgedAt: storedDate,
+      });
+      expect(txMock.order.update).toHaveBeenCalledOnce();
+      expect(txMock.order.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+        inspectionAcknowledgedBy: mockCustomerId, inspectionAcknowledgedVersion: terms.policyVersion,
+      }) }));
+    });
+
+    it.each([{ ...terms, inspectionFeeSnapshot: '50000' }, { ...terms, policyVersion: 'inspection-v2' }])(
+      'rejects terms that do not match the Order snapshot',
+      async (staleTerms) => {
+        txMock.order.findUnique.mockResolvedValue({
+          ...validBaseOrder, inspectionFeeSnapshot: new Prisma.Decimal(0), inspectionPolicyVersion: terms.policyVersion,
+        });
+        await expect(service.acknowledgeInspection(mockOrderId, mockCustomerId, staleTerms)).rejects.toMatchObject({
+          status: 409, response: { code: 'INSPECTION_TERMS_CHANGED' },
+        });
+        expect(txMock.order.update).not.toHaveBeenCalled();
+      },
+    );
+
+    it('denies a worker trying to acknowledge a customer order', async () => {
+      txMock.order.findUnique.mockResolvedValue(validBaseOrder);
+      await expect(service.acknowledgeInspection(mockOrderId, mockWorkerId, terms)).rejects.toMatchObject({ status: 403 });
+      expect(txMock.order.update).not.toHaveBeenCalled();
+    });
+  });
+
   describe('acceptProposal', () => {
     afterEach(() => vi.useRealTimers());
+    function acceptWithInspection(inspectionFee: number | null) {
+      const request = {
+        ...validServiceRequest, inspectionPolicyVersion: 'inspection-v1',
+        minimumBidPriceSnapshot: new Prisma.Decimal(150000),
+      };
+      const proposal = {
+        ...validProposal, serviceRequest: request, selectionSource: 'recommendation',
+        sourceBidId: null, sourceMatchResultId: 'match-1',
+      };
+      prismaMock.bookingProposal.findUnique.mockResolvedValue(proposal);
+      txMock.bookingProposal.findUnique.mockResolvedValue(proposal);
+      txMock.order.findUnique.mockResolvedValue(null);
+      txMock.order.create.mockImplementation(async ({ data }) => ({ ...validBaseOrder, ...data }));
+      txMock.orderStatusHistory.create.mockResolvedValue({ id: 'history-1', toStatus: 'created' });
+      const catalog = { getInspectionPricing: vi.fn().mockImplementation(async () => {
+        if (inspectionFee === null) throw new ServiceUnavailableException('Catalog no longer has inspection pricing');
+        return { inspectionFee, minimumAllowedPrice: Math.max(150000, inspectionFee) };
+      }) };
+      const orders = new OrdersService(
+        prismaMock as never, outboxRepoMock as never, undefined, { verifyProposalSource } as never, catalog as never,
+      );
+      return { orders, catalog };
+    }
+
+    it.each([0, 350000])('stores the fee %s at acceptance without changing the agreed price', async (fee) => {
+      const { orders, catalog } = acceptWithInspection(fee);
+      const accepted = await orders.acceptProposal(mockProposalId, mockWorkerId);
+      expect(catalog.getInspectionPricing).toHaveBeenCalledOnce();
+      expect(txMock.order.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+        inspectionFeeSnapshot: fee, inspectionPolicyVersion: 'inspection-v1', agreedPrice: validProposal.agreedPrice,
+      }) });
+      expect(accepted).toMatchObject({ inspectionFeeSnapshot: String(fee), inspectionPolicyVersion: 'inspection-v1' });
+      expect(outboxRepoMock.createEvent).toHaveBeenCalledWith(expect.objectContaining({
+        payload: expect.objectContaining({ inspectionFeeSnapshot: String(fee), inspectionPolicyVersion: 'inspection-v1' }),
+      }), txMock);
+      expect(verifyProposalSource).toHaveBeenCalledWith(expect.objectContaining({ selectionSource: 'recommendation' }));
+      catalog.getInspectionPricing.mockResolvedValue({ inspectionFee: fee + 1, minimumAllowedPrice: fee + 1 });
+      prismaMock.order.findUnique.mockResolvedValue({
+        ...validBaseOrder, inspectionFeeSnapshot: new Prisma.Decimal(fee), inspectionPolicyVersion: 'inspection-v1',
+      });
+      await expect(orders.findById(mockOrderId, mockCustomerId)).resolves.toMatchObject({
+        inspectionFeeSnapshot: String(fee), inspectionPolicyVersion: 'inspection-v1',
+      });
+      expect(catalog.getInspectionPricing).toHaveBeenCalledOnce();
+    });
+
+    it('requires renegotiation when the fee rises above the stored proposal amount', async () => {
+      const { orders } = acceptWithInspection(350001);
+      await expect(orders.acceptProposal(mockProposalId, mockWorkerId)).rejects.toMatchObject({
+        response: { code: 'PROPOSAL_PRICE_BELOW_MINIMUM', data: { minimumAllowedPrice: 350001 } },
+      });
+      expect(txMock.order.create).not.toHaveBeenCalled();
+      expect(outboxRepoMock.createEvent).not.toHaveBeenCalled();
+    });
+
+    it('fails closed if an enabled request no longer has authoritative pricing', async () => {
+      const { orders } = acceptWithInspection(null);
+      await expect(orders.acceptProposal(mockProposalId, mockWorkerId)).rejects.toMatchObject({ status: 503 });
+      expect(txMock.order.create).not.toHaveBeenCalled();
+    });
+
 
     it('rejects a stored fractional legacy agreement before writing an order', async () => {
       txMock.bookingProposal.findUnique.mockResolvedValue({
@@ -2174,6 +2277,7 @@ describe('OrdersService', () => {
       expect(prismaMock.order.findMany).toHaveBeenCalledWith({
         where: { status: 'disputed' },
         include: {
+          inspection: { include: { photos: true, extraCost: true } },
           evidences: {
             where: { evidenceType: 'dispute' },
             orderBy: { createdAt: 'desc' },

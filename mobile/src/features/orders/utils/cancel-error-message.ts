@@ -70,6 +70,10 @@ export function getCancelErrorMessage(error: unknown): string {
     return 'Thợ đã bắt đầu thực hiện công việc, không thể hủy tự động. Vui lòng liên hệ hỗ trợ.';
   }
 
+  if (code === 'INSPECTION_CANCEL_TERMS_REQUIRED') {
+    return 'Biên bản khảo sát đã có hoặc thay đổi. Vui lòng mở chi tiết đơn để kiểm tra và xác nhận phí khảo sát trước khi hủy.';
+  }
+
   if (code === 'INVALID_STATE_TRANSITION' || status === 409) {
     return 'Trạng thái yêu cầu đã thay đổi trên hệ thống. Vui lòng làm mới lại trang.';
   }

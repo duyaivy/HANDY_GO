@@ -16,7 +16,13 @@ import { RateLimitMiddleware } from './rate-limit/index.js';
 import { GatewayExceptionFilter } from './filters/index.js';
 import { FallbackController } from './fallback/index.js';
 import { GatewayAuthMiddleware } from './auth/gateway-auth.middleware.js';
-import { TokenVerifierService } from '@app/auth';
+import {
+  createOptionalHttpSessionStatusAuthority,
+  SessionRevocationModule,
+  TokenVerifierService,
+} from '@app/auth';
+import { ConfigService } from '@app/config';
+import { RedisModule, RedisService } from '@app/redis';
 import { CloudinaryModule } from '@app/cloudinary';
 import { UploadsController, UploadsModule } from './uploads/index.js';
 import { ChatMediaController } from './uploads/chat-media.controller.js';
@@ -38,6 +44,19 @@ import { CandidatesController, CandidatesModule } from './candidates/index.js';
     }),
     LoggerModule.forRoot('api-gateway'),
     JwtModule.register({}),
+    RedisModule,
+    SessionRevocationModule.forRootAsync({
+      imports: [RedisModule],
+      inject: [ConfigService, RedisService],
+      useFactory: (config: ConfigService, redis: RedisService) => ({
+        cache: redis,
+        authority: createOptionalHttpSessionStatusAuthority({
+          authServiceUrl: config.get('AUTH_SERVICE_URL'),
+          internalSecret: config.internalServiceSecret,
+          apiPrefix: config.get('API_PREFIX'),
+        }),
+      }),
+    }),
     HealthModule,
     CloudinaryModule,
     UploadsModule,

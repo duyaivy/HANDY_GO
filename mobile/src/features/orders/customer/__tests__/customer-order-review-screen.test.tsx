@@ -1,6 +1,7 @@
 import * as ImagePicker from 'expo-image-picker';
 import * as React from 'react';
 import { Alert } from 'react-native';
+import { setOrderTestSession } from '@/features/orders/__tests__/order-test-session';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@/lib/test-utils';
 import { ReviewsApi } from '@/services/reviews/reviews-api';
 import { useAuthStore } from '@/stores/use-auth-store';
@@ -38,6 +39,7 @@ jest.mock('@/features/tracking', () => {
 const initialAuthState = useAuthStore.getState();
 
 beforeEach(() => {
+  setOrderTestSession('Customer', 'cust-uuid-1');
   jest.spyOn(Alert, 'alert');
   jest.spyOn(OrdersApi, 'getStatusHistory').mockResolvedValue({
     data: [],

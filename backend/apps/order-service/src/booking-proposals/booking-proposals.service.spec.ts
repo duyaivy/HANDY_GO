@@ -81,6 +81,42 @@ describe('BookingProposalsService', () => {
   });
 
   describe('create', () => {
+    it('accepts newly negotiated terms at the inspection floor after bidding closes', async () => {
+      prismaMock.serviceRequest.findUnique.mockResolvedValue({
+        ...mockOpenRequest, status: RequestStatus.bidding_closed, serviceId: 'service-1',
+        inspectionPolicyVersion: 'inspection-v1', minimumBidPriceSnapshot: 150000,
+      });
+      prismaMock.bookingProposal.create.mockResolvedValue({ id: mockProposalId, agreedPrice: 250000 });
+      const catalog = { getInspectionPricing: vi.fn().mockResolvedValue({ inspectionFee: 250000, minimumAllowedPrice: 250000 }) };
+      verifierMock.verifyProposalSource.mockImplementation(async ({ minimumPrice }) => {
+        // The previously valid sourced bid is below the newly negotiated price.
+        if (200000 < minimumPrice) throw new Error('Historical bid is below the source floor');
+      });
+      const withInspection = new BookingProposalsService(prismaMock, verifierMock as never, { createEvent } as never, catalog as never);
+      await expect(withInspection.create(mockCustomerId, {
+        selectionSource: WorkerSelectionSource.bid, sourceBidId: 'bid-1',
+        serviceRequestId: mockRequestId, workerUserId: mockWorkerId,
+        agreedPrice: 250000, agreedScope: 'Repair',
+      })).resolves.toMatchObject({ agreedPrice: 250000 });
+    });
+
+    it.each([
+      { selectionSource: WorkerSelectionSource.bid, sourceBidId: 'bid-1' },
+      { selectionSource: WorkerSelectionSource.recommendation, sourceMatchResultId: 'match-1' },
+    ])('rejects a $selectionSource proposal below the current inspection floor', async (source) => {
+      prismaMock.serviceRequest.findUnique.mockResolvedValue({
+        ...mockOpenRequest, serviceId: 'service-1', inspectionPolicyVersion: 'inspection-v1',
+        minimumBidPriceSnapshot: 150000,
+      });
+      const catalog = { getInspectionPricing: vi.fn().mockResolvedValue({ inspectionFee: 250000, minimumAllowedPrice: 250000 }) };
+      const withInspection = new BookingProposalsService(prismaMock, verifierMock as never, { createEvent } as never, catalog as never);
+      await expect(withInspection.create(mockCustomerId, {
+        ...source, serviceRequestId: mockRequestId, workerUserId: mockWorkerId,
+        agreedPrice: 249999, agreedScope: 'Repair',
+      })).rejects.toMatchObject({ response: { code: 'PROPOSAL_PRICE_BELOW_MINIMUM', data: { minimumAllowedPrice: 250000 } } });
+      expect(prismaMock.bookingProposal.create).not.toHaveBeenCalled();
+    });
+
     describe.each([
       { selectionSource: WorkerSelectionSource.bid, sourceBidId: 'bid-1' },
       { selectionSource: WorkerSelectionSource.recommendation, sourceMatchResultId: 'match-1' },

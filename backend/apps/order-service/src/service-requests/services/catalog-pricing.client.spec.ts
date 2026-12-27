@@ -10,6 +10,13 @@ const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
 describe('Catalog pricing authority', () => {
   afterEach(() => vi.unstubAllGlobals());
+  it.each(['0', '250000'])('reads the authoritative fee %s for an enabled request', async (fee) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+      data: { id, isActive: true, basePriceMin: 150000, basePriceMax: 450000, inspectionFee: fee },
+    })));
+    await expect(client.getServicePricing(id)).resolves.toMatchObject({ inspectionFee: Number(fee) });
+  });
+
 
   it('reads the minimum through the internal service contract', async () => {
     const fetch = vi.fn().mockResolvedValue(

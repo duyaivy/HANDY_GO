@@ -6,7 +6,7 @@ describe('production service topology', () => {
   const config = {
     NODE_ENV: 'production',
     AI_SERVICE_URL: ai,
-    AUTH_SERVICE_URL: 'http://auth-service:3001',
+    AUTH_SERVICE_URL: 'http://10.77.0.1:3001',
     USER_TRUST_SERVICE_URL: 'http://10.77.0.1:3002',
     CATALOG_SERVICE_URL: 'http://10.77.0.3:3003',
     ORDER_SERVICE_URL: 'http://10.77.0.2:3004',
@@ -20,6 +20,12 @@ describe('production service topology', () => {
   };
 
   it('requires a reachable Auth origin for User Trust contact lookup', () => {
+    expect(() =>
+      validateProductionServiceEndpoints(
+        { ...config, AUTH_SERVICE_URL: 'http://auth-service:3001' },
+        'user-trust-service',
+      ),
+    ).not.toThrow();
     expect(() => validateProductionServiceEndpoints(config, 'user-trust-service')).not.toThrow();
     expect(() => validateProductionServiceEndpoints({ ...config, AUTH_SERVICE_URL: '' }, 'user-trust-service')).toThrow('AUTH_SERVICE_URL');
   });
@@ -30,6 +36,22 @@ describe('production service topology', () => {
       expect(() => validateProductionServiceEndpoints({ ...config,
         USER_TRUST_SERVICE_URL: 'http://user-trust-service:3002' }, caller)).toThrow(/over WireGuard/);
       expect(() => validateProductionServiceEndpoints(config, caller)).not.toThrow();
+    }
+
+    const crossHostAuthConfig = {
+      ...config,
+      WALLET_SERVICE_URL: 'http://wallet-service:3009',
+    };
+    for (const caller of ['matching-service', 'catalog-service', 'payment-service']) {
+      expect(() =>
+        validateProductionServiceEndpoints(
+          { ...crossHostAuthConfig, AUTH_SERVICE_URL: 'http://auth-service:3001' },
+          caller,
+        ),
+      ).toThrow(/over WireGuard/);
+      expect(() =>
+        validateProductionServiceEndpoints(crossHostAuthConfig, caller),
+      ).not.toThrow();
     }
 
     // Same-host caller (Gateway on VPS1) must use Docker DNS and reject WireGuard IP

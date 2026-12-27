@@ -148,3 +148,11 @@ describe("dispute-utils", () => {
     ).toBe(false);
   });
 });
+
+describe("HG-111 dispute actions", () => {
+  it("restricts a pre-repair inspection dispute and a cancelled inspection appeal", () => {
+    expect(getAllowedDisputeActions({ previousStatus: "confirmed", isInspectionDispute: true })).toEqual(["resume_previous_state", "cancel"]);
+    expect(getAllowedDisputeActions({ previousStatus: "cancelled", isInspectionDispute: true })).toEqual(["cancel"]);
+    expect(getDefaultDisputeAction("cancelled", true)).toBe("cancel");
+  });
+});

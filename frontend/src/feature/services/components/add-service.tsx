@@ -7,6 +7,7 @@ import { useCreateServiceMutation } from "../hooks/use-services";
 import { useResolvedParentCategorySuggestions } from "../hooks/use-resolved-category-suggestions";
 import { useUploadImage } from "@/feature/uploads/hooks/use-upload";
 import ServicePriceFields from "./service-price-fields";
+import InspectionFeeField from "./inspection-fee-field";
 import {
   CachedImageUpload,
   ServiceFormFieldErrors,
@@ -41,6 +42,7 @@ export default function AddServiceModal({
   const [description, setDescription] = useState("");
   const [basePriceMin, setBasePriceMin] = useState("");
   const [basePriceMax, setBasePriceMax] = useState("");
+  const [inspectionFee, setInspectionFee] = useState("");
   const [previewImage, setPreviewImage] = useState("");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isActive, setIsActive] = useState(true);
@@ -149,6 +151,7 @@ export default function AddServiceModal({
       isActive,
       basePriceMinInput: basePriceMin,
       basePriceMaxInput: basePriceMax,
+      inspectionFeeInput: inspectionFee,
       suggestionGroups: normalizedSuggestionGroups,
     });
 
@@ -183,6 +186,7 @@ export default function AddServiceModal({
       setDescription("");
       setBasePriceMin("");
       setBasePriceMax("");
+      setInspectionFee("");
       setPreviewImage("");
       setSelectedFile(null);
       uploadedImageCacheRef.current = null;
@@ -435,6 +439,14 @@ export default function AddServiceModal({
             minError={fieldErrors.basePriceMin}
             maxError={fieldErrors.basePriceMax}
             required={isActive}
+            disabled={isSubmitting}
+          />
+
+          <InspectionFeeField
+            idPrefix="add"
+            value={inspectionFee}
+            onChange={(value) => { setInspectionFee(value); clearFieldError("inspectionFee"); }}
+            error={fieldErrors.inspectionFee}
             disabled={isSubmitting}
           />
 

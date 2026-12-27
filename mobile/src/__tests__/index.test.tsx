@@ -108,7 +108,7 @@ describe('indexScreen Session Restoration & Gatekeeper', () => {
     expect(mockReplace).toHaveBeenCalledWith('/worker');
   });
 
-  it('renders network error screen when session hydration encounters network outage', () => {
+  it('opens public browsing when a network outage prevents session verification', () => {
     useAuthStore.setState({
       isHydrated: true,
       isAuthenticated: false,
@@ -117,9 +117,6 @@ describe('indexScreen Session Restoration & Gatekeeper', () => {
     });
 
     render(<IndexScreen />);
-    expect(screen.getByTestId('session-network-error')).toBeOnTheScreen();
-    expect(screen.getByText('Không thể kết nối máy chủ')).toBeOnTheScreen();
-    expect(screen.getByTestId('retry-hydration-btn')).toBeOnTheScreen();
-    expect(screen.getByTestId('goto-login-btn')).toBeOnTheScreen();
+    expect(mockReplace).toHaveBeenCalledWith('/browse');
   });
 });

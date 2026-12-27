@@ -1,3 +1,4 @@
+import { InspectionViewDto } from './inspection-view.dto.js';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class DisputePartyInfoDto {
@@ -40,6 +41,19 @@ export class AdminDisputeItemDto {
 
   @ApiPropertyOptional({ description: 'Status before dispute' })
   disputePreviousStatus: string | null;
+
+  @ApiPropertyOptional({ type: String, nullable: true })
+  inspectionFeeSnapshot?: string | null;
+  @ApiPropertyOptional({ type: String, nullable: true })
+  inspectionPolicyVersion?: string | null;
+  @ApiPropertyOptional({ type: InspectionViewDto, nullable: true })
+  inspection?: InspectionViewDto | null;
+  @ApiPropertyOptional({ type: String, nullable: true })
+  inspectionDisposition?: string | null;
+  @ApiPropertyOptional({ type: String, nullable: true })
+  inspectionResolutionId?: string | null;
+  @ApiPropertyOptional({ type: Date, nullable: true })
+  inspectionAppealDeadlineAt?: Date | null;
 
   @ApiProperty({ description: 'Customer User UUID' })
   customerUserId: string;

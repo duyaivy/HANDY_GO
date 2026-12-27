@@ -27,16 +27,17 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { CameraIcon, CloseIcon, GalleryIcon, PlayIcon, RetryIcon, SendIcon } from '@/components/ui/icons/handy-icons';
 import { Logger } from '@/services/logger/logger';
 import { useAuthStore } from '@/stores/use-auth-store';
-import { ChatApi, chatErrorMessage } from './chat-api';
+import { chatErrorMessage } from './chat-api';
 import { ChatDealBar } from './chat-deal-bar';
 import { uploadChatMedia } from './chat-media';
 import { ChatMediaCard } from './chat-media-card';
 import { useChat } from './use-chat';
 import { useChatKeyboard } from './use-chat-keyboard';
+import { chatReader } from './use-chat-read-access';
 
 type Outgoing = { input: MessageSendInput; pending: boolean; error?: string; preview?: ImagePickerAsset };
 export function ChatScreen() {
-  const participant = useAuthStore(state => state.isAuthenticated ? state.user?.id : null);
+  const participant = useAuthStore(chatReader);
   return <ParticipantChatScreen key={participant || 'guest'} />;
 }
 
@@ -48,7 +49,7 @@ function ParticipantChatScreen() {
   const [foreground, setForeground] = useState(
     AppState.currentState === 'active',
   );
-  const userId = useAuthStore(state => state.user?.id);
+  const userId = useAuthStore(chatReader);
   const chat = useChat(id, focused && foreground);
   const [content, setContent] = useState('');
   const [reply, setReply] = useState<ChatMessage | null>(null);
@@ -67,15 +68,11 @@ function ParticipantChatScreen() {
   const upload = useRef<AbortController | null>(null);
 
   const handleRefresh = async () => {
-    if (refreshing)
+    if (refreshing || !chat.online)
       return;
     setRefreshing(true);
     try {
-      await Promise.allSettled([
-        chat.detail.refetch(),
-        chat.history.refetch(),
-        chat.refresh(),
-      ]);
+      await chat.refresh();
     }
     finally {
       if (mounted.current) {
@@ -83,6 +80,8 @@ function ParticipantChatScreen() {
       }
     }
   };
+  const refreshRef = useRef(handleRefresh);
+  refreshRef.current = handleRefresh;
 
   const panResponder = useRef(
     PanResponder.create({
@@ -100,7 +99,7 @@ function ParticipantChatScreen() {
       },
       onPanResponderRelease: (_evt, gestureState) => {
         if (gestureState.dy >= PULL_THRESHOLD && scrollOffsetY.current <= 5) {
-          void handleRefresh();
+          void refreshRef.current();
         }
         setPullDistance(0);
       },
@@ -119,6 +118,13 @@ function ParticipantChatScreen() {
       upload.current?.abort();
     };
   }, []);
+  useEffect(() => {
+    if (!chat.online || chat.deniedRead) {
+      // The signed photo URL can expire before the app reconnects.
+      // eslint-disable-next-line react-hooks-extra/no-direct-set-state-in-use-effect
+      setPhoto(null);
+    }
+  }, [chat.online, chat.deniedRead]);
 
   const send = async (input: MessageSendInput, preview?: ImagePickerAsset) => {
     setOutgoing(old => [
@@ -147,13 +153,15 @@ function ParticipantChatScreen() {
           ),
         );
       }
-      void chat.detail.refetch();
+      if (chat.online)
+        void chat.detail.refetch();
     }
   };
   const submit = async () => {
     if (
       busy.current
-      || !chat.detail.data?.permissions.send
+      || !chat.verifiedSend
+      || !chat.connected
       || (!content.trim() && !asset)
     ) {
       return;
@@ -258,7 +266,7 @@ function ParticipantChatScreen() {
     ], { cancelable: true });
   };
   const resolveMedia = async (message: ChatMessage, attachmentId: string) => {
-    const page = await ChatApi.history(id, {
+    const page = await chat.fetchHistory({
       beforeSequence: String(BigInt(message.sequence) + 1n),
       limit: 1,
     });
@@ -288,6 +296,14 @@ function ParticipantChatScreen() {
       </SafeAreaView>
     );
   }
+  if (chat.deniedRead) {
+    return (
+      <SafeAreaView>
+        <Stack.Screen options={{ title: 'Trò chuyện', headerShown: true }} />
+        <Text style={{ padding: 16 }}>Bạn không còn quyền xem cuộc trò chuyện này.</Text>
+      </SafeAreaView>
+    );
+  }
   const messages = chat.history.data?.items ?? [];
   const failed = outgoing.filter(
     item =>
@@ -297,7 +313,7 @@ function ParticipantChatScreen() {
           && message.clientMessageId === item.input.clientMessageId,
       ),
   );
-  const canSend = chat.detail.data?.permissions.send === true;
+  const canSend = chat.verifiedSend;
   const conversation = chat.detail.data;
   const peerName = userId === conversation?.customerId ? conversation?.workerName : conversation?.customerName;
   const title = peerName?.trim() || params.name || (conversation ? userId === conversation.customerId ? 'Thợ dịch vụ' : 'Khách hàng' : 'Trò chuyện dịch vụ');
@@ -331,14 +347,17 @@ function ParticipantChatScreen() {
             <Text style={{ color: '#475569', fontSize: 13, fontWeight: '500', textAlign: 'center' }}>
               {conversation?.serviceName ? `Yêu cầu ${conversation.serviceName}` : 'Trao đổi về yêu cầu dịch vụ'}
             </Text>
-            {!canSend && chat.detail.data && (
+            {!chat.online && chat.history.data?.before && (
+              <Text style={{ color: '#475569', paddingTop: 6 }}>Kết nối mạng để tải tin nhắn cũ hơn.</Text>
+            )}
+            {chat.online && !canSend && chat.detail.isSuccess && (
               <Text style={{ color: '#92400E', paddingTop: 6 }}>
                 Chỉ xem lịch sử: báo giá hoặc đơn hàng không còn cho phép nhắn
                 tin.
               </Text>
             )}
           </View>
-          {conversation && (
+          {chat.online && chat.detail.isSuccess && conversation && (
             <ChatDealBar
               conversation={conversation}
               userId={userId}
@@ -353,7 +372,7 @@ function ParticipantChatScreen() {
               }}
             />
           )}
-          {(chat.detail.isError || chat.history.isError || chat.syncError) && (
+          {chat.online && (chat.detail.isError || chat.history.isError || chat.syncError) && (
             <Pressable
               testID="chat-error-banner"
               accessibilityRole="button"
@@ -401,7 +420,7 @@ function ParticipantChatScreen() {
             </View>
           )}
           <View testID="chat-messages-container" style={{ flex: 1 }} {...panResponder.panHandlers}>
-            {chat.history.isPending && !chat.history.data
+            {(chat.opening || (chat.online && chat.history.isPending)) && !chat.history.data
               ? (
                   <ActivityIndicator style={{ flex: 1 }} />
                 )
@@ -430,7 +449,7 @@ function ParticipantChatScreen() {
                     )}
                     onEndReachedThreshold={0.2}
                     onEndReached={() => {
-                      if (!olderBusy && chat.history.data?.before) {
+                      if (chat.online && !olderBusy && chat.history.data?.before) {
                         setOlderBusy(true);
                         void chat
                           .older()
@@ -450,7 +469,9 @@ function ParticipantChatScreen() {
                             fontSize: 14,
                           }}
                         >
-                          Hãy bắt đầu trao đổi về yêu cầu dịch vụ.
+                          {chat.history.data
+                            ? 'Hãy bắt đầu trao đổi về yêu cầu dịch vụ.'
+                            : 'Chưa có lịch sử đã lưu. Kết nối mạng để tải tin nhắn.'}
                         </Text>
                       </View>
                     )}
@@ -563,6 +584,7 @@ function ParticipantChatScreen() {
                             <ChatMediaCard
                               key={attachment.id}
                               attachment={attachment}
+                              offline={!chat.online}
                               onOpen={() => {
                                 void openMedia(item, attachment.id);
                               }}
@@ -741,7 +763,7 @@ function ParticipantChatScreen() {
           </View>
         </View>
         <Modal
-          visible={Boolean(photo)}
+          visible={chat.online && Boolean(photo)}
           transparent
           onRequestClose={() => setPhoto(null)}
         >

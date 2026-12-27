@@ -33,6 +33,12 @@ export const DEFAULT_PRODUCTION_POLICIES: Partial<
   'matching.eligible_workers.ready': { mode: 'optional', roles: ['worker'] },
   'booking_proposal.created': { mode: 'mandatory', roles: ['worker'] },
   'matching.completed': { mode: 'optional', roles: ['customer'] },
+  'order.inspection.reported': { mode: 'mandatory', roles: ['customer'] },
+  'order.inspection.reminder': { mode: 'mandatory', roles: ['customer'] },
+  'order.inspection.decided': { mode: 'mandatory', roles: ['worker'] },
+  'order.inspection.resolution_updated': { mode: 'mandatory', roles: ['customer', 'worker'] },
+  'order.extra_cost.approved': { mode: 'mandatory', roles: ['customer'] },
+  'payment.inspection.resolved': { mode: 'mandatory', roles: ['customer', 'worker'] },
   'order.dispute.decision.recorded': { mode: 'mandatory', roles: ['customer', 'worker'] },
   'order.dispute.resolved': { mode: 'mandatory', roles: ['customer', 'worker'] },
   'order.warranty.completed': { mode: 'mandatory', roles: ['customer', 'worker'] },
@@ -148,6 +154,18 @@ export class NotificationPolicy {
     policy?: EventPolicy;
     skipReason?: string;
   } {
+    if (event.eventType === 'order.inspection.reminder' && Date.parse(event.data.decisionDeadlineAt) <= Date.now()) {
+      return { skipReason: 'INSPECTION_REMINDER_EXPIRED' };
+    }
+    if (event.eventType === 'order.extra_cost.approved' && !event.data.reportId) {
+      return { skipReason: 'LEGACY_EXTRA_COST' };
+    }
+    if (event.eventType === 'payment.refunded' && event.data.purpose === 'inspection') {
+      return { skipReason: 'DEDICATED_INSPECTION_EVENT' };
+    }
+    if (event.eventType === 'order.cancelled' && event.data.inspectionDisposition && !this.policies.events[event.eventType]) {
+      return { policy: { mode: 'mandatory', roles: ['customer', 'worker'] } };
+    }
     if (event.eventType === 'order.status.changed') {
       if ('resolutionId' in event.data) return { skipReason: 'DEDICATED_DISPUTE_EVENT' };
       if (event.data.notificationKind !== 'status_update')

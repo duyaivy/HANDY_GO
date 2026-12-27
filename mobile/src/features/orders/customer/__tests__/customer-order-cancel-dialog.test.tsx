@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Alert } from 'react-native';
+import { resetOrderTestSession, setOrderTestSession } from '@/features/orders/__tests__/order-test-session';
 import { cleanup, fireEvent, render, screen, waitFor } from '@/lib/test-utils';
 import { OrdersApi } from '../../api/orders.api';
 import { CustomerOrderCancelDialog } from '../screens/customer-order-cancel-dialog';
@@ -15,7 +16,17 @@ jest.mock('expo-router', () => ({
   useLocalSearchParams: jest.fn(() => ({})),
 }));
 
+beforeEach(() => {
+  setOrderTestSession();
+  jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
+    data: { id: 'ord-12345', customerUserId: 'cust-1', status: 'confirmed' },
+    statusCode: 200,
+    message: 'OK',
+  } as any);
+});
+
 afterEach(() => {
+  void resetOrderTestSession();
   cleanup();
   jest.clearAllMocks();
   jest.restoreAllMocks();
@@ -48,7 +59,7 @@ describe('customerOrderCancelDialog', () => {
     const cancelSpy = jest.spyOn(OrdersApi, 'cancelOrder').mockResolvedValue({
       statusCode: 200,
       message: 'OK',
-      data: { id: 'ord-12345', status: 'cancelled' } as any,
+      data: { id: 'ord-12345', customerUserId: 'cust-1', status: 'cancelled' } as any,
     });
 
     render(<CustomerOrderCancelDialog orderId="ord-12345" />);
@@ -103,7 +114,7 @@ describe('customerOrderCancelDialog', () => {
     jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
       statusCode: 200,
       message: 'OK',
-      data: { id: 'ord-12345', status: 'cancelled' } as any,
+      data: { id: 'ord-12345', customerUserId: 'cust-1', status: 'cancelled' } as any,
     });
 
     render(<CustomerOrderCancelDialog orderId="ord-12345" />);
@@ -129,7 +140,7 @@ describe('customerOrderCancelDialog', () => {
     jest.spyOn(OrdersApi, 'getOrderDetail').mockResolvedValue({
       statusCode: 200,
       message: 'OK',
-      data: { id: 'ord-12345', status: 'in_progress' } as any,
+      data: { id: 'ord-12345', customerUserId: 'cust-1', status: 'in_progress' } as any,
     });
 
     render(<CustomerOrderCancelDialog orderId="ord-12345" />);

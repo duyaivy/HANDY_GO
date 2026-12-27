@@ -191,6 +191,10 @@ describe('WalletClient & HG-99 event/hold helpers', () => {
       },
     });
 
+    expect(paymentRefundedEvent(subject, { id: 'ref-1', amountVnd: 400000n }).payload).not.toHaveProperty('purpose');
+    expect(paymentRefundedEvent(subject, { id: 'ref-1', amountVnd: 400000n }, 'inspection-decision').payload)
+      .toMatchObject({ purpose: 'inspection', decisionId: 'inspection-decision' });
+
     expect(
       paymentSettledEvent(subject, {
         id: 'set-1',

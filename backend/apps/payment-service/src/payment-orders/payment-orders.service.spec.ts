@@ -96,6 +96,17 @@ function build(initial: Partial<Record<string, unknown>> = {}) {
 }
 
 describe('PaymentOrdersService.open', () => {
+  it('rejects an enabled checkout without acknowledgement even if the Order payable flag is true', async () => {
+    const h = build({ inspectionFeeSnapshot: 0n, inspectionPolicyVersion: 'inspection-v1' });
+    h.orders.getEligibility.mockResolvedValue(eligible({
+      inspectionFeeSnapshot: 0n, inspectionPolicyVersion: 'inspection-v1', inspectionAcknowledged: false,
+    }));
+    await expect(h.service.open(customerId, { orderId, method: 'point' })).rejects.toMatchObject({
+      status: 409, response: { code: 'INSPECTION_ACK_REQUIRED' },
+    });
+    expect(h.wallet.debitPayment).not.toHaveBeenCalled();
+  });
+
   it('rejects cash method with 409 Conflict for upfront payment policy', async () => {
     const { service, tx, wallet } = build({ method: null });
     await expect(service.open(customerId, { orderId, method: 'cash' })).rejects.toMatchObject({
@@ -250,6 +261,41 @@ describe('PaymentOrdersService.confirmCash (legacy historical receivables)', () 
 });
 
 describe('PaymentOrdersService.payWithPoints', () => {
+  it.each([
+    ['unacknowledged', { inspectionFeeSnapshot: 0n, inspectionPolicyVersion: 'inspection-v1', inspectionAcknowledged: false }],
+    ['different fee', { inspectionFeeSnapshot: 10000n, inspectionPolicyVersion: 'inspection-v1', inspectionAcknowledged: true }],
+    ['different policy', { inspectionFeeSnapshot: 0n, inspectionPolicyVersion: 'inspection-v2', inspectionAcknowledged: true }],
+    ['different base price', { inspectionFeeSnapshot: 0n, inspectionPolicyVersion: 'inspection-v1', inspectionAcknowledged: true, amount: 100001n }],
+    ['different worker', { inspectionFeeSnapshot: 0n, inspectionPolicyVersion: 'inspection-v1', inspectionAcknowledged: true, workerUserId: randomUUID() }],
+    ['missing terms', {}],
+  ] as const)('never debits with %s', async (_label, terms) => {
+    const h = build({ inspectionFeeSnapshot: 0n, inspectionPolicyVersion: 'inspection-v1' });
+    h.orders.getEligibility.mockResolvedValue(eligible(terms));
+    await expect(h.service.payWithPoints(customerId, h.state.payment.id)).rejects.toMatchObject({ status: 409 });
+    expect(h.tx.paymentAttempt.create).not.toHaveBeenCalled();
+    expect(h.wallet.debitPayment).not.toHaveBeenCalled();
+  });
+
+  it('does not create an inspection payment attempt if cancellation wins the payment lock', async () => {
+    const terms = { inspectionFeeSnapshot: 0n, inspectionPolicyVersion: 'inspection-v1' };
+    const h = build(terms);
+    h.orders.getEligibility.mockResolvedValue(eligible({ ...terms, inspectionAcknowledged: true }));
+    h.tx.payment.findUnique.mockImplementationOnce(async () => ({ ...h.state.payment, status: 'cancelled' }));
+    await expect(h.service.payWithPoints(customerId, h.state.payment.id)).rejects.toMatchObject({ status: 409 });
+    expect(h.tx.paymentAttempt.create).not.toHaveBeenCalled();
+    expect(h.wallet.debitPayment).not.toHaveBeenCalled();
+  });
+
+  it('debits the full agreed price after acknowledgement of a zero-fee inspection', async () => {
+    const h = build({ inspectionFeeSnapshot: 0n, inspectionPolicyVersion: 'inspection-v1' });
+    h.orders.getEligibility.mockResolvedValue(eligible({
+      inspectionFeeSnapshot: 0n, inspectionPolicyVersion: 'inspection-v1', inspectionAcknowledged: true,
+    }));
+    h.wallet.debitPayment.mockResolvedValue({ outcome: 'ok', status: 200, data: { status: 'completed' } });
+    await h.service.payWithPoints(customerId, h.state.payment.id);
+    expect(h.wallet.debitPayment).toHaveBeenCalledWith(customerId, expect.objectContaining({ grossAmount: '100000' }));
+  });
+
   it.each(['created', 'confirmed'])(
     'debits into escrow when order is %s (orderCompletedAt = null) and creates pending PaymentSettlement',
     async (orderStatus) => {

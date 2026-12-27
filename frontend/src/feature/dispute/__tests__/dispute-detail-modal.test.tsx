@@ -1787,5 +1787,79 @@ describe("DisputeDetailModal", () => {
       await screen.findByText(/Quyết định vừa xử lý đã bị thay thế/i),
     ).toBeInTheDocument();
   });
+  describe("HG-111 inspection appeal", () => {
+    const report = {
+      reportId: "report-1", submittedAt: "2026-11-30T08:00:00.000Z",
+      decisionDeadlineAt: "2026-11-30T08:30:00.000Z", actualCondition: "Máy bị hỏng tụ điện",
+      photos: [{ id: "photo-1", mediaUrl: "https://cdn.example.test/report.jpg" }],
+      recommendation: "retain_price", extraCostId: null, decision: null,
+      decisionId: null, decidedAt: null, decisionResumedAt: null,
+    };
+    const fields = { inspectionPolicyVersion: "inspection-v1", inspectionFeeSnapshot: "50000", inspection: report };
+    const dispute: AdminDisputeItem = { ...baseDispute, ...fields, disputePreviousStatus: "cancelled" };
+    const detail: DisputeOrderDetail = { ...baseDetail, ...fields, disputePreviousStatus: "cancelled", inspectionFinancialStatus: "pending", inspectionResolutionId: "resolution-1" };
+    const props = (onResolveDispute: ReturnType<typeof vi.fn>) => ({
+      dispute, detail, isLoading: false, error: null, isSubmitting: false, isCurrentDisputeReady: true,
+      onRetry: vi.fn(), onClose: vi.fn(), onViewUser: vi.fn(), onResolveDispute,
+    });
+
+    it("requires explicit disposition, shows report and sends exact decision without manual amount", async () => {
+      const onResolve = vi.fn().mockResolvedValue({ ...detail, status: "cancelled" });
+      render(<DisputeDetailModal {...props(onResolve)} />);
+      expect(screen.getByText(/Tình trạng thực tế: Máy bị hỏng tụ điện/)).toBeInTheDocument();
+      expect(screen.getByText(/Đang chờ xác nhận tài chính/)).toBeInTheDocument();
+      expect(screen.queryByText("Hoàn thành đơn hàng")).not.toBeInTheDocument();
+      expect(screen.queryByText("Khôi phục trạng thái trước tranh chấp")).not.toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText(/Lý do đưa ra quyết định/i), { target: { value: "Đã xác minh biên bản khảo sát" } });
+      expect(screen.getByRole("button", { name: "Xác nhận giải quyết" })).toBeDisabled();
+      fireEvent.change(screen.getByLabelText("Kết luận phí khảo sát"), { target: { value: "valid_inspection_fee" } });
+      fireEvent.click(screen.getByRole("button", { name: "Xác nhận giải quyết" }));
+      expect(screen.getByText(/Xác nhận giữ phí khảo sát đã chốt/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Xác nhận" }));
+      await waitFor(() => expect(onResolve).toHaveBeenCalledWith(detail.id, {
+        action: "cancel", resolutionNote: "Đã xác minh biên bản khảo sát", inspectionDisposition: "valid_inspection_fee",
+      }));
+      expect(await screen.findByText(/Đã ghi nhận kết luận khảo sát/)).toBeInTheDocument();
+    });
+
+    it("adds labelled inspection photos to the evidence gallery without duplication", () => {
+      render(<DisputeDetailModal {...props(vi.fn())} />);
+      fireEvent.click(screen.getByRole("tab", { name: /Bằng chứng/ }));
+      expect(screen.getByText("Ảnh khảo sát")).toBeInTheDocument();
+      expect(screen.getByRole("img", { name: "Máy bị hỏng tụ điện" })).toHaveAttribute("src", report.photos[0].mediaUrl);
+    });
+
+    it("cannot select valid fee before a report exists", () => {
+      const onResolve = vi.fn();
+      render(<DisputeDetailModal {...props(onResolve)} dispute={{ ...dispute, disputePreviousStatus: "confirmed", inspection: null }}
+        detail={{ ...detail, disputePreviousStatus: "confirmed", inspection: null }} />);
+      fireEvent.click(screen.getByLabelText(/Hủy đơn hàng/));
+      expect(screen.getByRole("option", { name: /Khảo sát hợp lệ/ })).toBeDisabled();
+      expect(screen.queryByText("Hoàn thành đơn hàng")).not.toBeInTheDocument();
+    });
+
+    it("persists exact disposition and blocks conflicting retry after unknown failure", async () => {
+      const onResolve = vi.fn().mockRejectedValueOnce(new Error("Mất phản hồi")).mockResolvedValue({ ...detail, status: "cancelled" });
+      const p = props(onResolve);
+      const view = render(<DisputeDetailModal {...p} />);
+      fireEvent.change(screen.getByLabelText(/Lý do đưa ra quyết định/i), { target: { value: "Đã xác minh biên bản khảo sát" } });
+      fireEvent.change(screen.getByLabelText("Kết luận phí khảo sát"), { target: { value: "no_inspection_fee" } });
+      fireEvent.click(screen.getByRole("button", { name: "Xác nhận giải quyết" }));
+      fireEvent.click(screen.getByRole("button", { name: "Xác nhận" }));
+      await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+      view.unmount();
+      render(<DisputeDetailModal {...p} />);
+      expect(screen.getByLabelText("Kết luận phí khảo sát")).toHaveValue("no_inspection_fee");
+      fireEvent.change(screen.getByLabelText("Kết luận phí khảo sát"), { target: { value: "valid_inspection_fee" } });
+      expect(screen.getByRole("button", { name: "Xác nhận giải quyết" })).toBeDisabled();
+      fireEvent.change(screen.getByLabelText("Kết luận phí khảo sát"), { target: { value: "no_inspection_fee" } });
+      fireEvent.click(screen.getByRole("button", { name: "Xác nhận giải quyết" }));
+      fireEvent.click(screen.getByRole("button", { name: "Xác nhận" }));
+      await waitFor(() => expect(onResolve).toHaveBeenCalledTimes(2));
+      expect(onResolve.mock.calls[1]).toEqual(onResolve.mock.calls[0]);
+    });
+  });
+
 });
 

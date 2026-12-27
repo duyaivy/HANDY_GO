@@ -3,10 +3,15 @@ import { UserTrustServiceController } from './user-trust-service.controller.js';
 import { UserTrustServiceService } from './user-trust-service.service.js';
 import { HealthModule } from './health/health.module.js';
 import { LoggerModule } from '@app/logger';
-import { ConfigModule } from '@app/config';
+import { ConfigModule, ConfigService } from '@app/config';
 import { RabbitMQModule } from '@app/rabbitmq';
 import { UserTrustDatabaseModule } from '@app/database';
-import { AuthModule } from '@app/auth';
+import {
+  AuthModule,
+  createOptionalHttpSessionStatusAuthority,
+  SessionRevocationModule,
+} from '@app/auth';
+import { RedisModule, RedisService } from '@app/redis';
 import { CloudinaryModule } from '@app/cloudinary';
 import { KycModule } from './kyc/kyc.module.js';
 import { WorkersModule } from './workers/index.js';
@@ -29,6 +34,19 @@ import { AuthClient } from './clients/auth.client.js';
     HealthModule,
     RabbitMQModule,
     UserTrustDatabaseModule,
+    RedisModule,
+    SessionRevocationModule.forRootAsync({
+      imports: [RedisModule],
+      inject: [ConfigService, RedisService],
+      useFactory: (config: ConfigService, redis: RedisService) => ({
+        cache: redis,
+        authority: createOptionalHttpSessionStatusAuthority({
+          authServiceUrl: config.get('AUTH_SERVICE_URL'),
+          internalSecret: config.internalServiceSecret,
+          apiPrefix: config.get('API_PREFIX'),
+        }),
+      }),
+    }),
     AuthModule,
     CloudinaryModule,
     KycModule,

@@ -9,6 +9,7 @@ export interface UnifiedDisputeEvidence {
   description?: string | null;
   submittedByUserId?: string | null;
   createdAt: string;
+  isInspection?: boolean;
 }
 
 interface Props {
@@ -153,6 +154,7 @@ export default function DisputeEvidenceTab({
                       {title}
                     </h4>
                     {submitterBadge}
+                    {evidence.isInspection && <span className="rounded bg-amber-50 px-2 py-0.5 text-xs text-amber-800">Ảnh khảo sát</span>}
                   </div>
 
                   {isVideo ? (

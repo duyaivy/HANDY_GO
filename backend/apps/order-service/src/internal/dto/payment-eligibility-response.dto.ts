@@ -75,6 +75,15 @@ export class PaymentEligibilityResponseDto {
   @ApiProperty({ description: 'Whether the order can be paid right now under its paymentFlow' })
   isEligibleForPayment: boolean;
 
+  @ApiPropertyOptional({ type: String, nullable: true })
+  inspectionFeeSnapshot?: string | null;
+
+  @ApiPropertyOptional({ type: String, nullable: true })
+  inspectionPolicyVersion?: string | null;
+
+  @ApiPropertyOptional({ type: Boolean })
+  inspectionAcknowledged?: boolean;
+
   @ApiPropertyOptional({ description: 'Reason if not eligible for payment' })
   paymentReason?: string;
 
@@ -128,6 +137,9 @@ export class InternalOrderExtraCostResponseDto {
   @ApiPropertyOptional({ description: 'Active Payment attempt ID holding the reservation', nullable: true })
   activePaymentAttemptId?: string | null;
 
+  @ApiPropertyOptional({ description: "Committed inspection decision authorizing this linked pre-repair extra cost" })
+  inspectionDecisionId?: string;
+
   @ApiPropertyOptional({ description: 'Timestamp customer approved this extra cost', nullable: true })
   approvedAt?: Date | null;
 }
@@ -167,6 +179,16 @@ export class SettlementClaimDto {
   @IsNotEmpty()
   @MaxLength(150)
   claimId!: string;
+  @ApiPropertyOptional({ enum: ['inspection'] })
+  @IsOptional()
+  @IsIn(['inspection'])
+  purpose?: 'inspection';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsUUID()
+  decisionId?: string;
+
 }
 
 export class SettlementClaimResponseDto {

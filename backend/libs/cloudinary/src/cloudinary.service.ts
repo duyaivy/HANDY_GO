@@ -290,6 +290,30 @@ export class CloudinaryService {
     );
   }
 
+  /** Verify receipt ownership and resolve the existing public image URL from the provider. */
+  async verifyInspectionPhoto(input: {
+    publicId: string;
+    ownerId: string;
+    uploadReceipt: string;
+  }): Promise<string | null> {
+    if (!/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(input.publicId) ||
+        input.publicId.length > 512 ||
+        !(await this.verifyReviewMedia({ ...input, mediaType: 'image' }))) return null;
+    try {
+      const asset = await this.cloudinaryClient.api.resource(input.publicId, {
+        resource_type: 'image', type: 'upload', timeout: 1500,
+      });
+      const url = new URL(asset.secure_url);
+      if (asset.public_id !== input.publicId || asset.resource_type !== 'image' ||
+          asset.type !== 'upload' || url.protocol !== 'https:' ||
+          url.hostname !== 'res.cloudinary.com' ||
+          !url.pathname.startsWith(`/${this.configService.cloudinaryCloudName}/image/upload/`)) return null;
+      return url.toString();
+    } catch {
+      return null;
+    }
+  }
+
   private chatContext(
     ownerId: string,
     key: string,

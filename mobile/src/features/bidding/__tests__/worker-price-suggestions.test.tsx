@@ -137,3 +137,17 @@ it('refreshes request pricing and displays the API floor if the client has legac
   expect(OrdersApi.getRequestDetail).toHaveBeenCalledTimes(2);
   expect(screen.getByRole('button', { name: 'Cập nhật báo giá' })).toBeDisabled();
 });
+
+it('uses the live inspection floor instead of the base snapshot', async () => {
+  mockExisting = false;
+  jest.mocked(OrdersApi.getRequestDetail).mockResolvedValue({
+    statusCode: 200,
+    message: 'OK',
+    data: { ...request, inspectionPolicyVersion: 'inspection-v1', inspectionFee: '400000', minimumAllowedPrice: '400000' },
+  });
+  render(<WorkerBidModal visible onClose={jest.fn()} request={{ id: 'request' } as DiscoverableJobItem} />);
+  await screen.findByText('Giá báo tối thiểu 400.000 đ');
+  const input = screen.getByPlaceholderText('Nhập số tiền (VD: 250000)');
+  fireEvent.changeText(input, '399999');
+  expect(screen.getByRole('button', { name: 'Gửi báo giá' })).toBeDisabled();
+});

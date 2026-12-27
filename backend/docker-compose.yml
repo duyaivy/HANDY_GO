@@ -152,6 +152,7 @@ services:
       NEST_PROJECT: catalog-service
       DATABASE_URL_CATALOG: ${DATABASE_URL_CATALOG:-}
       PORT: '3003'
+      AUTH_SERVICE_URL: http://auth-service:3001
     ports:
       - '3003:3003'
 
@@ -167,6 +168,7 @@ services:
       DATABASE_URL_ORDER: ${DATABASE_URL_ORDER:-}
       PORT: '3004'
       ORDER_ENABLE_MOCK_VERIFIER: ${ORDER_ENABLE_MOCK_VERIFIER:-true}
+      ORDER_INSPECTION_ENABLED: ${ORDER_INSPECTION_ENABLED:-false}
       BIDDING_SERVICE_URL: http://bidding-service:3005
       MATCHING_SERVICE_URL: http://matching-service:3006
       AUTH_SERVICE_URL: http://auth-service:3001
@@ -203,6 +205,7 @@ services:
       NEST_PROJECT: matching-service
       DATABASE_URL_MATCHING: ${DATABASE_URL_MATCHING:-}
       PORT: '3006'
+      AUTH_SERVICE_URL: http://auth-service:3001
       USER_TRUST_SERVICE_URL: http://user-trust-service:3002
       AI_SERVICE_URL: ${AI_SERVICE_URL:-http://host.docker.internal:8000}
       AI_SERVICE_TIMEOUT_MS: ${AI_SERVICE_TIMEOUT_MS:-15000}
@@ -218,6 +221,7 @@ services:
       NEST_PROJECT: payment-service
       DATABASE_URL_PAYMENT: ${DATABASE_URL_PAYMENT:-}
       PORT: '3007'
+      AUTH_SERVICE_URL: http://auth-service:3001
       ORDER_SERVICE_URL: http://order-service:3004
       WALLET_SERVICE_URL: http://wallet-service:3009
       USER_TRUST_SERVICE_URL: http://user-trust-service:3002

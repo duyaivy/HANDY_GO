@@ -914,12 +914,12 @@ describe('OrderService E2E Test Suite (Comprehensive Lifecycle)', () => {
           .expect(200);
       });
 
-      it('rejects array query on orders -> returns 400 Bad Request', async () => {
+      it('accepts repeated valid status query parameters per multi-select contract -> returns 200 OK', async () => {
         await request(app.getHttpServer())
           .get('/api/v1/orders?status=created&status=confirmed')
           .set('x-user-id', CUSTOMER_ID)
           .set('x-user-roles', 'customer')
-          .expect(400);
+          .expect(200);
       });
 
       it('rejects invalid order status token -> returns 400 Bad Request', async () => {

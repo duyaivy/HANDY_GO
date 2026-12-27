@@ -47,7 +47,7 @@ export type DisputeEligibility = {
 };
 
 export function getDisputeEligibility(
-  order?: Pick<Order, 'status' | 'completedAt' | 'paymentState'> | null,
+  order?: Pick<Order, 'status' | 'completedAt' | 'paymentState' | 'inspectionPolicyVersion' | 'inspectionDisposition' | 'inspectionAppealDeadlineAt' | 'inspectionAppealResolvedAt'> | null,
   role: 'customer' | 'worker' = 'customer',
   nowMs: number = Date.now(),
 ): DisputeEligibility {
@@ -59,6 +59,15 @@ export function getDisputeEligibility(
       isFullyRefunded: false,
       remainingDays: 0,
     };
+  }
+
+  if (order.inspectionPolicyVersion && order.status === 'confirmed' && order.paymentState === 'paid') {
+    return { canDispute: true, isPostCompletion: false, isWindowExpired: false, isFullyRefunded: false, remainingDays: 0 };
+  }
+  if (order.inspectionPolicyVersion && order.status === 'cancelled' && role === 'customer' && order.inspectionDisposition === 'valid_inspection_fee') {
+    const remainingMs = new Date(order.inspectionAppealDeadlineAt ?? '').getTime() - nowMs;
+    const canDispute = remainingMs > 0 && !order.inspectionAppealResolvedAt;
+    return { canDispute, isPostCompletion: false, isWindowExpired: !canDispute, isFullyRefunded: false, remainingDays: canDispute ? 1 : 0 };
   }
 
   if (order.status === 'in_progress' || order.status === 'awaiting_customer_confirmation') {

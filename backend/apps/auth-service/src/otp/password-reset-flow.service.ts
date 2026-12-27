@@ -6,6 +6,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { AuthPrismaService } from '@app/database';
+import type { RevokedSessionsResult } from '@app/auth';
 import { AppException, ERROR_CODES } from '@app/common';
 import { ForgotPasswordDto } from './dto/forgot-password.dto.js';
 import { VerifyResetOtpDto } from './dto/verify-reset-otp.dto.js';
@@ -318,13 +319,18 @@ export class PasswordResetFlowService {
     // - Tiêu thụ grant bằng cập nhật có điều kiện (CAS: isUsed: false, expiresAt > now)
     // - Cập nhật hash và passwordChangedAt
     // - Thu hồi tất cả Refresh Session hiện có của tài khoản
+    let revokedSessions: RevokedSessionsResult | undefined;
     const success = await this.repo.completePasswordReset({
       grantId: grant.id,
       accountId: grant.accountId,
       newPasswordHash,
       updateTime: now,
-      revokeSessions: (tx) =>
-        this.sessionService.revokeAllSessions(grant.accountId, tx),
+      revokeSessions: async (tx) => {
+        revokedSessions = await this.sessionService.revokeAllSessions(
+          grant.accountId,
+          tx,
+        );
+      },
     });
 
     if (!success) {
@@ -332,6 +338,16 @@ export class PasswordResetFlowService {
         HttpStatus.BAD_REQUEST,
         ERROR_CODES.VALIDATION_ERROR,
         'Mã xác thực đặt lại mật khẩu đã được sử dụng hoặc đã hết hạn.',
+      );
+    }
+
+    if (
+      revokedSessions &&
+      typeof this.sessionService.finalizeAccountSessionsInvalidation ===
+        'function'
+    ) {
+      await this.sessionService.finalizeAccountSessionsInvalidation(
+        revokedSessions,
       );
     }
 

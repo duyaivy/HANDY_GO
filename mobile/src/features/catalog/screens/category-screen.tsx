@@ -11,29 +11,28 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { withUniwind } from 'uniwind';
 import { ErrorState, LoadingState } from '@/components/ui';
 import { RouteNames } from '@/constants/route-names';
-import { useCategories } from '@/features/catalog/hooks/use-categories';
-import { useServices } from '@/features/catalog/hooks/use-services';
-import { useBookingDraftStore } from '@/features/orders/stores/use-booking-draft-store';
+import { useAuthStore } from '@/stores/use-auth-store';
+import { matchesCatalogSearch, normalizeCatalogSearch } from '../catalog-search';
 import {
   CategoryAiBanner,
   CategorySearchHeader,
   CategorySectionCard,
   EmptySearchResult,
 } from '../components';
+import { CatalogStatus } from '../components/catalog-status';
+import { CATALOG_FIRST_LOAD_MESSAGE, useCatalog } from '../hooks/use-catalog';
+import { startCatalogBooking } from '../start-catalog-booking';
 
 const StyledSafeAreaView = withUniwind(SafeAreaView);
-
-const STATIC_CATEGORIES_PARAMS = Object.freeze({ isActive: true, limit: 50 });
-const STATIC_SERVICES_PARAMS = Object.freeze({ isActive: true, limit: 100 });
 
 type CategoryWithServices = {
   category: CategoryResponseDto;
   services: ServiceResponseDto[];
 };
 
-export function CategoryScreen() {
+export function CategoryScreen({ readOnly = false }: { readOnly?: boolean }) {
   const router = useRouter();
-  const searchParams = useLocalSearchParams<{ q?: string }>();
+  const searchParams = useLocalSearchParams<{ q?: string; replaceBookingService?: string }>();
   const initialQuery = typeof searchParams.q === 'string' ? searchParams.q : '';
 
   const [searchQuery, setSearchQuery] = React.useState(initialQuery);
@@ -59,53 +58,43 @@ export function CategoryScreen() {
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
-  // Fetch all active categories
-  const {
-    data: categoriesData,
-    isLoading: categoriesLoading,
-    isError: categoriesError,
-    refetch: refetchCategories,
-  } = useCategories(STATIC_CATEGORIES_PARAMS);
-  const categories = React.useMemo(() => categoriesData?.data ?? [], [categoriesData?.data]);
-
-  // Fetch all active services
-  const {
-    data: servicesData,
-    isLoading: servicesLoading,
-    isError: servicesError,
-    refetch: refetchServices,
-  } = useServices(STATIC_SERVICES_PARAMS);
-  const allServices = React.useMemo(() => servicesData?.data ?? [], [servicesData?.data]);
+  const isAuthenticated = useAuthStore.use.isAuthenticated();
+  const offlineCustomerId = useAuthStore.use.offlineCustomerId?.();
+  const catalog = useCatalog();
+  const canBook = !readOnly && (isAuthenticated || Boolean(offlineCustomerId));
+  const categories = catalog.data?.categories ?? EMPTY_CATEGORIES;
+  const allServices = catalog.data?.services ?? EMPTY_SERVICES;
 
   // Group services by categoryId (cached by allServices reference)
   const servicesByCategory = React.useMemo(() => {
-    const map: Record<string, ServiceResponseDto[]> = {};
+    const map = new Map<string, ServiceResponseDto[]>();
     for (const service of allServices) {
-      if (!map[service.categoryId]) {
-        map[service.categoryId] = [];
+      const group = map.get(service.categoryId);
+      if (group) {
+        group.push(service);
       }
-      map[service.categoryId].push(service);
+      else {
+        map.set(service.categoryId, [service]);
+      }
     }
     return map;
   }, [allServices]);
 
   // Filter categories and their services based on debounced search query
   const filteredCategoriesWithServices = React.useMemo<CategoryWithServices[]>(() => {
-    const q = debouncedQuery.trim().toLowerCase();
+    const q = normalizeCatalogSearch(debouncedQuery);
     if (!q) {
       return categories.map(cat => ({
         category: cat,
-        services: servicesByCategory[cat.id] ?? [],
+        services: servicesByCategory.get(cat.id) ?? [],
       }));
     }
 
     return categories
       .map((cat) => {
-        const catServices = servicesByCategory[cat.id] ?? [];
-        const isCatMatch = cat.name.toLowerCase().includes(q);
-        const matchingServices = catServices.filter(srv =>
-          srv.name.toLowerCase().includes(q) || (srv.description?.toLowerCase().includes(q) ?? false),
-        );
+        const catServices = servicesByCategory.get(cat.id) ?? [];
+        const isCatMatch = matchesCatalogSearch(cat, q);
+        const matchingServices = catServices.filter(service => matchesCatalogSearch(service, q));
 
         if (isCatMatch) {
           return { category: cat, services: catServices };
@@ -118,67 +107,43 @@ export function CategoryScreen() {
       .filter((item): item is CategoryWithServices => item !== null);
   }, [categories, servicesByCategory, debouncedQuery]);
 
-  const isLoading = categoriesLoading || servicesLoading;
-  const isError = categoriesError || servicesError;
-
-  const handleRetry = React.useCallback(() => {
-    refetchCategories();
-    refetchServices();
-  }, [refetchCategories, refetchServices]);
-
   const handleBack = React.useCallback(() => {
+    if (readOnly && !router.canGoBack()) {
+      router.replace(RouteNames.PUBLIC_CATALOG_HOME);
+      return;
+    }
     router.back();
-  }, [router]);
+  }, [readOnly, router]);
 
   const handleClearSearch = React.useCallback(() => {
     setSearchQuery('');
     setDebouncedQuery('');
   }, []);
 
-  const handleServiceSelect = React.useCallback((serviceId: string, service: ServiceResponseDto) => {
-    const targetId = serviceId || service?.id;
-    const matchedCategory = categories.find(cat => cat.id === service?.categoryId);
-    const categoryName = service?.category?.name || matchedCategory?.name;
-    const categorySuggestionGroups
-      = service?.category?.suggestionGroups ?? matchedCategory?.suggestionGroups ?? null;
-
-    useBookingDraftStore.getState().startBookingForService(targetId, service?.name, {
-      categoryId: service?.categoryId,
-      categoryName,
-      serviceSuggestionGroups: service?.suggestionGroups ?? null,
-      categorySuggestionGroups,
-    });
-
-    router.push({
-      pathname: RouteNames.CUSTOMER_BOOKING,
-      params: {
-        serviceId: targetId,
-        serviceName: service?.name,
-        ...(service?.categoryId ? { categoryId: service.categoryId } : {}),
-        ...(categoryName ? { categoryName } : {}),
-      },
-    } as any);
-  }, [categories, router]);
+  const handleServiceSelect = React.useCallback((_: string, service: ServiceResponseDto) => {
+    const category = categories.find(category => category.id === service.categoryId);
+    startCatalogBooking(router, service, { category, replaceService: searchParams.replaceBookingService === '1' });
+  }, [categories, router, searchParams.replaceBookingService]);
 
   const renderItem = React.useCallback(
     ({ item }: { item: CategoryWithServices }) => (
       <CategorySectionCard
         category={item.category}
         services={item.services}
-        onSelectService={handleServiceSelect}
+        onSelectService={canBook ? handleServiceSelect : undefined}
       />
     ),
-    [handleServiceSelect],
+    [canBook, handleServiceSelect],
   );
 
   const keyExtractor = React.useCallback((item: CategoryWithServices) => item.category.id, []);
 
   const renderEmptyComponent = React.useCallback(() => {
-    if (isLoading || !isReady) {
+    if (catalog.isLoading || !isReady) {
       return <LoadingState message="Đang tải danh mục dịch vụ..." />;
     }
-    if (isError) {
-      return <ErrorState onRetry={handleRetry} />;
+    if (catalog.isUnavailable) {
+      return <ErrorState message={CATALOG_FIRST_LOAD_MESSAGE} onRetry={catalog.refresh} />;
     }
     return (
       <EmptySearchResult
@@ -186,9 +151,9 @@ export function CategoryScreen() {
         onClear={handleClearSearch}
       />
     );
-  }, [isLoading, isReady, isError, handleRetry, debouncedQuery, handleClearSearch]);
+  }, [catalog.isLoading, catalog.isUnavailable, catalog.refresh, isReady, debouncedQuery, handleClearSearch]);
 
-  const listData = isLoading || isError || !isReady ? EMPTY_LIST : filteredCategoriesWithServices;
+  const listData = isReady ? filteredCategoriesWithServices : EMPTY_LIST;
 
   return (
     <StyledSafeAreaView
@@ -208,7 +173,14 @@ export function CategoryScreen() {
         style={{ flex: 1 }}
         data={listData}
         keyExtractor={keyExtractor}
-        ListHeaderComponent={<CategoryAiBanner />}
+        ListHeaderComponent={(
+          <>
+            {!readOnly && <CategoryAiBanner />}
+            {catalog.data && (
+              <CatalogStatus isRefreshing={catalog.isRefreshing} isUsingSavedData={catalog.isUsingSavedData} onRetry={catalog.refresh} />
+            )}
+          </>
+        )}
         renderItem={renderItem}
         ListEmptyComponent={renderEmptyComponent}
         showsVerticalScrollIndicator={false}
@@ -219,8 +191,8 @@ export function CategoryScreen() {
         removeClippedSubviews={Platform.OS === 'android'}
         refreshControl={(
           <RefreshControl
-            refreshing={isLoading}
-            onRefresh={handleRetry}
+            refreshing={catalog.isRefreshing}
+            onRefresh={catalog.refresh}
             colors={['#FF6C00']}
             tintColor="#FF6C00"
           />
@@ -230,6 +202,8 @@ export function CategoryScreen() {
   );
 }
 
+const EMPTY_CATEGORIES: CategoryResponseDto[] = [];
+const EMPTY_SERVICES: ServiceResponseDto[] = [];
 const EMPTY_LIST: CategoryWithServices[] = [];
 const LIST_CONTENT_STYLE = {
   paddingBottom: 40,

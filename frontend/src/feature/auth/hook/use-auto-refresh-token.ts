@@ -10,6 +10,7 @@ import {
   refreshAuthSession,
 } from "@/shared/api/http";
 import type { AuthClientResType, AuthUserType } from "../schemas/auth.schema";
+import { isAdminUser } from "../utils/auth-role";
 
 export type AuthStatus =
   | "checking"
@@ -63,15 +64,7 @@ export function useAutoRefreshToken() {
           throw new Error("Backend trả về thông tin phiên không hợp lệ");
         }
 
-        const roles = data.user?.roles;
-        const isAdmin =
-          Array.isArray(roles) &&
-          roles.some(
-            (role) =>
-              typeof role === "string" &&
-              role.trim().toLowerCase().replace(/^role[_-]?/, "") === "admin",
-          );
-        if (!isAdmin) {
+        if (!isAdminUser(data.user)) {
           setUser(data.user);
           setStatus("forbidden");
           toast.error("Bạn không có quyền truy cập trang quản lý");

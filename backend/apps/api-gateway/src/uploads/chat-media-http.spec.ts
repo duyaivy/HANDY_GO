@@ -26,7 +26,7 @@ import {
 } from '@nestjs/common';
 import request from 'supertest';
 import { ConfigService } from '@app/config';
-import { TokenVerifierService } from '@app/auth';
+import { SESSION_STATUS_CHECKER, TokenVerifierService } from '@app/auth';
 import { CloudinaryService } from '@app/cloudinary';
 import { ApiGatewayModule } from '../api-gateway.module.js';
 import { GatewayAuthMiddleware } from '../auth/gateway-auth.middleware.js';
@@ -72,6 +72,14 @@ class ImportedMediaModule {}
       },
     },
     { provide: TokenVerifierService, useValue: verifier },
+    {
+      provide: SESSION_STATUS_CHECKER,
+      useValue: {
+        isSessionActive: vi
+          .fn()
+          .mockResolvedValue({ active: true, source: 'authority' }),
+      },
+    },
     { provide: CloudinaryService, useValue: media },
     { provide: ProxyMiddleware, useValue: pass },
     RateLimitMiddleware,

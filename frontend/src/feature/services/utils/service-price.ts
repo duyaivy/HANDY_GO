@@ -18,6 +18,7 @@ export type ServiceFormFieldName =
   | "description"
   | "basePriceMin"
   | "basePriceMax"
+  | "inspectionFee"
   | "isActive"
   | "suggestionGroups";
 
@@ -73,6 +74,29 @@ export function toEditablePriceString(
 /**
  * Parses and validates a raw VND price input string against integer and range rules.
  */
+export function parseInspectionFeeInput(raw: string): ParsedPriceResult {
+  const trimmed = raw.trim();
+  if (!trimmed) return { isEmpty: true };
+  if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(Number(trimmed)) || Number(trimmed) > MAX_SERVICE_PRICE) {
+    return { isEmpty: false, error: "Phí khảo sát phải là số nguyên từ 0 đến 9.999.999.999 VND." };
+  }
+  return { isEmpty: false, value: Number(trimmed) };
+}
+
+export function formatInspectionFee(value: string | number | null | undefined): string {
+  const parsed = parseInspectionFeeInput(toEditablePriceString(value));
+  if (parsed.isEmpty) return "Chưa áp dụng khảo sát";
+  if ("error" in parsed) return INVALID_PRICE_LABEL;
+  if (parsed.value === 0) return "0 ₫ (khảo sát miễn phí)";
+  return `${new Intl.NumberFormat("vi-VN").format(parsed.value)} ₫`;
+}
+
+function comparableInspectionFee(value: string | number | null | undefined): number | string | null {
+  const raw = toEditablePriceString(value);
+  const parsed = parseInspectionFeeInput(raw);
+  return parsed.isEmpty ? null : "error" in parsed ? raw : parsed.value;
+}
+
 export function parseServicePriceInput(raw: string): ParsedPriceResult {
   const trimmed = raw.trim();
   if (!trimmed) {
@@ -200,6 +224,7 @@ export interface CreateServiceValidationInput {
   isActive: boolean;
   basePriceMinInput: string;
   basePriceMaxInput: string;
+  inspectionFeeInput?: string;
   suggestionGroups?: ServiceSuggestionGroup[] | null;
 }
 
@@ -231,6 +256,8 @@ export function validateAndBuildCreateServiceBody(
   });
 
   Object.assign(fieldErrors, priceCheck.fieldErrors);
+  const fee = parseInspectionFeeInput(input.inspectionFeeInput ?? "");
+  if (!fee.isEmpty && "error" in fee) fieldErrors.inspectionFee = fee.error;
 
   if (Object.keys(fieldErrors).length > 0) {
     return { success: false, fieldErrors };
@@ -248,6 +275,8 @@ export function validateAndBuildCreateServiceBody(
     body.basePriceMin = priceCheck.minValue;
     body.basePriceMax = priceCheck.maxValue;
   }
+
+  if (!fee.isEmpty && "value" in fee) body.inspectionFee = fee.value;
 
   if (input.suggestionGroups !== undefined) {
     body.suggestionGroups = normalizeStoredSuggestionGroups(
@@ -268,6 +297,7 @@ export interface EditServiceValidationInput {
   isActive: boolean;
   basePriceMinInput: string;
   basePriceMaxInput: string;
+  inspectionFeeInput?: string;
   suggestionGroups?: ServiceSuggestionGroup[] | null;
 }
 
@@ -342,6 +372,14 @@ export function validateAndBuildEditServiceBody(
     baselineMaxRaw,
     baselineMaxNum,
   );
+  const baselineFee = comparableInspectionFee(service.inspectionFee);
+  const feeChanged = input.inspectionFeeInput !== undefined &&
+    comparableInspectionFee(input.inspectionFeeInput) !== baselineFee;
+  const fee = parseInspectionFeeInput(input.inspectionFeeInput ?? "");
+  if (feeChanged) {
+    if (fee.isEmpty) fieldErrors.inspectionFee = "Không thể xóa phí đã cấu hình. Nhập 0 nếu khảo sát miễn phí.";
+    else if ("error" in fee) fieldErrors.inspectionFee = fee.error;
+  }
   const pricesChanged = minChanged || maxChanged;
   const isActiveChanged = input.isActive !== service.isActive;
   const isActivating = !service.isActive && input.isActive;
@@ -407,6 +445,8 @@ export function validateAndBuildEditServiceBody(
     }
   }
 
+  if (feeChanged && !fee.isEmpty && "value" in fee) body.inspectionFee = fee.value;
+
   if (input.suggestionGroups !== undefined) {
     const nextGroups = normalizeStoredSuggestionGroups(input.suggestionGroups);
     const baselineGroups = normalizeStoredSuggestionGroups(
@@ -431,6 +471,7 @@ export interface ConflictDirtyFields {
   isActive: boolean;
   basePriceMin: boolean;
   basePriceMax: boolean;
+  inspectionFee: boolean;
   suggestionGroups: boolean;
 }
 
@@ -441,6 +482,7 @@ export interface ConflictMergeFormState {
   isActive: boolean;
   basePriceMinInput: string;
   basePriceMaxInput: string;
+  inspectionFeeInput?: string;
   suggestionGroups?: ServiceSuggestionGroup[] | null;
 }
 
@@ -477,6 +519,8 @@ export function resolveConflictBaselineState(params: {
       toEditablePriceString(previousBaseline.basePriceMax),
       parseStoredPriceNumber(previousBaseline.basePriceMax),
     ),
+    inspectionFee: currentForm.inspectionFeeInput !== undefined &&
+      comparableInspectionFee(currentForm.inspectionFeeInput) !== comparableInspectionFee(previousBaseline.inspectionFee),
     suggestionGroups:
       currentForm.suggestionGroups !== undefined &&
       !areSuggestionGroupsEqual(
@@ -500,6 +544,9 @@ export function resolveConflictBaselineState(params: {
     basePriceMaxInput: dirtyFields.basePriceMax
       ? currentForm.basePriceMaxInput
       : toEditablePriceString(latestService.basePriceMax),
+    inspectionFeeInput: dirtyFields.inspectionFee
+      ? currentForm.inspectionFeeInput
+      : toEditablePriceString(latestService.inspectionFee),
     suggestionGroups: dirtyFields.suggestionGroups
       ? currentForm.suggestionGroups
       : normalizeStoredSuggestionGroups(latestService.suggestionGroups),
@@ -515,6 +562,7 @@ export function resolveConflictBaselineState(params: {
     isActive: nextForm.isActive,
     basePriceMinInput: nextForm.basePriceMinInput,
     basePriceMaxInput: nextForm.basePriceMaxInput,
+    inspectionFeeInput: nextForm.inspectionFeeInput,
     suggestionGroups: nextForm.suggestionGroups,
   });
 
@@ -542,6 +590,7 @@ const VALID_FIELD_NAMES = new Set<ServiceFormFieldName>([
   "description",
   "basePriceMin",
   "basePriceMax",
+  "inspectionFee",
   "isActive",
   "suggestionGroups",
 ]);
@@ -685,6 +734,7 @@ export function hasServiceBaselineChanged(
       normalizeBaselineComparablePrice(latestService.basePriceMin) ||
     normalizeBaselineComparablePrice(previousBaseline.basePriceMax) !==
       normalizeBaselineComparablePrice(latestService.basePriceMax) ||
+    comparableInspectionFee(previousBaseline.inspectionFee) !== comparableInspectionFee(latestService.inspectionFee) ||
     !areSuggestionGroupsEqual(
       previousBaseline.suggestionGroups,
       latestService.suggestionGroups,
@@ -774,6 +824,20 @@ export function extractServiceApiError(
         fieldErrors,
         shouldRefresh: true,
         isPriceRangeError: true,
+      };
+    }
+
+    if (code === "INVALID_INSPECTION_FEE") {
+      const feeMessage =
+        message ||
+        "Phí khảo sát phải là số nguyên từ 0 đến 9.999.999.999 VND.";
+      if (!fieldErrors.inspectionFee) {
+        fieldErrors.inspectionFee = feeMessage;
+      }
+      return {
+        formError: feeMessage,
+        fieldErrors,
+        shouldRefresh: false,
       };
     }
 

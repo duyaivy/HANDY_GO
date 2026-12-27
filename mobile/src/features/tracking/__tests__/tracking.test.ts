@@ -53,6 +53,26 @@ describe('Tracking API & Hooks Unit Tests', () => {
       });
     });
 
+    it.each([
+      ['in_progress', 'ORDER_IN_PROGRESS', 'Đã thanh toán trước, chờ hoàn thành và nghiệm thu'],
+      ['awaiting_customer_confirmation', 'AWAITING_CONFIRMATION', 'Đã thanh toán trước, chờ khách hàng nghiệm thu'],
+    ])('keeps payment milestone in progress for upfront payment while order is %s', async (status, currentPhase, description) => {
+      (request as jest.Mock).mockResolvedValue({
+        serviceRequestId: 'req-upfront',
+        orderId: 'order-upfront',
+        currentPhase,
+        order: { orderId: 'order-upfront', status },
+        payment: { status: 'paid', lastEventAt: '2026-12-26T13:41:00.000Z' },
+      });
+
+      const result = await TrackingApi.getSummary('req-upfront');
+      expect(result.milestones.find(item => item.key === 'payment_completion')).toMatchObject({
+        status: 'in_progress',
+        description,
+        reachedAt: null,
+      });
+    });
+
     it('shows work finished and payment pending while awaiting customer confirmation', async () => {
       const finishedAt = '2026-11-10T10:00:00.000Z';
       (request as jest.Mock).mockResolvedValue({

@@ -8,7 +8,19 @@ export function workerFinancialSummary(payments: OrderPaymentRecord[], ledger: W
   const inWeek = (value: string | null) => value != null && new Date(value).getTime() >= weekStart.getTime() && new Date(value).getTime() <= now.getTime();
   const owned = Array.from(new Map(payments.filter(item => item.workerUserId === userId).map(item => [item.id, item])).values());
   const entries = Array.from(new Map(ledger.map(item => [item.id, item])).values()).filter(item => item.status === 'completed');
-  const paid = owned.filter(item => item.paidAt && ['succeeded', 'refunded', 'partially_refunded'].includes(item.status));
+  // A full refund from escrow cancels the allocation before it reaches the worker.
+  // There is no worker refund_recovery entry to reconcile in that case.
+  const refundedBeforeDisbursement = (item: OrderPaymentRecord) => item.method === 'point'
+    && item.status === 'refunded'
+    && item.escrowStatus === 'refunded'
+    && item.settlement?.status === 'cancelled'
+    && item.settlement.settledAt === null
+    && BigInt(item.amount) > 0n
+    && BigInt(item.refundedAmount) === BigInt(item.amount)
+    && !entries.some(entry => entry.type === 'refund_recovery' && entry.referenceId === item.id);
+  const paid = owned.filter(item => item.paidAt
+    && ['succeeded', 'refunded', 'partially_refunded'].includes(item.status)
+    && !refundedBeforeDisbursement(item));
   const cashCollections = new Map<string, bigint>();
   const refundRecoveries = new Map<string, bigint>();
   let commissionDebited = 0n;

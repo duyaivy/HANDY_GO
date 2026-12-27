@@ -5,6 +5,8 @@ import type {
   ServiceSuggestionGroup,
 } from '../utils/service-issue-suggestions';
 import { CameraView, useCameraPermissions } from 'expo-camera';
+import { File } from 'expo-file-system';
+import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as React from 'react';
@@ -28,9 +30,18 @@ import { Text } from '@/components/ui/text';
 import { RouteNames } from '@/constants/route-names';
 import { resolveServiceName } from '@/constants/services';
 import { useAndroidKeyboardInset } from '@/hooks/use-android-keyboard-inset';
+import { useConnectivity } from '@/lib/network/connectivity';
 import { useAuthStore } from '@/stores/use-auth-store';
 import { OrdersApi } from '../../api/orders.api';
-import { useBookingDraftStore } from '../../stores/use-booking-draft-store';
+import {
+  attachBookingPhoto,
+  discardBookingDraft,
+  flushBookingDraft,
+  getBookingDraftScope,
+  getBookingDraftSignal,
+  getBookingPhotoFile,
+  useBookingDraftStore,
+} from '../../stores/use-booking-draft-store';
 import {
 
   BookingImageThumbnail,
@@ -114,23 +125,29 @@ export function CustomerBookingScreen({
     return name && name.trim() ? name.trim() : undefined;
   }, [propCategoryName, searchParams?.categoryName]);
 
-  const serviceId = targetServiceId;
-
   const {
     addMediaUrl,
     categoryName: storeCategoryName,
     categorySuggestionGroups,
+    createUncertain,
     description,
+    localDraftId,
     mediaUrls,
+    photos,
     removeMediaUrl,
     replaceMediaUrl,
     serviceId: storeServiceId,
     serviceName,
     serviceSuggestionGroups,
     setDescription,
+    storageError,
+    storageStatus,
   } = useBookingDraftStore();
 
   const isAuthenticated = useAuthStore.use.isAuthenticated();
+  const offlineCustomerId = useAuthStore.use.offlineCustomerId?.();
+  const canEdit = isAuthenticated || Boolean(offlineCustomerId);
+  const isOffline = useConnectivity(state => state.connected === false);
   // Confirmed UX decision: Suggestion card is expanded by default
   const [isSuggestionsCollapsed, setIsSuggestionsCollapsed] = React.useState(false);
 
@@ -146,7 +163,7 @@ export function CustomerBookingScreen({
   const resolvedSuggestions = React.useMemo(
     () =>
       resolveServiceSuggestions({
-        serviceId: targetServiceId || storeServiceId,
+        serviceId: storeServiceId || targetServiceId,
         serviceName: serviceName || targetServiceName,
         categoryName: targetCategoryName || storeCategoryName,
         serviceSuggestionGroups,
@@ -164,340 +181,193 @@ export function CustomerBookingScreen({
     ],
   );
 
-  // Enhanced image items tracking with progress, status, and abort controllers
-  const [imageItems, setImageItems] = React.useState<BookingImageItem[]>(() => {
-    const currentMediaUrls = useBookingDraftStore.getState().mediaUrls;
-    return currentMediaUrls.map((url, idx) => ({
-      id: `preload-${idx}-${url}`,
-      localUri: url,
-      remoteUrl: url.startsWith('http') ? url : undefined,
-      status: url.startsWith('http') ? 'completed' : 'error',
-      progress: url.startsWith('http') ? 100 : 0,
-    }));
-  });
-
-  const imageItemsRef = React.useRef(imageItems);
-  imageItemsRef.current = imageItems;
+  const [uploads, setUploads] = React.useState<Record<string, BookingImageItem>>({});
+  const activeUpload = React.useRef<{ id: string; controller: AbortController } | null>(null);
   const isMountedRef = React.useRef(true);
-  const isProceedingToNextStepRef = React.useRef(false);
+  const imageItems = photos.map((photo): BookingImageItem => {
+    const file = getBookingPhotoFile(photo);
+    const localUri = file?.uri ?? '';
+    if (photo.remoteUrl) {
+      return { id: photo.id, localUri: file?.exists ? localUri : '', remoteUrl: photo.remoteUrl, status: 'completed', progress: 100 };
+    }
+    if (!file?.exists) {
+      return { id: photo.id, localUri, status: 'missing', progress: 0 };
+    }
+    return uploads[photo.id] ?? { id: photo.id, localUri, status: 'saved', progress: 0 };
+  });
+  const managedUrls = new Set(photos.map(photo => photo.remoteUrl ?? getBookingPhotoFile(photo)?.uri));
+  const unmanagedUrls = [...new Set(mediaUrls.filter(url => !managedUrls.has(url)))];
+  for (const url of unmanagedUrls) {
+    imageItems.push({ id: url, localUri: url, status: 'completed', progress: 100 });
+  }
 
-  const isAnyLoading = imageItems.some(
-    item => item.status === 'pending' || item.status === 'uploading' || item.status === 'processing',
-  );
-  const isUploading = isAnyLoading;
-  const hasError = imageItems.some(item => item.status === 'error');
-
-  // Lifecycle & Cleanup: abort tasks and reset draft if abandoning booking
   React.useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      imageItemsRef.current.forEach((item) => {
-        if (item.status !== 'completed') {
-          item.abortController?.abort();
-          removeMediaUrl(item.localUri);
-        }
-      });
-      if (!isProceedingToNextStepRef.current) {
-        useBookingDraftStore.getState().resetDraft();
-      }
+      activeUpload.current?.controller.abort();
+      activeUpload.current = null;
     };
-  }, [removeMediaUrl]);
+  }, []);
 
-  // Sync if draft is reset or if mediaUrls is updated externally (e.g., sample photo in tests)
   React.useEffect(() => {
-    const hasInFlightOrError = imageItemsRef.current.some(
-      item => item.status === 'pending' || item.status === 'uploading' || item.status === 'processing' || item.status === 'error',
-    );
-    if (mediaUrls.length === 0 && imageItemsRef.current.length > 0 && !hasInFlightOrError) {
-      setImageItems([]);
+    if (!canEdit || storageStatus === 'opening' || storageStatus === 'error' || !targetServiceId) {
       return;
     }
 
-    setImageItems((prevItems) => {
-      const knownUrls = new Set(
-        prevItems.flatMap(i => [i.localUri, i.remoteUrl].filter(Boolean)),
-      );
-      const missing = mediaUrls.filter(u => !knownUrls.has(u));
-      if (missing.length === 0)
-        return prevItems;
-
-      const newItems: BookingImageItem[] = missing.map((url, idx) => ({
-        id: `synced-${Date.now()}-${idx}-${url}`,
-        localUri: url,
-        remoteUrl: url.startsWith('http') ? url : undefined,
-        status: url.startsWith('http') ? 'completed' : 'error',
-        progress: url.startsWith('http') ? 100 : 0,
-      }));
-      return [...prevItems, ...newItems];
-    });
-  }, [mediaUrls, isAnyLoading]);
-
-  const prevTargetServiceIdRef = React.useRef(targetServiceId);
-
-  React.useEffect(() => {
     const store = useBookingDraftStore.getState();
-    const didTargetServiceChange = prevTargetServiceIdRef.current !== targetServiceId;
-    prevTargetServiceIdRef.current = targetServiceId;
-
-    const isSwitchingFromExistingService = Boolean(
-      targetServiceId && store.serviceId && targetServiceId !== store.serviceId,
-    );
-    const shouldReset = Boolean(
-      store.createdRequestId || isSwitchingFromExistingService,
-    );
-
-    if (shouldReset || didTargetServiceChange) {
-      setSelectedByGroup({});
-      descriptionProvenanceRef.current = EMPTY_DESCRIPTION_PROVENANCE;
-    }
-
-    const metaPatch = {
+    const applyService = () => useBookingDraftStore.getState().setService(targetServiceId, targetServiceName, {
       ...(targetCategoryId !== undefined ? { categoryId: targetCategoryId } : {}),
       ...(targetCategoryName !== undefined ? { categoryName: targetCategoryName } : {}),
-    };
-    const hasMetaPatch = Object.keys(metaPatch).length > 0;
+    });
+    if (store.localDraftId && store.serviceId !== targetServiceId) {
+      Alert.alert('Bạn đang có bản nháp', 'Bạn muốn tiếp tục bản nháp đang làm hay bắt đầu bản nháp mới?', [
+        { text: 'Tiếp tục bản nháp', style: 'cancel' },
+        {
+          text: 'Bắt đầu bản nháp mới',
+          style: 'destructive',
+          onPress: () => {
+            if (useBookingDraftStore.getState().localDraftId === store.localDraftId && discardBookingDraft()) {
+              applyService();
+            }
+          },
+        },
+      ]);
+      return;
+    }
+    applyService();
+  }, [canEdit, storageStatus, targetServiceId, targetServiceName, targetCategoryId, targetCategoryName]);
 
-    if (shouldReset) {
-      // Keep API suggestion metadata that already belongs to the target service so
-      // resetDraft() does not drop it and force a local preset/fallback.
-      const isMetaForTarget = Boolean(targetServiceId && store.serviceId === targetServiceId);
-      const preservedSuggestionMeta = isMetaForTarget
-        ? {
-            serviceSuggestionGroups: store.serviceSuggestionGroups,
-            categorySuggestionGroups: store.categorySuggestionGroups,
-            ...(targetCategoryId === undefined && store.categoryId ? { categoryId: store.categoryId } : {}),
-            ...(targetCategoryName === undefined && store.categoryName ? { categoryName: store.categoryName } : {}),
-          }
-        : {};
-
-      store.resetDraft();
-      if (targetServiceId) {
-        store.setService(targetServiceId, targetServiceName, {
-          ...preservedSuggestionMeta,
-          ...metaPatch,
-        });
-      }
-    }
-    else if (
-      targetServiceId
-      && (
-        !store.serviceId
-        || targetServiceId !== store.serviceId
-        || (targetServiceName && store.serviceName !== targetServiceName)
-        || hasMetaPatch
-      )
-    ) {
-      store.setService(
-        targetServiceId,
-        targetServiceName,
-        hasMetaPatch ? metaPatch : undefined,
-      );
-    }
-    else if (targetServiceName && store.serviceName !== targetServiceName) {
-      store.setService(
-        store.serviceId || targetServiceId || '',
-        targetServiceName,
-        hasMetaPatch ? metaPatch : undefined,
-      );
-    }
-    else if (hasMetaPatch) {
-      store.setSuggestionMetadata(metaPatch);
-    }
-
-    if (shouldReset || didTargetServiceChange) {
-      lastTrackedDescriptionRef.current = useBookingDraftStore.getState().description || '';
-    }
-  }, [targetServiceId, targetServiceName, targetCategoryId, targetCategoryName]);
-
-  // Sequential Upload Queue Runner
   React.useEffect(() => {
-    if (!isMountedRef.current)
-      return;
+    activeUpload.current?.controller.abort();
+    activeUpload.current = null;
+    setUploads({});
+  }, [localDraftId]);
 
-    // Wait if another item is currently in-flight
-    const currentlyUploading = imageItems.find(
-      item => item.status === 'uploading' || item.status === 'processing',
-    );
-    if (currentlyUploading) {
+  React.useEffect(() => {
+    setSelectedByGroup({});
+    descriptionProvenanceRef.current = EMPTY_DESCRIPTION_PROVENANCE;
+    lastTrackedDescriptionRef.current = useBookingDraftStore.getState().description;
+  }, [localDraftId, storeServiceId]);
+
+  React.useEffect(() => {
+    if (isOffline || !isAuthenticated || activeUpload.current) {
+      return;
+    }
+    const nextPhoto = photos.find(photo => !photo.remoteUrl && uploads[photo.id]?.status === 'pending');
+    if (!nextPhoto) {
+      return;
+    }
+    const file = getBookingPhotoFile(nextPhoto);
+    if (!file?.exists) {
       return;
     }
 
-    // Pause queue if an item errored (requires retry or removal to avoid cascading failures)
-    const hasErrorItem = imageItems.find(item => item.status === 'error');
-    if (hasErrorItem) {
-      return;
-    }
-
-    // Find the next item waiting to upload
-    const nextPending = imageItems.find(item => item.status === 'pending');
-    if (!nextPending) {
-      return;
-    }
-
+    const scope = getBookingDraftScope();
     const controller = new AbortController();
+    activeUpload.current = { id: nextPhoto.id, controller };
+    const draftSignal = getBookingDraftSignal();
+    const abort = () => controller.abort();
+    // The request's finally block detaches this listener after the upload settles.
+    // eslint-disable-next-line react-web-api/no-leaked-event-listener
+    draftSignal.addEventListener('abort', abort, { once: true });
+    const isCurrent = () => isMountedRef.current && !controller.signal.aborted
+      && scope === getBookingDraftScope()
+      && useBookingDraftStore.getState().localDraftId === localDraftId
+      && useBookingDraftStore.getState().photos.some(photo => photo.id === nextPhoto.id);
+    const update = (status: BookingImageItem['status'], progress: number) => {
+      setUploads(previous => ({
+        ...previous,
+        [nextPhoto.id]: { id: nextPhoto.id, localUri: file.uri, status, progress },
+      }));
+    };
 
-    // Mark current item as uploading and attach controller
-    setImageItems(prev =>
-      prev.map(item =>
-        item.id === nextPending.id
-          ? { ...item, status: 'uploading', progress: 0, abortController: controller }
-          : item,
-      ),
-    );
-
-    OrdersApi.uploadImage(nextPending.localUri, 'booking_issue', {
+    update('uploading', 0);
+    void OrdersApi.uploadImage(file.uri, 'booking_issue', {
       signal: controller.signal,
       onProgress: (percent) => {
-        if (!isMountedRef.current)
-          return;
-        setImageItems(prev =>
-          prev.map((item) => {
-            if (item.id !== nextPending.id)
-              return item;
-            if (percent >= 100) {
-              return { ...item, status: 'processing', progress: 100 };
-            }
-            return { ...item, status: 'uploading', progress: percent };
-          }),
-        );
+        if (isCurrent()) {
+          update(percent >= 100 ? 'processing' : 'uploading', percent);
+        }
       },
-    })
-      .then((uploadedUrl) => {
-        if (!isMountedRef.current)
-          return;
-        replaceMediaUrl(nextPending.localUri, uploadedUrl);
-        setImageItems(prev =>
-          prev.map(item =>
-            item.id === nextPending.id
-              ? {
-                  ...item,
-                  remoteUrl: uploadedUrl,
-                  status: 'completed',
-                  progress: 100,
-                  abortController: undefined,
-                }
-              : item,
-          ),
-        );
-      })
-      .catch((err: any) => {
-        if (!isMountedRef.current)
-          return;
-        if (controller.signal.aborted) {
-          return;
-        }
+    }).then((url) => {
+      if (isCurrent()) {
+        activeUpload.current = null;
+        replaceMediaUrl(file.uri, url);
+        update('completed', 100);
+      }
+    }).catch(() => {
+      if (isCurrent()) {
+        activeUpload.current = null;
+        update('error', 0);
+      }
+    }).finally(() => {
+      draftSignal.removeEventListener('abort', abort);
+      if (activeUpload.current?.controller === controller) {
+        activeUpload.current = null;
+      }
+    });
+  }, [isOffline, isAuthenticated, localDraftId, photos, replaceMediaUrl, uploads]);
 
-        console.warn('[BOOKING] Upload ảnh lên cloud thất bại:', err);
-        removeMediaUrl(nextPending.localUri);
-
-        const is401
-          = err?.kind === 'AUTH_ERROR'
-            || err?.statusCode === 401
-            || err?.response?.status === 401
-            || err?.message?.includes('401')
-            || err?.message?.includes('UNAUTHORIZED');
-
-        setImageItems(prev =>
-          prev.map(item =>
-            item.id === nextPending.id
-              ? {
-                  ...item,
-                  status: 'error',
-                  errorMessage: is401 ? 'Phiên làm việc hết hạn' : 'Tải ảnh thất bại',
-                  abortController: undefined,
-                }
-              : item,
-          ),
-        );
-
-        if (is401) {
-          Alert.alert(
-            'Phiên làm việc hết hạn',
-            'Phiên đăng nhập đã hết hạn hoặc không hợp lệ. Vui lòng đăng nhập lại để tải ảnh.',
-            [
-              { text: 'Đóng', style: 'cancel' },
-              {
-                text: 'Đăng nhập',
-                onPress: () => router.push(RouteNames.LOGIN as any),
-              },
-            ],
-          );
-        }
-        else {
-          Alert.alert(
-            'Tải ảnh thất bại',
-            'Không thể tải ảnh lên máy chủ. Vui lòng thử lại sau hoặc kiểm tra kết nối mạng.',
-          );
-        }
-      });
-  }, [imageItems, replaceMediaUrl, removeMediaUrl, router]);
-
-  const queueUpload = React.useCallback(
-    (uris: string[]) => {
-      if (uris.length === 0)
-        return;
-
-      const currentCount = imageItemsRef.current.length;
-      const remaining = Math.max(0, 5 - currentCount);
-      if (uris.length > remaining) {
-        Alert.alert('Giới hạn ảnh', 'Bạn chỉ có thể đính kèm tối đa 5 hình ảnh hiện trường.');
+  const queueUpload = async (uris: string[], scope: number, draftId: string | null) => {
+    const isCurrent = () => isMountedRef.current && scope === getBookingDraftScope()
+      && draftId === useBookingDraftStore.getState().localDraftId;
+    for (const uri of uris) {
+      if (!isCurrent()) {
         return;
       }
-
-      const itemsToAdd: BookingImageItem[] = uris.map(uri => ({
-        id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
-        localUri: uri,
-        status: 'pending',
-        progress: 0,
-      }));
-
-      // Update draft store immediately for tracking and compatibility
-      uris.forEach(uri => addMediaUrl(uri));
-
-      // Append to queue
-      setImageItems(prev => [...prev, ...itemsToAdd]);
-    },
-    [addMediaUrl],
-  );
-
-  const handleRemoveItem = React.useCallback(
-    (id: string) => {
-      const item = imageItemsRef.current.find(i => i.id === id);
-      if (item) {
-        if (item.abortController) {
-          item.abortController.abort();
+      let converted: File | undefined;
+      try {
+        if (!/\.(?:jpe?g|png|webp)$/i.test(uri)) {
+          const result = await manipulateAsync(uri, [], { format: SaveFormat.JPEG, compress: 0.8 });
+          converted = new File(result.uri);
         }
-        removeMediaUrl(item.localUri);
-        if (item.remoteUrl) {
-          removeMediaUrl(item.remoteUrl);
+        if (!isCurrent()) {
+          return;
+        }
+        const photo = attachBookingPhoto(converted?.uri ?? uri);
+        if (isAuthenticated && !isOffline) {
+          setUploads(previous => ({
+            ...previous,
+            [photo.id]: { id: photo.id, localUri: photo.uri, status: 'pending', progress: 0 },
+          }));
         }
       }
-      setImageItems(prev => prev.filter(i => i.id !== id));
-    },
-    [removeMediaUrl],
-  );
-
-  const handleRetryItem = React.useCallback(
-    (id: string) => {
-      const item = imageItemsRef.current.find(i => i.id === id);
-      if (!item)
-        return;
-
-      if (!useBookingDraftStore.getState().mediaUrls.includes(item.localUri)) {
-        addMediaUrl(item.localUri);
+      catch {
+        Alert.alert('Không thể lưu ảnh', 'Chọn ảnh tối đa 10 MB và kiểm tra dung lượng còn trống.');
       }
+      finally {
+        try {
+          converted?.delete();
+        }
+        catch {
+          // The image manipulator uses OS-managed temporary storage.
+        }
+      }
+    }
+  };
 
-      setImageItems(prev =>
-        prev.map(i =>
-          i.id === id
-            ? { ...i, status: 'pending', progress: 0, errorMessage: undefined }
-            : i,
-        ),
-      );
-    },
-    [addMediaUrl],
-  );
+  const handleRemoveItem = (id: string) => {
+    const item = imageItems.find(image => image.id === id);
+    if (item) {
+      if (activeUpload.current?.id === id) {
+        activeUpload.current.controller.abort();
+        activeUpload.current = null;
+      }
+      removeMediaUrl(item.remoteUrl || item.localUri, photos.some(photo => photo.id === id) ? id : undefined);
+    }
+  };
+
+  const handleRetryItem = (id: string) => {
+    if (isOffline || !isAuthenticated) {
+      Alert.alert('Chưa thể tải ảnh', 'Kết nối mạng và xác minh phiên để thử lại.');
+      return;
+    }
+    const item = imageItems.find(image => image.id === id);
+    if (item) {
+      setUploads(previous => ({ ...previous, [id]: { ...item, status: 'pending', progress: 0 } }));
+    }
+  };
 
   const handleDescriptionChange = React.useCallback(
     (nextText: string) => {
@@ -589,15 +459,7 @@ export function CustomerBookingScreen({
   };
 
   const handleBack = React.useCallback(() => {
-    isProceedingToNextStepRef.current = false;
-    imageItemsRef.current.forEach((item) => {
-      item.abortController?.abort();
-    });
-    setSelectedByGroup({});
-    descriptionProvenanceRef.current = EMPTY_DESCRIPTION_PROVENANCE;
-    lastTrackedDescriptionRef.current = '';
-    useBookingDraftStore.getState().resetDraft();
-    setImageItems([]);
+    flushBookingDraft();
     if (onBack) {
       onBack();
     }
@@ -629,8 +491,11 @@ export function CustomerBookingScreen({
   const [isCapturing, setIsCapturing] = React.useState(false);
   const [capturedPreviewUri, setCapturedPreviewUri] = React.useState<string | null>(null);
   const cameraRef = React.useRef<CameraView>(null);
+  const cameraDraft = React.useRef<{ scope: number; draftId: string | null } | null>(null);
 
   const handlePickFromLibrary = async () => {
+    const scope = getBookingDraftScope();
+    const draftId = localDraftId;
     try {
       const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
       if (status !== 'granted') {
@@ -660,17 +525,16 @@ export function CustomerBookingScreen({
           return;
         }
         const uris = result.assets.map(a => a.uri);
-        queueUpload(uris);
+        await queueUpload(uris, scope, draftId);
       }
     }
-    catch (error) {
-      console.warn('[BOOKING] Mở thư viện ảnh thất bại:', error);
+    catch {
       Alert.alert('Lỗi', 'Không thể mở thư viện ảnh. Vui lòng thử lại.');
     }
   };
 
   const handleAddPhotoPress = () => {
-    if (!isAuthenticated) {
+    if (!canEdit) {
       Alert.alert(
         'Yêu cầu đăng nhập',
         'Bạn cần đăng nhập tài khoản để tải ảnh sự cố và tiếp tục đặt dịch vụ.',
@@ -714,6 +578,7 @@ export function CustomerBookingScreen({
               }
             }
             setCapturedPreviewUri(null);
+            cameraDraft.current = { scope: getBookingDraftScope(), draftId: localDraftId };
             setIsCameraOpen(true);
           },
         },
@@ -761,7 +626,9 @@ export function CustomerBookingScreen({
     const uriToUpload = capturedPreviewUri;
     setCapturedPreviewUri(null);
     setIsCameraOpen(false);
-    queueUpload([uriToUpload]);
+    if (cameraDraft.current) {
+      void queueUpload([uriToUpload], cameraDraft.current.scope, cameraDraft.current.draftId);
+    }
   };
 
   const handleRetakePhoto = () => {
@@ -774,7 +641,7 @@ export function CustomerBookingScreen({
   };
 
   const handleNext = () => {
-    if (!isAuthenticated) {
+    if (!canEdit) {
       Alert.alert(
         'Yêu cầu đăng nhập',
         'Vui lòng đăng nhập để tiếp tục tạo yêu cầu dịch vụ.',
@@ -789,27 +656,12 @@ export function CustomerBookingScreen({
       return;
     }
 
-    if (isUploading || isAnyLoading) {
-      Alert.alert('Đang tải ảnh', 'Vui lòng đợi ảnh hiện trường tải lên hoàn tất.');
+    if (!storeServiceId) {
+      router.push(RouteNames.CUSTOMER_CATEGORY);
       return;
     }
-
-    if (hasError) {
-      Alert.alert(
-        'Ảnh chưa được lưu',
-        'Có ảnh chưa tải lên máy chủ thành công. Vui lòng xóa hoặc tải lại ảnh trước khi tiếp tục.',
-      );
-      return;
-    }
-
-    const hasLocalUri = mediaUrls.some(
-      url => url.startsWith('file:') || url.startsWith('content:') || !url.startsWith('http'),
-    );
-    if (hasLocalUri) {
-      Alert.alert(
-        'Ảnh chưa được lưu',
-        'Có ảnh chưa tải lên máy chủ thành công. Vui lòng xóa hoặc tải lại ảnh trước khi tiếp tục.',
-      );
+    if (storageStatus === 'opening' || storageStatus === 'error' || storageError) {
+      Alert.alert('Chưa thể lưu bản nháp', 'Vui lòng thử lại trước khi tiếp tục.');
       return;
     }
 
@@ -819,12 +671,37 @@ export function CustomerBookingScreen({
       lastTrackedDescriptionRef.current = finalDesc;
       setDescription(finalDesc);
     }
-    const currentServiceId = serviceId || useBookingDraftStore.getState().serviceId;
-    if (currentServiceId) {
-      useBookingDraftStore.getState().fetchEstimatedPrice(currentServiceId, finalDesc).catch(() => {});
+    flushBookingDraft();
+    activeUpload.current?.controller.abort();
+    activeUpload.current = null;
+    setUploads({});
+    if (isAuthenticated && !isOffline) {
+      void useBookingDraftStore.getState().fetchEstimatedPrice(storeServiceId, finalDesc);
     }
-    isProceedingToNextStepRef.current = true;
     router.push(RouteNames.CUSTOMER_BOOKING_SELECT_ADDRESS as any);
+  };
+
+  const discard = () => {
+    Alert.alert('Bỏ bản nháp?', 'Mô tả, lịch, địa chỉ và ảnh đã lưu sẽ bị xóa khỏi thiết bị.', [
+      { text: 'Giữ bản nháp', style: 'cancel' },
+      {
+        text: 'Bỏ bản nháp',
+        style: 'destructive',
+        onPress: () => {
+          if (useBookingDraftStore.getState().localDraftId === localDraftId && discardBookingDraft()) {
+            if (onBack) {
+              onBack();
+            }
+            else if (router.canGoBack?.() ?? true) {
+              router.back();
+            }
+            else {
+              router.replace(RouteNames.CUSTOMER_HOME);
+            }
+          }
+        },
+      },
+    ]);
   };
 
   return (
@@ -848,9 +725,14 @@ export function CustomerBookingScreen({
         </Text>
 
         {/* Giữ cân đối khoảng trống với nút Quay lại bên trái */}
-        <View className="w-16" />
+        {localDraftId
+          ? <Pressable accessibilityRole="button" hitSlop={8} onPress={discard}><Text className="text-sm text-red-600">Bỏ bản nháp</Text></Pressable>
+          : <View className="w-16" />}
       </View>
 
+      {(storageError || storageStatus === 'error') && (
+        <Text accessibilityRole="alert" className="px-4 py-2 text-sm text-red-600">Chưa thể lưu bản nháp trên thiết bị.</Text>
+      )}
       <View
         ref={keyboard.containerRef}
         onLayout={keyboard.onLayout}
@@ -865,10 +747,18 @@ export function CustomerBookingScreen({
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{ paddingBottom: Math.max(32, keyboard.keyboardVisible ? 24 : 0) }}
         >
+          {createUncertain && (
+            <View className="mb-3 gap-2">
+              <Text accessibilityRole="alert" className="text-sm text-amber-700 dark:text-amber-300">
+                Chưa xác nhận được yêu cầu. Hãy kiểm tra mục Hoạt động khi có mạng.
+              </Text>
+              {!isOffline && isAuthenticated && <Button label="Kiểm tra yêu cầu" variant="outline" onPress={() => router.push(RouteNames.CUSTOMER_ORDERS)} />}
+            </View>
+          )}
           {/* Khối tương thích ngầm cho test suite */}
           <View className="sr-only h-0 overflow-hidden opacity-0" accessible={false} pointerEvents="none">
             <Text>Đặt lịch thợ</Text>
-            {serviceId ? <Text>{`Mã dịch vụ: ${serviceId}`}</Text> : null}
+            {storeServiceId ? <Text>{`Mã dịch vụ: ${storeServiceId}`}</Text> : null}
             <Text>Chức năng đang được phát triển</Text>
           </View>
 
@@ -1060,17 +950,10 @@ export function CustomerBookingScreen({
             </ScrollView>
           </View>
 
-          {/* 6. Nút Tiếp tục: vô hiệu hóa tương tác khi đang tải hoặc xử lý ảnh */}
           <Button
             testID="booking-next-btn"
             label="Tiếp tục"
-            accessibilityState={{ disabled: isAnyLoading }}
-            aria-disabled={isAnyLoading}
-            className={`mb-8 h-13 w-full rounded-full ${
-              isAnyLoading
-                ? 'bg-neutral-400 opacity-60 dark:bg-neutral-600'
-                : 'bg-[#F5A524] shadow-md shadow-amber-200 active:bg-primary-600'
-            }`}
+            className="mb-8 h-13 w-full rounded-full bg-[#F5A524] shadow-md shadow-amber-200 active:bg-primary-600"
             textClassName="text-base font-bold text-white"
             onPress={handleNext}
           />

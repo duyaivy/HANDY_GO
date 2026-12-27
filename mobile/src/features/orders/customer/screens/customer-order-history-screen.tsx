@@ -21,6 +21,7 @@ import { Text } from '@/components/ui/text';
 import { PRIMARY_COLOR } from '@/constants/colors';
 import { RouteNames } from '@/constants/route-names';
 import { KNOWN_SERVICES_BY_ID, resolveServiceName } from '@/constants/services';
+import { SavedOrderList } from '../../components/saved-order-read';
 import { useCustomerOrderHistory } from '../../hooks/use-customer-order-history';
 
 export type CustomerHistoryTab = 'all' | 'completed' | 'cancelled';
@@ -94,6 +95,7 @@ export function CustomerOrderHistoryScreen({
   const [isManualRefreshing, setIsManualRefreshing] = React.useState(false);
 
   const {
+    savedList,
     orders,
     requests,
     totalCompletedCount,
@@ -180,6 +182,10 @@ export function CustomerOrderHistoryScreen({
   const isErrorState = !isLoading && isError && filteredOrders.length === 0 && filteredRequests.length === 0;
   const isEmpty = !isLoading && !isError && !searchQuery.trim() && filteredOrders.length === 0 && filteredRequests.length === 0;
   const isSearchEmpty = !isLoading && searchQuery.trim().length > 0 && searchedOrders.length === 0 && searchedRequests.length === 0;
+
+  if (savedList) {
+    return <SavedOrderList {...savedList} role="customer" refetch={refetch} history activeTab={activeTab} onTabChange={setActiveTab} search={searchQuery} onSearchChange={setSearchQuery} />;
+  }
 
   return (
     <Screen

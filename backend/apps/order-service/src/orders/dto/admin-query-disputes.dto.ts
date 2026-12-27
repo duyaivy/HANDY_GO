@@ -14,6 +14,8 @@ import {
 import { parseMultiSelectQuery } from '@app/common';
 
 export enum DisputePreviousStatus {
+  CONFIRMED = 'confirmed',
+  CANCELLED = 'cancelled',
   IN_PROGRESS = 'in_progress',
   AWAITING_CUSTOMER_CONFIRMATION = 'awaiting_customer_confirmation',
   COMPLETED = 'completed',

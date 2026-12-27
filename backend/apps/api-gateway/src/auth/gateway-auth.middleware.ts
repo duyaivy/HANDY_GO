@@ -1,6 +1,16 @@
-import { Injectable, Logger, type NestMiddleware } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  Optional,
+  type NestMiddleware,
+} from '@nestjs/common';
 import type { Request, Response, NextFunction } from 'express';
-import { TokenVerifierService } from '@app/auth';
+import {
+  SESSION_STATUS_CHECKER,
+  TokenVerifierService,
+  type SessionStatusChecker,
+} from '@app/auth';
 import { ConfigService } from '@app/config';
 import crypto from 'node:crypto';
 import { validateHeaderValue } from 'node:http';
@@ -8,19 +18,40 @@ import { buildErrorResponse, ERROR_CODES } from '@app/common';
 
 import { isPublicRoute } from './gateway-auth-route.policy.js';
 
+function resolveRequestId(req: Request): string {
+  const existingRequestId = req.headers['x-request-id'];
+  return (
+    (Array.isArray(existingRequestId)
+      ? existingRequestId[0]
+      : existingRequestId) || crypto.randomUUID()
+  );
+}
+
 function buildUnauthorizedResponse(
   res: Response,
   req: Request,
   message: string,
 ): void {
-  const existingRequestId = req.headers['x-request-id'];
-  const requestId =
-    (Array.isArray(existingRequestId)
-      ? existingRequestId[0]
-      : existingRequestId) || crypto.randomUUID();
+  const requestId = resolveRequestId(req);
 
   res.status(401).json(
     buildErrorResponse(401, ERROR_CODES.UNAUTHORIZED, message, {
+      timestamp: new Date().toISOString(),
+      path: req.originalUrl || req.url,
+      requestId,
+    }),
+  );
+}
+
+function buildSessionCheckUnavailableResponse(
+  res: Response,
+  req: Request,
+  message: string,
+): void {
+  const requestId = resolveRequestId(req);
+
+  res.status(503).json(
+    buildErrorResponse(503, ERROR_CODES.DEPENDENCY_UNAVAILABLE, message, {
       timestamp: new Date().toISOString(),
       path: req.originalUrl || req.url,
       requestId,
@@ -35,6 +66,9 @@ export class GatewayAuthMiddleware implements NestMiddleware {
   constructor(
     private readonly tokenVerifier: TokenVerifierService,
     private readonly config: ConfigService,
+    @Optional()
+    @Inject(SESSION_STATUS_CHECKER)
+    private readonly sessionChecker?: SessionStatusChecker,
   ) {}
 
   async use(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -110,21 +144,58 @@ export class GatewayAuthMiddleware implements NestMiddleware {
       );
     }
 
+    // 3.5. Kiểm tra trạng thái session (HG-100: chống dùng lại access token sau logout/đổi mật khẩu)
+    if (this.sessionChecker) {
+      const sessionStatus = await this.sessionChecker.isSessionActive({
+        accountId: payload.sub,
+        userId: payload.userId,
+        sid: payload.sid,
+        tokenExp: payload.exp,
+      });
+
+      if (!sessionStatus.active) {
+        if (sessionStatus.reason === 'SESSION_CHECK_UNAVAILABLE') {
+          this.logger.warn(
+            `[503] SESSION_CHECK_UNAVAILABLE requestId=${requestId} ip=${clientIp} method=${method} path=${pathname}`,
+          );
+          return buildSessionCheckUnavailableResponse(
+            res,
+            req,
+            'Không thể xác minh trạng thái phiên đăng nhập. Vui lòng thử lại sau.',
+          );
+        }
+
+        const reasonCode = sessionStatus.reason ?? 'SESSION_REVOKED';
+        this.logger.warn(
+          `[401] ${reasonCode} requestId=${requestId} ip=${clientIp} method=${method} path=${pathname}`,
+        );
+        return buildUnauthorizedResponse(
+          res,
+          req,
+          'Phiên đăng nhập không hợp lệ hoặc đã bị thu hồi. Vui lòng đăng nhập lại.',
+        );
+      }
+    }
+
     // 4. Strip mọi header x-user-* do client cung cấp (chống injection)
     delete req.headers['x-user-id'];
     delete req.headers['x-user-account-id'];
+    delete req.headers['x-user-session-id'];
     delete req.headers['x-user-roles'];
     delete req.headers['x-user-permissions'];
 
     // Old tokens may contain localized role names that cannot be sent as HTTP headers.
     // Return 401 so clients can refresh their session instead of failing in the proxy.
     try {
-      const identityHeaders = {
+      const identityHeaders: Record<string, string> = {
         'x-user-id': payload.userId,
         'x-user-account-id': payload.sub,
         'x-user-roles': (payload.roles ?? []).join(','),
         'x-user-permissions': (payload.permissions ?? []).join(','),
       };
+      if (payload.sid) {
+        identityHeaders['x-user-session-id'] = payload.sid;
+      }
       for (const [name, value] of Object.entries(identityHeaders)) {
         validateHeaderValue(name, value);
       }
@@ -137,6 +208,7 @@ export class GatewayAuthMiddleware implements NestMiddleware {
     (req as any).user = {
       userId: payload.userId,
       accountId: payload.sub,
+      sessionId: payload.sid,
       roles: payload.roles ?? [],
       permissions: payload.permissions ?? [],
     };
