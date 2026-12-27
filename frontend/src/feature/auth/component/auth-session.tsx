@@ -3,6 +3,7 @@
 import { createContext, useContext } from "react";
 import { useAutoRefreshToken } from "../hook/use-auto-refresh-token";
 import type { AuthUserType } from "../schemas/auth.schema";
+import AdminAccessDenied from "./admin-access-denied";
 
 const AuthUserContext = createContext<AuthUserType | null>(null);
 
@@ -31,11 +32,7 @@ export default function AuthSession({
 
   if (status === "forbidden") {
     return (
-      <main className="flex min-h-screen items-center justify-center bg-[#F8FAFC] p-6 text-center">
-        <p className="text-sm font-medium text-slate-700">
-          Bạn không có quyền truy cập trang quản lý.
-        </p>
-      </main>
+      <AdminAccessDenied className="bg-[#F8FAFC]" />
     );
   }
 

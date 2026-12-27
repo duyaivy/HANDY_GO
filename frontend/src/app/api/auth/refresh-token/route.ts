@@ -2,6 +2,7 @@ import authApiRequest from "@/feature/auth/api/auth.api";
 import { HttpError } from "@/shared/api/http";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import { isAdminUser } from "@/feature/auth/utils/auth-role";
 
 export async function GET() {
   const cookieStore = await cookies();
@@ -45,6 +46,36 @@ export async function POST() {
         { message: "Backend trả về token không hợp lệ" },
         { status: 502 },
       );
+    }
+
+    if (!isAdminUser(user)) {
+      try {
+        await authApiRequest.sLogout({ refreshToken: newRefreshToken });
+      } catch (error) {
+        console.error("[auth/refresh-token] revoke non-admin session", error);
+      }
+
+      const forbiddenResponse = NextResponse.json(
+        {
+          message: "Tài khoản không có quyền truy cập trang quản lý",
+        },
+        { status: 403 },
+      );
+      forbiddenResponse.cookies.set("accessToken", "", {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "lax",
+        path: "/",
+        maxAge: 0,
+      });
+      forbiddenResponse.cookies.set("refreshToken", "", {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "lax",
+        path: "/api",
+        maxAge: 0,
+      });
+      return forbiddenResponse;
     }
 
     const response = NextResponse.json({
