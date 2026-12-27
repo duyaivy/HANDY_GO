@@ -8,6 +8,7 @@ import {
   getAuthCookieState,
   refreshAuthSession,
 } from "@/shared/api/http";
+import AdminAccessDenied from "./admin-access-denied";
 
 type LoginGuardStatus = "checking" | "login" | "forbidden" | "error";
 
@@ -68,11 +69,9 @@ export default function LoginSessionGuard() {
 
   if (status === "forbidden") {
     return (
-      <main className="flex min-h-screen items-center justify-center p-6 text-center">
-        <p className="text-sm font-medium text-slate-700">
-          Tài khoản hiện tại không có quyền truy cập trang quản lý.
-        </p>
-      </main>
+      <AdminAccessDenied
+        message="Tài khoản hiện tại không có quyền truy cập trang quản lý."
+      />
     );
   }
 
