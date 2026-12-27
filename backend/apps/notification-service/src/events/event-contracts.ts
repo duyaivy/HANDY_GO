@@ -11,6 +11,12 @@ export const NOTIFICATION_EVENTS = [
   'booking_proposal.changes_requested',
   'booking_proposal.rejected',
   'order.created',
+  'order.inspection.reported',
+  'order.inspection.reminder',
+  'order.inspection.decided',
+  'order.inspection.resolution_updated',
+  'order.extra_cost.approved',
+  'payment.inspection.resolved',
   'order.status.changed',
   'order.cancelled',
   'order.completed',
@@ -68,7 +74,13 @@ export interface EventDataMap {
     nextStatus: string;
     notificationKind: 'status_update' | 'completed' | 'cancelled';
   };
-  'order.cancelled': OrderData;
+  'order.inspection.reported': OrderData & { reportId: string; recommendation: 'retain_price' | 'additional_cost'; decisionDeadlineAt: string };
+  'order.inspection.reminder': OrderData & { reportId: string; recommendation: 'retain_price' | 'additional_cost'; decisionDeadlineAt: string };
+  'order.inspection.decided': OrderData & { reportId: string; decisionId: string; decision: 'accept_original' | 'accept_extra_cost' | 'reject_repair' };
+  'order.inspection.resolution_updated': OrderData & { decisionId: string; inspectionDisposition: 'valid_inspection_fee' | 'no_inspection_fee' };
+  'order.extra_cost.approved': OrderData & { extraCostId: string; reportId?: string; decisionId?: string };
+  'payment.inspection.resolved': OrderData & { paymentId: string; decisionId: string; status: 'completed'; breakdown: Record<string, string> };
+  'order.cancelled': OrderData & { decisionId?: string; inspectionDisposition?: 'valid_inspection_fee' | 'no_inspection_fee'; inspectionCancellationReason?: string };
   'order.completed': OrderData;
   'order.warranty.completed': OrderData;
   'order.dispute.decision.recorded': OrderData & { resolutionId: string; action: 'dismiss' | 'rework' | 'refund' };
@@ -80,6 +92,8 @@ export interface EventDataMap {
     refundId: string;
     recipientId: string;
     resolutionId?: string;
+    purpose?: 'inspection';
+    decisionId?: string;
   };
   'wallet.credited': WalletData;
   'wallet.debited': WalletData;
@@ -149,6 +163,12 @@ export const EVENT_CONTRACTS = {
   },
   'booking_proposal.rejected': { source: 'order-service', ids: proposal },
   'order.created': { source: 'order-service', ids: order },
+  'order.inspection.reported': { source: 'order-service', ids: [...order, 'reportId'] },
+  'order.inspection.reminder': { source: 'order-service', ids: [...order, 'reportId'] },
+  'order.inspection.decided': { source: 'order-service', ids: [...order, 'reportId', 'decisionId'] },
+  'order.inspection.resolution_updated': { source: 'order-service', ids: [...order, 'decisionId'] },
+  'order.extra_cost.approved': { source: 'order-service', ids: [...order, 'extraCostId'] },
+  'payment.inspection.resolved': { source: 'payment-service', ids: [...order, 'paymentId', 'decisionId'] },
   'order.status.changed': { source: 'order-service', ids: order },
   'order.cancelled': { source: 'order-service', ids: order },
   'order.completed': { source: 'order-service', ids: order },
@@ -269,6 +289,50 @@ export function validateNotificationEvent(
     if (typeof value !== 'string' || !isUUID(value))
       throw new PermanentEventError('INVALID_REQUIRED_ID');
     data[field] = value.toLowerCase();
+  }
+  const requireId = (field: string) => {
+    const value = rawData[field];
+    if (typeof value !== 'string' || !isUUID(value)) throw new PermanentEventError('INVALID_INSPECTION_ID');
+    data[field] = value.toLowerCase();
+  };
+  if (type === 'order.inspection.reported' || type === 'order.inspection.reminder') {
+    if (!['retain_price', 'additional_cost'].includes(String(rawData.recommendation)) ||
+        typeof rawData.decisionDeadlineAt !== 'string' ||
+        !isISO8601(rawData.decisionDeadlineAt, { strict: true, strictSeparator: true }) ||
+        !/(Z|[+-]\d{2}:\d{2})$/.test(rawData.decisionDeadlineAt)) throw new PermanentEventError('INVALID_INSPECTION_REPORT');
+    data.recommendation = rawData.recommendation;
+    data.decisionDeadlineAt = rawData.decisionDeadlineAt;
+  }
+  if (type === 'order.inspection.decided') {
+    if (!['accept_original', 'accept_extra_cost', 'reject_repair'].includes(String(rawData.decision))) throw new PermanentEventError('INVALID_INSPECTION_DECISION');
+    data.decision = rawData.decision;
+  }
+  if (type === 'order.inspection.resolution_updated' || (type === 'order.cancelled' && rawData.inspectionDisposition != null)) {
+    if (!['valid_inspection_fee', 'no_inspection_fee'].includes(String(rawData.inspectionDisposition))) throw new PermanentEventError('INVALID_INSPECTION_DISPOSITION');
+    requireId('decisionId');
+    data.inspectionDisposition = rawData.inspectionDisposition;
+    if (type === 'order.cancelled' && typeof rawData.inspectionCancellationReason === 'string') data.inspectionCancellationReason = rawData.inspectionCancellationReason;
+  }
+  if (type === 'order.extra_cost.approved' && (rawData.reportId != null || rawData.decisionId != null)) {
+    requireId('reportId');
+    requireId('decisionId');
+  }
+  if (type === 'payment.refunded' && rawData.purpose === 'inspection') {
+    requireId('decisionId');
+    data.purpose = 'inspection';
+  }
+  if (type === 'payment.inspection.resolved') {
+    if (rawData.status !== 'completed' || !isRecord(rawData.breakdown)) throw new PermanentEventError('INVALID_INSPECTION_FINANCE');
+    const breakdown: Record<string, string> = {};
+    for (const field of ['paidAmount', 'priorRefundAmount', 'refundAmount', 'inspectionGross', 'platformFee', 'workerEarning']) {
+      const amount = rawData.breakdown[field];
+      if (typeof amount !== 'string' || !/^(0|[1-9]\d{0,18})$/.test(amount) || BigInt(amount) > 9223372036854775807n) throw new PermanentEventError('INVALID_INSPECTION_FINANCE');
+      breakdown[field] = amount;
+    }
+    if (BigInt(breakdown.paidAmount) !== BigInt(breakdown.priorRefundAmount) + BigInt(breakdown.refundAmount) + BigInt(breakdown.inspectionGross) ||
+        breakdown.platformFee !== '0' || breakdown.workerEarning !== breakdown.inspectionGross) throw new PermanentEventError('INVALID_INSPECTION_FINANCE');
+    data.status = 'completed';
+    data.breakdown = breakdown;
   }
   if (type === 'matching.eligible_workers.ready') {
     let ids = rawData.eligibleWorkerIds;

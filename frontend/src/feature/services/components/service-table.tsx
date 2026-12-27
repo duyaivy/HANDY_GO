@@ -31,8 +31,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ServiceCategory, ServiceItem } from "../types";
 import {
   extractServiceApiError,
+  formatInspectionFee,
   formatServicePriceVnd,
   hasValidConfiguredPricePair,
+  INVALID_PRICE_LABEL,
   isPlaceholderPriceLabel,
 } from "../utils/service-price";
 
@@ -48,6 +50,24 @@ type ModalMode = "add" | "edit" | "detail" | null;
 function PriceDisplayText({ value }: { value?: string | null }) {
   const formatted = formatServicePriceVnd(value);
   const isMuted = isPlaceholderPriceLabel(formatted);
+
+  return (
+    <span
+      className={
+        isMuted
+          ? "italic text-slate-400"
+          : "font-medium tabular-nums text-slate-700"
+      }
+    >
+      {formatted}
+    </span>
+  );
+}
+
+function InspectionFeeDisplayText({ value }: { value?: string | null }) {
+  const formatted = formatInspectionFee(value);
+  const isMuted =
+    formatted === "Chưa áp dụng khảo sát" || formatted === INVALID_PRICE_LABEL;
 
   return (
     <span
@@ -406,13 +426,14 @@ export default function ServiceTable() {
           )}
 
           <div className="hidden overflow-x-auto md:block">
-            <table className="w-full min-w-[960px] text-left">
+            <table className="w-full min-w-[1080px] text-left">
               <thead>
                 <tr className="border-b border-slate-100 bg-slate-50/70 text-[13px] font-semibold text-[#0F172A]">
                   <th className="px-4 py-3.5 font-semibold">Dịch vụ</th>
                   <th className="px-4 py-3.5 font-semibold">Danh mục</th>
                   <th className="px-4 py-3.5 font-semibold">Giá báo tối thiểu</th>
                   <th className="px-4 py-3.5 font-semibold">Giá tham khảo tối đa</th>
+                  <th className="px-4 py-3.5 font-semibold">Phí khảo sát</th>
                   <th className="px-4 py-3.5 font-semibold">Trạng thái</th>
                   <th className="px-4 py-3.5 text-right font-semibold">
                     Thao tác
@@ -436,6 +457,9 @@ export default function ServiceTable() {
                         <Skeleton className="h-4 w-24" />
                       </td>
                       <td className="px-4 py-4">
+                        <Skeleton className="h-4 w-28" />
+                      </td>
+                      <td className="px-4 py-4">
                         <Skeleton className="h-6 w-24 rounded-full" />
                       </td>
                       <td className="px-4 py-4">
@@ -448,7 +472,7 @@ export default function ServiceTable() {
                 ) : isError ? (
                   <tr>
                     <td
-                      colSpan={6}
+                      colSpan={7}
                       className="px-4 py-12 text-center text-sm text-red-500"
                     >
                       Không thể tải danh sách dịch vụ.
@@ -456,7 +480,7 @@ export default function ServiceTable() {
                   </tr>
                 ) : filteredServices.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-4 py-12 text-center">
+                    <td colSpan={7} className="px-4 py-12 text-center">
                       <p className="text-sm font-semibold text-gray-700">
                         Không tìm thấy dịch vụ
                       </p>
@@ -542,6 +566,9 @@ export default function ServiceTable() {
                       </td>
                       <td className="px-4 py-4 text-sm">
                         <PriceDisplayText value={service.basePriceMax} />
+                      </td>
+                      <td className="px-4 py-4 text-sm">
+                        <InspectionFeeDisplayText value={service.inspectionFee} />
                       </td>
                       <td className="px-4 py-4">
                         <span
@@ -691,6 +718,14 @@ export default function ServiceTable() {
                       </p>
                       <p className="mt-0.5">
                         <PriceDisplayText value={service.basePriceMax} />
+                      </p>
+                    </div>
+                    <div className="col-span-2">
+                      <p className="text-[11px] text-slate-400">
+                        Phí khảo sát
+                      </p>
+                      <p className="mt-0.5">
+                        <InspectionFeeDisplayText value={service.inspectionFee} />
                       </p>
                     </div>
                   </div>

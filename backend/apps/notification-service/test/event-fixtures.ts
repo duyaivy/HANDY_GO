@@ -13,6 +13,15 @@ export function eventFixture(type: NotificationEventType): NotificationEvent {
   const data: Record<string, unknown> = Object.fromEntries(
     contract.ids.map((id) => [id, randomUUID()]),
   );
+  if (type === 'order.inspection.reported' || type === 'order.inspection.reminder') Object.assign(data, {
+    recommendation: 'retain_price', decisionDeadlineAt: new Date(Date.now() + 300_000).toISOString(),
+  });
+  if (type === 'order.inspection.decided') data.decision = 'accept_original';
+  if (type === 'order.inspection.resolution_updated') data.inspectionDisposition = 'valid_inspection_fee';
+  if (type === 'order.extra_cost.approved') Object.assign(data, { reportId: randomUUID(), decisionId: randomUUID() });
+  if (type === 'payment.inspection.resolved') Object.assign(data, { status: 'completed', breakdown: {
+    paidAmount: '300000', priorRefundAmount: '0', refundAmount: '250000', inspectionGross: '50000', platformFee: '0', workerEarning: '50000',
+  } });
   if (type === 'message.created')
     Object.assign(data, { orderId: null, sequence: '1', messageType: 'TEXT' });
   if (type === 'matching.eligible_workers.ready')

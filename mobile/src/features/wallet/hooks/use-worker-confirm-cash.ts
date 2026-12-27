@@ -5,11 +5,15 @@ import { ordersQueryKeys } from '@/features/orders/hooks/orders-query-keys';
 import { PaymentApi } from '../api/payment.api';
 import { walletQueryKeys } from './wallet-query-keys';
 
-export function useWorkerConfirmCash() {
+export function useWorkerConfirmCash(verifyCurrentOrder?: () => Promise<void>) {
   const client = useQueryClient();
   const pending = useRef<Promise<OrderPaymentRecord> | null>(null);
   const mutation = useMutation({
-    mutationFn: async (paymentId: string) => (await PaymentApi.confirmCash(paymentId)).data,
+    networkMode: 'always',
+    mutationFn: async (paymentId: string) => {
+      await verifyCurrentOrder?.();
+      return (await PaymentApi.confirmCash(paymentId)).data;
+    },
     onSuccess: async (payment) => {
       client.setQueryData(walletQueryKeys.paymentByOrder(payment.orderId), payment);
       await Promise.all([client.invalidateQueries({ queryKey: walletQueryKeys.all }), client.invalidateQueries({ queryKey: ordersQueryKeys.all })]);

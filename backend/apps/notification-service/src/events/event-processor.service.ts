@@ -134,7 +134,16 @@ export class EventProcessorService {
           }
 
           // Business deduplication: for matching events, key on request and worker to prevent duplicate alerts across runs
-          const dedupeKey =
+          const inspectionKey = event.eventType === 'order.inspection.reported' || event.eventType === 'order.inspection.reminder'
+            ? event.data.reportId
+            : event.eventType === 'order.inspection.decided' || event.eventType === 'order.inspection.resolution_updated' || event.eventType === 'order.cancelled'
+              ? event.data.decisionId
+              : event.eventType === 'payment.inspection.resolved'
+                ? `${event.data.paymentId}:${event.data.decisionId}`
+                : event.eventType === 'order.extra_cost.approved' ? event.data.extraCostId : undefined;
+          const inspectionCancellation = (event.eventType === 'order.inspection.decided' && event.data.decision === 'reject_repair') ||
+            (event.eventType === 'order.cancelled' && event.data.inspectionCancellationReason === 'reject_repair');
+          const dedupeKey = inspectionKey ? `${inspectionCancellation ? 'order.inspection.cancelled' : event.eventType}:${inspectionKey}:${userId}` :
             event.eventType === 'message.created'
               ? `message.created:${event.data.messageId}:${userId}`
               : event.eventType === 'matching.eligible_workers.ready' &&
@@ -159,6 +168,7 @@ export class EventProcessorService {
               event.eventType,
               role,
               policy.template,
+              event,
             ),
             payload: {
               eventType: event.eventType,
@@ -166,6 +176,7 @@ export class EventProcessorService {
               recipientRole: role,
               inAppVisible: inAppEligible,
               ...(route.requestId ? { requestId: route.requestId } : {}),
+              ...(event.eventType === 'order.inspection.reminder' ? { decisionDeadlineAt: event.data.decisionDeadlineAt } : {}),
               ...(event.eventType === 'message.created'
                 ? { conversationId: event.data.conversationId }
                 : {}),

@@ -18,6 +18,7 @@ import { SECONDARY_COLOR } from '@/constants/colors';
 import { RouteNames } from '@/constants/route-names';
 import { NotificationBell } from '@/features/notifications/components/notification-bell';
 import { useAuthStore } from '@/stores/use-auth-store';
+import { SavedOrderList } from '../../components/saved-order-read';
 import { useAcceptProposal, useWorkerJobs } from '../../hooks/use-worker-jobs';
 
 export type WorkerJobTab = 'proposals' | 'active';
@@ -57,6 +58,7 @@ export function WorkerJobsScreen() {
   const [isManualRefreshing, setIsManualRefreshing] = React.useState(false);
 
   const {
+    savedOrders,
     activeOrders,
     fetchNextOrders,
     fetchNextProposals,
@@ -64,7 +66,9 @@ export function WorkerJobsScreen() {
     hasNextProposals,
     isFetchingNextOrders,
     isFetchingNextProposals,
-    isLoading,
+    isLoadingOrders,
+    isLoadingProposals,
+    isOnline,
     proposals,
     refetch,
   } = useWorkerJobs();
@@ -149,6 +153,13 @@ export function WorkerJobsScreen() {
     }
   };
 
+  if (savedOrders && !isOnline) {
+    return <SavedOrderList {...savedOrders} role="worker" refetch={refetch} />;
+  }
+
+  const isLoading = activeTab === 'proposals' ? isLoadingProposals : isLoadingOrders && !savedOrders;
+  const atCapacity = !savedOrders && inFlightCount >= 3;
+
   return (
     <Screen safeArea className="flex-1 bg-neutral-50 dark:bg-neutral-950">
       {/* Top Bar: Title, Notification Bell & Quick Role Switch (đồng bộ style Nhận việc) */}
@@ -194,7 +205,7 @@ export function WorkerJobsScreen() {
         {/* Banner: Hero Status & Lean Dispatch Capacity Indicator */}
         <View
           testID="worker-capacity-indicator"
-          className="mb-3 rounded-2xl bg-[#1E293B] p-4 text-white shadow-sm"
+          className={savedOrders || isLoadingOrders ? 'hidden' : 'mb-3 rounded-2xl bg-[#1E293B] p-4 text-white shadow-sm'}
         >
           <View className="flex-row items-start justify-between">
             <View className="flex-1 pr-3">
@@ -202,14 +213,14 @@ export function WorkerJobsScreen() {
                 Tiến độ công việc
               </Text>
               <Text className="mt-0.5 text-xs text-slate-300">
-                {inFlightCount >= 3
+                {atCapacity
                   ? '⚠️ Đã đạt giới hạn 3/3 đơn thi công. Hãy hoàn thành đơn hiện tại để nhận thêm việc.'
                   : `⚡ Đang nhận: ${inFlightCount}/3 đơn thi công. Có thể nhận thêm ${3 - inFlightCount} đơn nữa.`}
               </Text>
             </View>
             <View
               className={`rounded-xl px-2.5 py-1.5 ${
-                inFlightCount >= 3
+                atCapacity
                   ? 'border border-rose-500/40 bg-rose-500/20'
                   : inFlightCount === 2
                     ? 'border border-amber-500/40 bg-amber-500/20'
@@ -218,7 +229,7 @@ export function WorkerJobsScreen() {
             >
               <Text
                 className={`text-xs font-black ${
-                  inFlightCount >= 3
+                  atCapacity
                     ? 'text-rose-300'
                     : inFlightCount === 2
                       ? 'text-amber-300'
@@ -359,15 +370,15 @@ export function WorkerJobsScreen() {
 
                   <Pressable
                     testID="accept-job-btn"
-                    disabled={acceptMutation.isPending || inFlightCount >= 3}
+                    disabled={acceptMutation.isPending || atCapacity}
                     onPress={() => handleAcceptJob(prop.id)}
                     className={`rounded-xl px-4 py-2 ${
-                      inFlightCount >= 3
+                      atCapacity
                         ? 'bg-neutral-200 dark:bg-neutral-800'
                         : 'bg-[#F5A524] active:opacity-80'
                     }`}
                   >
-                    <Text className={`text-xs font-bold ${inFlightCount >= 3 ? 'text-neutral-400' : 'text-white'}`}>
+                    <Text className={`text-xs font-bold ${atCapacity ? 'text-neutral-400' : 'text-white'}`}>
                       {acceptMutation.isPending ? 'Đang nhận...' : 'Chấp nhận việc'}
                     </Text>
                   </Pressable>
@@ -412,7 +423,10 @@ export function WorkerJobsScreen() {
         )}
 
         {/* Tab 2: Active Orders (Công việc đang thi công) */}
-        {!isLoading && activeTab === 'active' && (
+        {activeTab === 'active' && savedOrders && (
+          <SavedOrderList {...savedOrders} role="worker" refetch={refetch} embedded />
+        )}
+        {!isLoading && activeTab === 'active' && !savedOrders && (
           <View className="gap-3 pb-6">
             {sortedActiveOrders.length > 0 && sortedActiveOrders.map((ord: Order) => {
               const badge = getWorkerStatusBadge(ord.status);

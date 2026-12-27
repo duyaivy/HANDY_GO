@@ -11,6 +11,7 @@ import type {
   DisputeReconciliationStatus,
   DisputeResolutionState,
   DisputeSortBy,
+  InspectionDisposition,
   OrderPaymentState,
   OrderStatus,
 } from "./types";
@@ -56,6 +57,8 @@ export const DISPUTE_PREVIOUS_STATUS_OPTIONS: {
   value: DisputePreviousStatus;
   label: string;
 }[] = [
+  { value: "confirmed", label: "Đã xác nhận / khảo sát" },
+  { value: "cancelled", label: "Đã hủy / khiếu nại khảo sát" },
   { value: "in_progress", label: "Đang thực hiện" },
   { value: "awaiting_customer_confirmation", label: "Chờ khách xác nhận" },
   { value: "completed", label: "Hoàn thành" },
@@ -178,7 +181,9 @@ export function isCompletedOrderDispute(
 
 export function getDefaultDisputeAction(
   previousStatus?: OrderStatus | string | null,
+  isInspectionDispute = false,
 ): DisputeAction {
+  if (isInspectionDispute && previousStatus === "cancelled") return "cancel";
   return isCompletedOrderDispute(previousStatus)
     ? "dismiss"
     : "resume_previous_state";
@@ -187,7 +192,9 @@ export function getDefaultDisputeAction(
 export function getAllowedDisputeActions(options: {
   previousStatus?: OrderStatus | string | null;
   isWarrantyCycle?: boolean;
+  isInspectionDispute?: boolean;
 }): DisputeAction[] {
+  if (options.isInspectionDispute) return options.previousStatus === "cancelled" ? ["cancel"] : ["resume_previous_state", "cancel"];
   if (isCompletedOrderDispute(options.previousStatus)) {
     return [...COMPLETED_DISPUTE_ACTIONS];
   }
@@ -206,6 +213,7 @@ export function isAllowedDisputeAction(
   options: {
     previousStatus?: OrderStatus | string | null;
     isWarrantyCycle?: boolean;
+    isInspectionDispute?: boolean;
   },
 ): boolean {
   return getAllowedDisputeActions(options).includes(action);
@@ -279,6 +287,7 @@ export function buildDecisionFingerprint(input: {
   action: DisputeAction;
   resolutionNote: string;
   refundAmountVnd?: string | null;
+  inspectionDisposition?: InspectionDisposition;
 }): string {
   return JSON.stringify({
     orderId: input.orderId,
@@ -289,6 +298,7 @@ export function buildDecisionFingerprint(input: {
       input.action === "refund"
         ? (input.refundAmountVnd?.trim() ?? null)
         : null,
+    ...(input.action === "cancel" && input.inspectionDisposition ? { inspectionDisposition: input.inspectionDisposition } : {}),
   });
 }
 

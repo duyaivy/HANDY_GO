@@ -12,7 +12,7 @@ import {
   calculateAllocation,
   formatCommissionRate,
 } from '../common/money/payment-money.js';
-import { paymentSettledEvent } from '../common/outbox/payment-events.js';
+import { paymentSettledEvent, paymentInspectionResolvedEvent } from '../common/outbox/payment-events.js';
 import { PaymentOutboxService } from '../common/outbox/payment-outbox.service.js';
 
 interface PayoutSnapshot {
@@ -346,7 +346,7 @@ export class SettlementDisbursementService {
   private async tryFinalizeCommittedWalletResult(
     row: SettlementRowWithPayment,
     operationId: string,
-    payload: { transferId?: unknown; kind?: unknown; amount?: unknown },
+    payload: { transferId?: unknown; kind?: unknown; amount?: unknown; operationId?: unknown },
     workerToken: string,
     now: Date,
     sweepStartedWallMs: number,
@@ -354,7 +354,7 @@ export class SettlementDisbursementService {
     if (
       (payload.kind !== undefined && payload.kind !== 'settlement') ||
       typeof payload.transferId !== 'string' ||
-      !isUUID(payload.transferId)
+      !isUUID(payload.transferId) || (row.payment.inspectionPolicyVersion && (payload.amount !== row.grossAmount.toString() || payload.operationId !== operationId))
     ) {
       return false;
     }
@@ -573,10 +573,11 @@ export class SettlementDisbursementService {
         settlement.releaseAt <= now &&
         activeRefundCount === 0;
 
-      const { platformFee, workerEarning } = calculateAllocation(
-        netGross,
-        formatCommissionRate(payment.commissionRatePercent),
-      );
+      const inspection = payment.inspectionPolicyVersion
+        ? await tx.paymentInspectionResolution.findUnique({ where: { paymentId: payment.id } }) : null;
+      const { platformFee, workerEarning } = inspection
+        ? { platformFee: 0n, workerEarning: netGross }
+        : calculateAllocation(netGross, formatCommissionRate(payment.commissionRatePercent));
 
       // Safe to return to pending because Wallet confirmed non-commit/fence.
       // Preserves disputeFrozenAt & releaseAt and keeps durable pendingReleaseClaimId until Order ACK.
@@ -780,6 +781,12 @@ export class SettlementDisbursementService {
         };
       }
 
+      const inspection = payment.inspectionPolicyVersion
+        ? await tx.paymentInspectionResolution.findUnique({ where: { paymentId: payment.id } }) : null;
+      if (inspection && (inspection.state !== 'settlement_ready' || inspection.disposition !== 'valid_inspection_fee' ||
+          inspection.feeSnapshot !== netGross || inspection.refundTarget !== refundedTotal)) {
+        return { kind: 'skip' as const };
+      }
       let claimId = settlement.orderClaimId;
       if (!claimId) {
         const nextGen =
@@ -817,6 +824,7 @@ export class SettlementDisbursementService {
         kind: 'ready' as const,
         payment,
         claimId,
+        inspectionDecisionId: inspection?.decisionId,
         leaseVersion: settlement.leaseVersion,
       };
     });
@@ -851,6 +859,7 @@ export class SettlementDisbursementService {
     const claimRes = await this.orders.claimSettlement(claimPrep.payment.orderId, {
       paymentId: claimPrep.payment.id,
       claimId: claimPrep.claimId,
+      ...(claimPrep.inspectionDecisionId && { purpose: 'inspection' as const, decisionId: claimPrep.inspectionDecisionId }),
     });
 
     if (claimRes.outcome === 'unknown') {
@@ -880,7 +889,7 @@ export class SettlementDisbursementService {
           lookup.data.status === 'completed' &&
           (lookup.data.kind === undefined || lookup.data.kind === 'settlement') &&
           typeof lookup.data.transferId === 'string' &&
-          isUUID(lookup.data.transferId)
+          isUUID(lookup.data.transferId) && (!claimPrep.payment.inspectionPolicyVersion || (lookup.data.amount === row.grossAmount.toString() && lookup.data.operationId === candidateOperationId))
         ) {
           const snapshot = this.resolveCommittedSnapshot(row, lookup.data.amount);
           const { settlementRow } = await this.finalizeSettled(
@@ -1088,10 +1097,19 @@ export class SettlementDisbursementService {
         };
       }
 
-      const { platformFee, workerEarning } = calculateAllocation(
-        netGross,
-        formatCommissionRate(payment.commissionRatePercent),
-      );
+      const inspection = payment.inspectionPolicyVersion
+        ? await tx.paymentInspectionResolution.findUnique({ where: { paymentId: payment.id } }) : null;
+      if ((inspection || claimPrep.inspectionDecisionId) && (!inspection || inspection.decisionId !== claimPrep.inspectionDecisionId ||
+          inspection.state !== 'settlement_ready' || inspection.disposition !== 'valid_inspection_fee' ||
+          inspection.feeSnapshot !== netGross || inspection.refundTarget !== refundedTotal)) {
+        const deferred = await this.updateSettlementOwned(tx as never, settlement, workerToken, step3Where, {
+          ...buildDurableReleaseData(claimPrep.claimId, false), disputeFrozenAt: now, nextRetryAt: new Date(now.getTime() + 30_000),
+        });
+        return deferred ? { kind: 'abort_release' as const, updatedRow: { ...deferred, payment } as SettlementRowWithPayment } : { kind: 'skip' as const };
+      }
+      const { platformFee, workerEarning } = inspection
+        ? { platformFee: 0n, workerEarning: netGross }
+        : calculateAllocation(netGross, formatCommissionRate(payment.commissionRatePercent));
       const nextAttemptNo = (settlement.disbursementAttemptNo ?? 0) + 1;
       const operationId = `settlement:${payment.id}:${nextAttemptNo}`;
 
@@ -1167,7 +1185,7 @@ export class SettlementDisbursementService {
       walletRes.outcome === 'ok' &&
       walletRes.data.status === 'completed' &&
       typeof walletRes.data.transferId === 'string' &&
-      isUUID(walletRes.data.transferId)
+      isUUID(walletRes.data.transferId) && (!prepared.payment.inspectionPolicyVersion || (walletRes.data.amount === prepared.snapshot.grossAmount.toString() && walletRes.data.operationId === prepared.operationId))
     ) {
       const committedSnapshot = this.resolveCommittedSnapshot(
         {
@@ -1284,6 +1302,12 @@ export class SettlementDisbursementService {
         updatedRow = { ...currentSettlement, payment: currentPayment };
         return;
       }
+      const inspection = currentPayment.inspectionPolicyVersion
+        ? await tx.paymentInspectionResolution.findUnique({ where: { paymentId } }) : null;
+      if (inspection && (inspection.state !== 'settlement_ready' || inspection.disposition !== 'valid_inspection_fee' ||
+          snapshot.grossAmount !== inspection.feeSnapshot || snapshot.workerEarning !== inspection.feeSnapshot ||
+          snapshot.platformFee !== 0n || inspection.paidAmount == null || inspection.refundTarget == null ||
+          inspection.priorRefundAmount == null)) return;
       const settledAt = new Date();
       resolvedSettledAt = settledAt;
       const claimToAck = skipOrderAck
@@ -1312,10 +1336,15 @@ export class SettlementDisbursementService {
       if (!settled) {
         return;
       }
-      await this.outbox.enqueue(
-        tx,
-        paymentSettledEvent(currentPayment, { ...settled, settledAt }),
-      );
+      if (inspection) {
+        await tx.paymentInspectionResolution.update({ where: { paymentId }, data: { state: 'settled', failureReason: null } });
+        await this.outbox.enqueue(tx, paymentInspectionResolvedEvent(currentPayment, {
+          decisionId: inspection.decisionId, paidAmount: inspection.paidAmount!, priorRefundAmount: inspection.priorRefundAmount!,
+          refundTarget: inspection.refundTarget!, disposition: inspection.disposition, feeSnapshot: inspection.feeSnapshot,
+        }, settledAt));
+      } else {
+        await this.outbox.enqueue(tx, paymentSettledEvent(currentPayment, { ...settled, settledAt }));
+      }
       updatedRow = { ...settled, payment: currentPayment };
     });
     return { settledAt: resolvedSettledAt, settlementRow: updatedRow };

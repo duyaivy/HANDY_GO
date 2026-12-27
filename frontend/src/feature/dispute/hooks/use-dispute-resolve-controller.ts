@@ -43,6 +43,7 @@ import type {
   DisputeResolutionState,
   DisputeResolutionSummary,
   ResolveDisputePayload,
+  InspectionDisposition,
 } from "../types";
 
 import { useDisputeResolutionQuery } from "./use-disputes";
@@ -141,6 +142,10 @@ export function useDisputeResolveController({
   const disputedAt = detail?.disputedAt ?? dispute?.disputedAt;
   const currentDisputedAtMs = toDisputedAtMs(disputedAt);
   const isCompletedDispute = isCompletedOrderDispute(previousStatus);
+  const inspectionSource = detail?.id === dispute?.orderId ? detail : dispute;
+  const isInspectionDispute = Boolean(inspectionSource?.inspectionPolicyVersion &&
+    (previousStatus === "confirmed" || previousStatus === "cancelled"));
+  const hasInspectionReport = Boolean(inspectionSource?.inspection?.reportId);
   const isDisputed = currentStatus === "disputed";
   const isDetailReady = Boolean(
     dispute && detail?.id === dispute.orderId && !isLoading && !error,
@@ -167,8 +172,9 @@ export function useDisputeResolveController({
   const [storageError, setStorageError] = useState(initialRead.storageError);
   const [action, setAction] = useState<DisputeAction>(
     initialRead.pending?.payload.action ??
-      getDefaultDisputeAction(previousStatus),
+      getDefaultDisputeAction(previousStatus, isInspectionDispute),
   );
+  const [inspectionDisposition, setInspectionDisposition] = useState<InspectionDisposition | "">(initialRead.pending?.payload.inspectionDisposition ?? "");
   const [refundAmountVnd, setRefundAmountVnd] = useState(
     initialRead.pending?.payload.refundAmountVnd ?? "",
   );
@@ -198,9 +204,10 @@ export function useDisputeResolveController({
     setStorageError(nextRead.storageError);
     setAction(
       nextRead.pending?.payload.action ??
-        getDefaultDisputeAction(previousStatus),
+        getDefaultDisputeAction(previousStatus, isInspectionDispute),
     );
     setRefundAmountVnd(nextRead.pending?.payload.refundAmountVnd ?? "");
+    setInspectionDisposition(nextRead.pending?.payload.inspectionDisposition ?? "");
     setNote(nextRead.pending?.payload.resolutionNote ?? "");
     setConfirming(false);
     setResolutionFeedback(null);
@@ -351,6 +358,7 @@ export function useDisputeResolveController({
         });
         setPendingDecision(parsed);
         setAction(parsed.payload.action);
+        setInspectionDisposition(parsed.payload.inspectionDisposition ?? "");
         setNote(parsed.payload.resolutionNote);
         setRefundAmountVnd(parsed.payload.refundAmountVnd ?? "");
         setStorageError("");
@@ -382,6 +390,7 @@ export function useDisputeResolveController({
               setPendingDecision(latest);
               if (latest) {
                 setAction(latest.payload.action);
+                setInspectionDisposition(latest.payload.inspectionDisposition ?? "");
                 setNote(latest.payload.resolutionNote);
                 setRefundAmountVnd(latest.payload.refundAmountVnd ?? "");
               }
@@ -519,14 +528,21 @@ export function useDisputeResolveController({
   const isActionAllowed = isAllowedDisputeAction(action, {
     previousStatus,
     isWarrantyCycle,
+    isInspectionDispute,
   });
 
+  const requiresInspectionDisposition = isInspectionDispute && action === "cancel";
+  const isInspectionDispositionValid = !requiresInspectionDisposition ||
+    inspectionDisposition === "no_inspection_fee" ||
+    (inspectionDisposition === "valid_inspection_fee" && hasInspectionReport);
+  const effectiveInspectionDisposition = requiresInspectionDisposition && inspectionDisposition ? inspectionDisposition : undefined;
   const decisionFingerprint = buildDecisionFingerprint({
     orderId: dispute?.orderId ?? "",
     disputedAtMs: currentDisputedAtMs,
     action,
     resolutionNote: note,
     refundAmountVnd: action === "refund" ? trimmedRefund : null,
+    inspectionDisposition: effectiveInspectionDisposition,
   });
   const hasChangedPendingDecision = Boolean(
     pendingDecision && pendingDecision.fingerprint !== decisionFingerprint,
@@ -538,25 +554,28 @@ export function useDisputeResolveController({
     isActionAllowed &&
     isNoteValid &&
     !isBusy &&
-    isRefundValid;
+    isRefundValid && isInspectionDispositionValid;
 
   const resetAction = () => {
     setConfirming(false);
     setActionError("");
     if (pendingDecision) {
       setAction(pendingDecision.payload.action);
+      setInspectionDisposition(pendingDecision.payload.inspectionDisposition ?? "");
       setNote(pendingDecision.payload.resolutionNote);
       setRefundAmountVnd(pendingDecision.payload.refundAmountVnd ?? "");
       return;
     }
     setNote("");
     setRefundAmountVnd("");
-    setAction(getDefaultDisputeAction(previousStatus));
+    setInspectionDisposition("");
+    setAction(getDefaultDisputeAction(previousStatus, isInspectionDispute));
   };
 
   const restorePendingDecision = () => {
     if (!pendingDecision) return;
     setAction(pendingDecision.payload.action);
+    setInspectionDisposition(pendingDecision.payload.inspectionDisposition ?? "");
     setNote(pendingDecision.payload.resolutionNote);
     setRefundAmountVnd(pendingDecision.payload.refundAmountVnd ?? "");
     setConfirming(false);
@@ -603,6 +622,7 @@ export function useDisputeResolveController({
     const requestNote = note.trim();
     const requestRefundAmount = trimmedRefund;
     const requestFingerprint = decisionFingerprint;
+    const requestInspectionDisposition = effectiveInspectionDisposition;
     const senderTabId = tabId;
     const hadPendingInUiBeforeLock = Boolean(pendingDecision);
 
@@ -610,6 +630,7 @@ export function useDisputeResolveController({
       !isAllowedDisputeAction(requestAction, {
         previousStatus: requestPreviousStatus,
         isWarrantyCycle: requestIsWarrantyCycle,
+        isInspectionDispute,
       })
     ) {
       setActionError("Phương án xử lý không hợp lệ với trạng thái hiện tại.");
@@ -647,6 +668,7 @@ export function useDisputeResolveController({
             if (existingOnDisk.fingerprint !== requestFingerprint) {
               if (activeCycleKeyRef.current === requestCycleKey) {
                 setAction(existingOnDisk.payload.action);
+                setInspectionDisposition(existingOnDisk.payload.inspectionDisposition ?? "");
                 setNote(existingOnDisk.payload.resolutionNote);
                 setRefundAmountVnd(
                   existingOnDisk.payload.refundAmountVnd ?? "",
@@ -708,6 +730,7 @@ export function useDisputeResolveController({
             payload: {
               action: requestAction,
               resolutionNote: requestNote,
+              ...(requestInspectionDisposition ? { inspectionDisposition: requestInspectionDisposition } : {}),
               ...(requestAction === "refund"
                 ? { refundAmountVnd: requestRefundAmount }
                 : {}),
@@ -774,10 +797,13 @@ export function useDisputeResolveController({
               });
             }
 
-            setResolutionFeedback(buildFeedbackForResponseState(response.state));
+            setResolutionFeedback(requestInspectionDisposition
+              ? { tone: "info", message: "Đã ghi nhận kết luận khảo sát. Chờ xác minh hoàn tiền và giải ngân." }
+              : buildFeedbackForResponseState(response.state));
             setConfirming(false);
             setNote("");
             setRefundAmountVnd("");
+            setInspectionDisposition("");
             setPendingDecision(null);
             setExternalNotice("");
           } catch (submitError) {
@@ -839,6 +865,10 @@ export function useDisputeResolveController({
     setAction,
     refundAmountVnd,
     setRefundAmountVnd,
+    isInspectionDispute,
+    hasInspectionReport,
+    inspectionDisposition,
+    setInspectionDisposition,
     note,
     setNote,
     confirming,

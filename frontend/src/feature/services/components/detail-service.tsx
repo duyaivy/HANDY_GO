@@ -7,6 +7,7 @@ import { ServiceCategory, ServiceItem } from "../types";
 import { useServiceDetailQuery } from "../hooks/use-services";
 import {
   formatServicePriceVnd,
+  formatInspectionFee,
   isPlaceholderPriceLabel,
 } from "../utils/service-price";
 import { SuggestionGroupsPreview } from "@/components/catalog/suggestion-groups-editor";
@@ -174,6 +175,8 @@ export default function DetailServiceModal({
                 value={maxPriceLabel}
                 muted={isPlaceholderPriceLabel(maxPriceLabel)}
               />
+
+              <DetailRow label="Phí khảo sát" value={formatInspectionFee(currentService.inspectionFee)} />
 
               <DetailRow
                 label="Ngày tạo"

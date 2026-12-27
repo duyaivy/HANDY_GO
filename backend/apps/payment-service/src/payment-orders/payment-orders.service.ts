@@ -1,7 +1,7 @@
 import { HttpStatus, Injectable, Logger, Optional } from '@nestjs/common';
 import { AppException, ERROR_CODES } from '@app/common';
 import type { Payment, PaymentAttempt, PaymentExtraCharge } from '@prisma/payment-client';
-import { OrderEligibilityClient } from '../common/clients/order-eligibility.client.js';
+import { OrderEligibilityClient, type OrderPaymentEligibility } from '../common/clients/order-eligibility.client.js';
 import { interpretWalletResult, type DebitOutcome } from '../common/clients/wallet-outcome.js';
 import { WalletClient } from '../common/clients/wallet.client.js';
 import { PaymentPrismaService } from '../common/database/payment-prisma.service.js';
@@ -31,6 +31,23 @@ function notFound(): AppException {
 
 function conflict(message: string): AppException {
   return new AppException(HttpStatus.CONFLICT, ERROR_CODES.CONFLICT, message);
+}
+
+function assertInspectionCheckout(payment: Payment, eligibility: OrderPaymentEligibility): void {
+  const fee = payment.inspectionFeeSnapshot ?? null;
+  const version = payment.inspectionPolicyVersion ?? null;
+  if (fee !== (eligibility.inspectionFeeSnapshot ?? null) ||
+    version !== (eligibility.inspectionPolicyVersion ?? null)) {
+    throw conflict('Order inspection terms do not match the payment snapshot');
+  }
+  if (fee !== null && (payment.workerUserId !== eligibility.workerUserId ||
+    (payment.baseAmount ?? payment.amount) !== eligibility.amount || payment.amount !== eligibility.amount)) {
+    throw conflict('Order data does not match the payment snapshot');
+  }
+  if (fee !== null && eligibility.inspectionAcknowledged !== true) {
+    throw new AppException(HttpStatus.CONFLICT, 'INSPECTION_ACK_REQUIRED',
+      'Inspection terms must be acknowledged before payment');
+  }
 }
 
 function resolveHoldMsForPayment(payment: { paymentFlow?: unknown }): number {
@@ -88,6 +105,7 @@ export class PaymentOrdersService {
         if (payment.method === dto.method) return payment.id;
         throw conflict('Payment is already settled with another method');
       }
+      assertInspectionCheckout(payment, eligibility);
       if (!eligibility.isEligibleForPayment) throw conflict('Order is not eligible for payment');
       if (!OPEN_STATUSES.includes(payment.status)) throw conflict(`Payment is ${payment.status} and cannot change method`);
       const needsFlowSync =
@@ -193,10 +211,13 @@ export class PaymentOrdersService {
     if (snapshot.workerEarning <= 0n) throw conflict('Point payment is unavailable for this allocation');
 
     let syncLegacyFlow = false;
+    let checkoutEligibility: OrderPaymentEligibility | undefined;
     if (OPEN_STATUSES.includes(snapshot.status)) {
       const eligibility = await this.orders.getEligibility(snapshot.orderId);
       if (eligibility.customerUserId !== userId) throw notFound();
+      assertInspectionCheckout(snapshot, eligibility);
       if (!eligibility.isEligibleForPayment) throw conflict('Order is not eligible for payment');
+      checkoutEligibility = eligibility;
       syncLegacyFlow =
         eligibility.paymentFlow === 'legacy_postpaid' &&
         (snapshot as { paymentFlow?: string }).paymentFlow !== 'legacy_postpaid';
@@ -217,6 +238,8 @@ export class PaymentOrdersService {
       if (inFlight) return { payment, attempt: inFlight };
 
       if (!OPEN_STATUSES.includes(payment.status)) throw conflict(`Payment is ${payment.status}`);
+      if (checkoutEligibility) assertInspectionCheckout(payment, checkoutEligibility);
+      else if (payment.inspectionFeeSnapshot != null) throw conflict('Inspection checkout must be verified again');
       assertPaymentTransition(payment.status, 'processing');
       const attempt = await tx.paymentAttempt.create({
         data: {
@@ -335,9 +358,10 @@ export class PaymentOrdersService {
       if (extra.workerUserId !== snapshot.workerUserId) {
         throw conflict('Extra cost worker does not match the payment snapshot');
       }
-      if (extra.orderStatus !== 'in_progress') {
+      if (extra.orderStatus !== 'in_progress' && !(extra.orderStatus === 'confirmed' &&
+        snapshot.inspectionPolicyVersion && extra.inspectionDecisionId)) {
         throw conflict(
-          `Order status is '${extra.orderStatus}'; extra costs can only be paid while order is in_progress`,
+          `Order status is '${extra.orderStatus}'; extra costs require in_progress or a matching approved inspection decision`,
         );
       }
       if (extra.status !== 'approved') {
@@ -543,7 +567,11 @@ export class PaymentOrdersService {
     if (
       reservation.extraCost.customerUserId !== payment.customerUserId ||
       reservation.extraCost.workerUserId !== payment.workerUserId ||
-      reservation.extraCost.amount !== extraCharge.amount
+      reservation.extraCost.amount !== extraCharge.amount ||
+      reservation.extraCost.orderId !== payment.orderId ||
+      reservation.extraCost.extraCostId !== extraCharge.extraCostId ||
+      (reservation.extraCost.orderStatus !== 'in_progress' && !(reservation.extraCost.orderStatus === 'confirmed' &&
+        payment.inspectionPolicyVersion && reservation.extraCost.inspectionDecisionId && reservation.extraCost.activePaymentAttemptId === attempt.id))
     ) {
       const reason = 'Reserved extra cost snapshot contradicts payment record';
       await this.finalizeExtraChargeFailure(payment.id, extraCharge.id, attempt.id, reason);
@@ -783,6 +811,7 @@ export class PaymentOrdersService {
           extraCostId: succeededCharge.extraCostId,
           amount: succeededCharge.amount,
           paidAt: succeededCharge.paidAt ?? now,
+          attemptId,
         }),
       );
     });

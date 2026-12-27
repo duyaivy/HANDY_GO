@@ -36,6 +36,24 @@ afterEach(() => {
 
 describe('RequestEligibilityVerifierService', () => {
   describe('verifyEligibility (Order Service)', () => {
+    it.each([
+      { inspectionPolicyVersion: 'inspection-v1', minimumAllowedPrice: 150000 },
+      { inspectionFee: 0, minimumAllowedPrice: 150000 },
+      { inspectionPolicyVersion: 'inspection-v1', inspectionFee: 250000, minimumAllowedPrice: 150000 },
+    ])('rejects incomplete or inconsistent inspection pricing (%j)', async (fields) => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+        data: { eligible: true, serviceId: 'srv-plumbing', minimumBidPriceSnapshot: 150000, ...fields },
+      })));
+      await expect(verifier().verifyEligibility(requestId, workerId)).rejects.toThrow(ServiceUnavailableException);
+    });
+
+    it('accepts a zero inspection fee with the frozen base floor', async () => {
+      const inspection = { inspectionPolicyVersion: 'inspection-v1', inspectionFee: 0, minimumAllowedPrice: 150000 };
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+        data: { eligible: true, serviceId: 'srv-plumbing', minimumBidPriceSnapshot: 150000, ...inspection },
+      })));
+      await expect(verifier().verifyEligibility(requestId, workerId)).resolves.toMatchObject(inspection);
+    });
     it('distinguishes an explicit legacy snapshot from an incomplete response', async () => {
       vi.stubGlobal('fetch', vi.fn()
         .mockResolvedValueOnce(Response.json({ data: { eligible: true, serviceId: 'srv-plumbing' } }))

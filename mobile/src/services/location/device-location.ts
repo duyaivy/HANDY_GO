@@ -118,9 +118,6 @@ export const DeviceLocationService = {
       let position: LocationType.LocationObject | null = null;
       try {
         position = await Location.getLastKnownPositionAsync();
-        if (position) {
-          console.log('[DEBUG][DeviceLocationService] Đã lấy thành công vị trí đệm (lastKnownPosition):', position.coords.latitude, position.coords.longitude);
-        }
       }
       catch (cacheErr) {
         console.log('[DEBUG][DeviceLocationService] Không có vị trí đệm trong cache hệ thống:', cacheErr);
@@ -139,7 +136,6 @@ export const DeviceLocationService = {
         const freshPosition = await Promise.race([freshPromise, timeoutPromise]);
         if (freshPosition) {
           position = freshPosition;
-          console.log('[DEBUG][DeviceLocationService] Đã lấy thành công vị trí mới nhất (freshPosition):', position.coords.latitude, position.coords.longitude);
         }
       }
       catch (freshErr) {
@@ -158,7 +154,6 @@ export const DeviceLocationService = {
           const coarsePosition = await Promise.race([coarsePromise, quickTimeout]);
           if (coarsePosition) {
             position = coarsePosition;
-            console.log('[DEBUG][DeviceLocationService] Đã lấy thành công vị trí coarse lowest accuracy:', position.coords.latitude, position.coords.longitude);
           }
         }
         catch (coarseErr) {
@@ -179,7 +174,6 @@ export const DeviceLocationService = {
         const mapboxAddress = await MapboxService.reverseGeocode(latitude, longitude);
         if (mapboxAddress) {
           addressText = mapboxAddress;
-          console.log('[DEBUG][DeviceLocationService] Mapbox Reverse Geocoding thành công:', addressText);
         }
       }
       catch {

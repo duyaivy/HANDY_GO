@@ -1,6 +1,6 @@
 import * as React from 'react';
-import { BackHandler, Keyboard, TextInput } from 'react-native';
-import { cleanup, fireEvent, render, screen } from '@/lib/test-utils';
+import { Alert, BackHandler, Keyboard, TextInput } from 'react-native';
+import { act, cleanup, fireEvent, render, screen } from '@/lib/test-utils';
 import { useAuthStore } from '@/stores/use-auth-store';
 import { useBookingDraftStore } from '../../stores/use-booking-draft-store';
 import { CustomerBookingScreen } from '../screens/customer-booking-screen';
@@ -240,6 +240,7 @@ describe('customerBookingScreen - Service Name Preservation and Dynamic Service 
   });
 
   it('resets selected chips and previous chip text when switching serviceId or pressing Điền nhanh', () => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
     useAuthStore.setState({ isAuthenticated: true });
 
     const { rerender } = render(
@@ -271,6 +272,8 @@ describe('customerBookingScreen - Service Name Preservation and Dynamic Service 
       />,
     );
 
+    expect(screen.getByTestId('booking-service-title')).toHaveTextContent('Sửa ống nước');
+    act(() => alert.mock.lastCall?.[2]?.find(button => button.text === 'Bắt đầu bản nháp mới')?.onPress?.());
     expect(screen.getByTestId('booking-service-title')).toHaveTextContent('Vệ sinh máy lạnh');
     expect(useBookingDraftStore.getState().description).toBe('');
     expect(screen.getByText('Vệ sinh định kỳ')).toBeOnTheScreen();
@@ -279,9 +282,10 @@ describe('customerBookingScreen - Service Name Preservation and Dynamic Service 
     expect(useBookingDraftStore.getState().description).toBe(
       'Tôi cần người Vệ sinh máy lạnh: Nhu cầu: Vệ sinh định kỳ',
     );
+    alert.mockRestore();
   });
 
-  it('keeps API suggestionGroups when entering booking with a createdRequestId from a previous order', () => {
+  it('keeps a synchronized draft and its API suggestions when returning to booking', () => {
     useAuthStore.setState({ isAuthenticated: true });
     const serverGroups = [
       {
@@ -308,8 +312,8 @@ describe('customerBookingScreen - Service Name Preservation and Dynamic Service 
     );
 
     const state = useBookingDraftStore.getState();
-    expect(state.createdRequestId).toBeNull();
-    expect(state.description).toBe('');
+    expect(state.createdRequestId).toBe('req-previous');
+    expect(state.description).toBe('Mô tả đơn cũ');
     expect(state.serviceSuggestionGroups).toEqual(serverGroups);
     expect(state.categorySuggestionGroups).toEqual(categoryGroups);
     expect(screen.getByText('Triệu chứng từ Server')).toBeOnTheScreen();

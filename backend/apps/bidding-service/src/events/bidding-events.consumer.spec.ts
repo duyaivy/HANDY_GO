@@ -44,6 +44,19 @@ describe('BiddingEventsConsumer', () => {
   });
 
   describe('handleServiceRequestPublished (R04/F07)', () => {
+    it('preserves Order deadlines when a delayed publication is replayed', async () => {
+      const publishedAt = '2026-12-26T15:56:27.633Z';
+      const biddingClosesAt = '2026-12-27T15:56:27.633Z';
+      await consumer.handleServiceRequestPublished({
+        eventId: 'recovered-publication',
+        payload: { serviceRequestId: 'req-recovered', publishedAt, biddingClosesAt },
+      }, contextMock);
+      expect(roundsServiceMock.openRound).toHaveBeenCalledWith(expect.objectContaining({
+        serviceRequestId: 'req-recovered', opensAt: new Date(publishedAt), closesAt: new Date(biddingClosesAt),
+      }));
+      expect(channelMock.ack).toHaveBeenCalled();
+    });
+
     it('should forward eventId to roundsService.openRound for transactional atomic inbox and ack message', async () => {
       const eventPayload = {
         eventId: 'evt-100',

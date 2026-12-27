@@ -4,6 +4,7 @@ import { Logger } from '@/services/logger/logger';
 export type IStorageService = {
   getItem: <T>(key: string) => T | null;
   setItem: <T>(key: string, value: T) => void;
+  setItemOrThrow: <T>(key: string, value: T) => void;
   removeItem: (key: string) => void;
   hasItem: (key: string) => boolean;
   clearAll: () => void;
@@ -25,11 +26,15 @@ class MMKVStorageService implements IStorageService {
 
   setItem<T>(key: string, value: T): void {
     try {
-      storage.set(key, JSON.stringify(value));
+      this.setItemOrThrow(key, value);
     }
     catch (error) {
       Logger.error('StorageService', `Failed to set item for key: ${key}`, error);
     }
+  }
+
+  setItemOrThrow<T>(key: string, value: T): void {
+    storage.set(key, JSON.stringify(value));
   }
 
   removeItem(key: string): void {

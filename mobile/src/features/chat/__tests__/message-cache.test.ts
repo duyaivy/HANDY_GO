@@ -1,5 +1,5 @@
 import type { ChatMessage } from '../types';
-import { contiguousSequence, mergeMessages } from '../message-cache';
+import { contiguousSequence, mergeMessages, savedHistory } from '../message-cache';
 
 function message(sequence: string, id = sequence): ChatMessage {
   return {
@@ -37,4 +37,27 @@ it('never merges messages from another conversation', () => {
       [{ ...message('2'), conversationId: 'other' }],
     ),
   ).toHaveLength(1);
+});
+
+it('prunes within the confirmed window, retaining the exact cursor and no attachment URL', () => {
+  const base = 9007199254740993n;
+  const items = Array.from({ length: 52 }, (_, index) => message(String(base + BigInt(index))));
+  items[50].attachments = [{
+    id: 'asset',
+    storageKey: 'private/key',
+    mediaType: 'IMAGE',
+    mimeType: 'image/jpeg',
+    sizeBytes: 100,
+    position: 0,
+    width: 10,
+    height: 10,
+    durationMs: null,
+    url: 'https://example.com/private-signed-url',
+    urlExpiresAt: '2026-11-06T00:00:00Z',
+  }];
+  const saved = savedHistory({ items, before: null, contiguous: items[50].sequence });
+  expect(saved.items).toHaveLength(50);
+  expect(saved.before).toBe('9007199254740994');
+  expect(saved.contiguous).toBe('9007199254741043');
+  expect(saved.items.at(-1)?.attachments[0]).toMatchObject({ id: 'asset', width: 10, storageKey: '', url: null, urlExpiresAt: null });
 });

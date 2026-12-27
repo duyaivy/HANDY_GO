@@ -52,26 +52,6 @@ export type WorkerServiceOfferingItem = {
   revenue?: number;
 };
 
-export type CategoryItem = {
-  id: string;
-  name: string;
-  code?: string;
-  iconUrl?: string | null;
-  imageUrl?: string | null;
-  description?: string | null;
-  isActive?: boolean;
-};
-
-export type ServiceItem = {
-  id: string;
-  categoryId: string;
-  name: string;
-  code?: string;
-  description?: string | null;
-  basePrice?: number | null;
-  isActive?: boolean;
-};
-
 export type WorkerServiceRegistrationItem = {
   id: string;
   workerProfileId: string;
@@ -201,47 +181,6 @@ export const WorkersApi = {
     }
     const queryString = params.toString() ? `?${params.toString()}` : '';
     return ApiClient.get<WorkerReviewsListResponse>(`/workers/${workerIdentifier}/reviews${queryString}`);
-  },
-
-  getCategories: async (): Promise<ApiResponse<CategoryItem[]>> => {
-    try {
-      const raw = await ApiClient.get<any>('/categories?limit=50&isActive=true');
-      const items = extractDataArray<CategoryItem>(raw);
-      return {
-        statusCode: raw?.statusCode ?? 200,
-        message: raw?.message ?? 'OK',
-        data: items,
-      };
-    }
-    catch (err) {
-      console.warn('[WORKERS API] Lấy danh mục thất bại:', err);
-      return {
-        statusCode: 500,
-        message: 'Lỗi lấy danh mục',
-        data: [],
-      };
-    }
-  },
-
-  getServices: async (categoryId?: string): Promise<ApiResponse<ServiceItem[]>> => {
-    try {
-      const query = categoryId ? `?categoryId=${categoryId}&limit=100&isActive=true` : '?limit=100&isActive=true';
-      const raw = await ApiClient.get<any>(`/services${query}`);
-      const items = extractDataArray<ServiceItem>(raw);
-      return {
-        statusCode: raw?.statusCode ?? 200,
-        message: raw?.message ?? 'OK',
-        data: items,
-      };
-    }
-    catch (err) {
-      console.warn('[WORKERS API] Lấy dịch vụ thất bại:', err);
-      return {
-        statusCode: 500,
-        message: 'Lỗi lấy dịch vụ',
-        data: [],
-      };
-    }
   },
 
   getMyServiceRegistrations: async (): Promise<ApiResponse<WorkerServiceRegistrationItem[]>> => {

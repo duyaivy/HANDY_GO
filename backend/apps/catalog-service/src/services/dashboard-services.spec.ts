@@ -60,6 +60,7 @@ describe('Catalog dashboard summaries', () => {
       isActive: true,
       basePriceMin: 150000,
       basePriceMax: 450000,
+      inspectionFee: null,
     });
   });
 

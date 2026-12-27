@@ -1,5 +1,29 @@
 import type { ChatMessage } from './types';
 
+export type HistoryCache = {
+  items: ChatMessage[];
+  before: string | null;
+  contiguous: string;
+};
+
+export function savedHistory(history: HistoryCache): HistoryCache {
+  const confirmed = history.items.filter(item => BigInt(item.sequence) <= BigInt(history.contiguous));
+  const items = confirmed.slice(-50);
+  return {
+    items: items.map(item => ({
+      ...item,
+      attachments: item.attachments.map(attachment => ({
+        ...attachment,
+        storageKey: '',
+        url: null,
+        urlExpiresAt: null,
+      })),
+    })),
+    before: confirmed.length > items.length ? items[0].sequence : history.before,
+    contiguous: history.contiguous,
+  };
+}
+
 export function mergeMessages(
   current: ChatMessage[],
   incoming: ChatMessage[],

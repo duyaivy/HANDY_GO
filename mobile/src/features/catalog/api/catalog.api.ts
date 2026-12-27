@@ -16,9 +16,9 @@ const SERVICES_BASE = '/services';
 export const CatalogApi = {
   /**
    * GET /api/v1/categories
-   * Fetches paginated list of categories. Public with JWT.
+   * Fetches paginated list of categories. Public.
    */
-  getCategories: (params: GetCategoriesParams = {}): Promise<CategoryListApiResponse> => {
+  getCategories: (params: GetCategoriesParams = {}, signal?: AbortSignal): Promise<CategoryListApiResponse> => {
     const queryParams: Record<string, string | number | boolean> = {};
     if (params.page !== undefined)
       queryParams.page = params.page;
@@ -32,7 +32,7 @@ export const CatalogApi = {
       queryParams.parentId = params.parentId;
     }
 
-    return ApiClient.get<CategoryListApiResponse>(CATALOG_BASE, { params: queryParams });
+    return ApiClient.get<CategoryListApiResponse>(CATALOG_BASE, { params: queryParams, signal });
   },
 
   /**
@@ -47,7 +47,7 @@ export const CatalogApi = {
    * GET /api/v1/services
    * Fetches paginated list of services, optionally filtered by categoryId.
    */
-  getServices: (params: GetServicesParams = {}): Promise<ServiceListApiResponse> => {
+  getServices: (params: GetServicesParams = {}, signal?: AbortSignal): Promise<ServiceListApiResponse> => {
     const queryParams: Record<string, string | number | boolean> = {};
     if (params.page !== undefined)
       queryParams.page = params.page;
@@ -60,7 +60,7 @@ export const CatalogApi = {
     if (params.categoryId)
       queryParams.categoryId = params.categoryId;
 
-    return ApiClient.get<ServiceListApiResponse>(SERVICES_BASE, { params: queryParams });
+    return ApiClient.get<ServiceListApiResponse>(SERVICES_BASE, { params: queryParams, signal });
   },
 
   /**

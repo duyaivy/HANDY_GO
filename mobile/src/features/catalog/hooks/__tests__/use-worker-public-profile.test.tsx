@@ -9,7 +9,6 @@ import {
   getWorkerPublicProfileQueryKey,
   resolveWorkerProfileViewerScope,
   useWorkerPublicProfile,
-  WORKER_PUBLIC_PROFILE_QUERY_KEY,
 } from '../use-worker-public-profile';
 
 const initialAuthState = useAuthStore.getState();
@@ -144,17 +143,23 @@ describe('useWorkerPublicProfile - Role-Scoped Cache & Logout Cleanup', () => {
   });
 
   it('cancels and removes worker-public-profile cache on logout', async () => {
-    const cancelSpy = jest.spyOn(globalQueryClient, 'cancelQueries');
-    const removeSpy = jest.spyOn(globalQueryClient, 'removeQueries');
-    globalQueryClient.setQueryData(
-      getWorkerPublicProfileQueryKey('worker-real-123', 'admin-1:admin:'),
-      { ...mockWorkerData, phone: '+84912345678' },
-    );
+    const cancel = jest.fn();
+    const profileKey = getWorkerPublicProfileQueryKey('worker-real-123', 'admin-1:admin:');
+    const publicCatalogKey = ['catalog', 'snapshot'];
+    globalQueryClient.setQueryData(publicCatalogKey, { syncedAt: 1 });
+    const pendingProfile = globalQueryClient.fetchQuery({
+      queryKey: profileKey,
+      queryFn: ({ signal }) => {
+        signal.addEventListener('abort', cancel);
+        return new Promise(() => {});
+      },
+    }).catch(() => undefined);
 
     await useAuthStore.getState().logout();
+    await pendingProfile;
 
-    expect(cancelSpy).toHaveBeenCalledWith({ queryKey: [WORKER_PUBLIC_PROFILE_QUERY_KEY] });
-    expect(removeSpy).toHaveBeenCalledWith({ queryKey: [WORKER_PUBLIC_PROFILE_QUERY_KEY] });
+    expect(cancel).toHaveBeenCalled();
+    expect(globalQueryClient.getQueryData(publicCatalogKey)).toEqual({ syncedAt: 1 });
     expect(
       globalQueryClient.getQueryData(
         getWorkerPublicProfileQueryKey('worker-real-123', 'admin-1:admin:'),

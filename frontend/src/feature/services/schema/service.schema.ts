@@ -9,6 +9,7 @@ export type ServiceResType = {
   isActive: boolean;
   basePriceMin?: string | null;
   basePriceMax?: string | null;
+  inspectionFee?: string | null;
   suggestionGroups?: ServiceSuggestionGroup[] | null;
   createdAt: string;
   updatedAt: string;
@@ -31,6 +32,7 @@ export type CreateServiceBodyType = {
   isActive: boolean;
   basePriceMin?: number;
   basePriceMax?: number;
+  inspectionFee?: number;
   suggestionGroups?: ServiceSuggestionGroup[] | null;
 };
 
@@ -42,5 +44,6 @@ export type UpdateServiceBodyType = {
   isActive?: boolean;
   basePriceMin?: number;
   basePriceMax?: number;
+  inspectionFee?: number;
   suggestionGroups?: ServiceSuggestionGroup[] | null;
 };

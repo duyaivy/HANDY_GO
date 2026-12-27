@@ -1,18 +1,22 @@
 import type { TrackingSummaryResponse } from '../types/tracking.types';
+import type { Order } from '@/features/orders/types/order.types';
 import * as React from 'react';
 import { ActivityIndicator, View } from 'react-native';
 import { Text } from '@/components/ui/text';
+import { orderTrackingMilestones } from '../types/order-tracking-milestones';
 import { computeMilestonesFromSummary } from '../types/tracking.types';
 import { TrackingMilestoneItem } from './tracking-milestone-item';
 
 export type OrderTrackingTimelineProps = {
   summary?: TrackingSummaryResponse;
+  order?: Order;
   isLoading: boolean;
   connectionStatus: 'connected' | 'reconnecting' | 'disconnected';
 };
 
 export const OrderTrackingTimeline: React.FC<OrderTrackingTimelineProps> = ({
   summary,
+  order,
   isLoading,
   connectionStatus,
 }) => {
@@ -20,11 +24,11 @@ export const OrderTrackingTimeline: React.FC<OrderTrackingTimelineProps> = ({
     if (!summary) {
       return [];
     }
-    if (Array.isArray(summary.milestones) && summary.milestones.length > 0) {
-      return summary.milestones;
-    }
-    return computeMilestonesFromSummary(summary);
-  }, [summary]);
+    const base = computeMilestonesFromSummary(summary);
+    const matchesOrder = order && order.serviceRequestId === summary.serviceRequestId
+      && (!summary.orderId || summary.orderId === order.id);
+    return matchesOrder ? orderTrackingMilestones(base, order) : base;
+  }, [summary, order]);
 
   if (isLoading) {
     return (

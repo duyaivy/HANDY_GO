@@ -14,6 +14,8 @@ export interface OrderCreatedPayload {
   selectedMatchResultId: string | null;
   serviceId: string;
   agreedPrice: string;
+  inspectionFeeSnapshot?: string | null;
+  inspectionPolicyVersion?: string | null;
   currency: 'VND';
   paymentFlow?: 'legacy_postpaid' | 'upfront_escrow';
   scheduledAt: string | null;

@@ -1,7 +1,11 @@
+import type { BookingPhoto, StoredBooking } from './booking-draft-storage';
 import type { ServiceSuggestionGroup } from '@/features/catalog/types';
+import { randomUUID } from 'expo-crypto';
+import { File } from 'expo-file-system';
 import { create } from 'zustand';
 import { resolveServiceName } from '@/constants/services';
 import { OrdersApi } from '../api/orders.api';
+import { bookingPhotoFile, bookingPhotoSchema, openBookingStorage, removeBookingStorage } from './booking-draft-storage';
 
 export type BookingServiceMeta = {
   categoryId?: string | null;
@@ -19,10 +23,18 @@ export type BookingDraftState = {
   categorySuggestionGroups: ServiceSuggestionGroup[] | null;
   description: string;
   addressText: string;
-  latitude: number;
-  longitude: number;
+  latitude: number | null;
+  longitude: number | null;
+  addressVerified: boolean;
   scheduledAt: string;
   mediaUrls: string[];
+  photos: BookingPhoto[];
+  localDraftId: string | null;
+  createUncertain: boolean;
+  publishPending: boolean;
+  publishedBooking: StoredBooking['publishedBooking'];
+  storageStatus: 'closed' | 'opening' | 'ready' | 'error';
+  storageError: boolean;
   aiRefPriceMin: number;
   aiRefPriceMax: number;
   isEstimatingPrice: boolean;
@@ -45,7 +57,7 @@ export type BookingDraftState = {
   setAddress: (address: string, lat?: number, lng?: number) => void;
   setScheduledAt: (dateIso: string) => void;
   addMediaUrl: (url: string) => void;
-  removeMediaUrl: (url: string) => void;
+  removeMediaUrl: (url: string, photoId?: string) => void;
   replaceMediaUrl: (oldUrl: string, newUrl: string) => void;
   setSelectedWorker: (workerId: string, price?: number) => void;
   setCreatedRequestId: (id: string | null) => void;
@@ -54,47 +66,54 @@ export type BookingDraftState = {
   fetchEstimatedPrice: (serviceId?: string, description?: string) => Promise<void>;
   waitForEstimate: () => Promise<void>;
   acceptServerPrices: (min: number, max: number) => void;
-  resetDraft: () => void;
+  resetDraft: (publishedBooking?: StoredBooking['publishedBooking']) => void;
 };
 
 const DEFAULT_MIN_PRICE = 150000;
 const DEFAULT_MAX_PRICE = 350000;
 
-function DEFAULT_SCHEDULED_AT() {
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  d.setHours(9, 0, 0, 0);
-  return d.toISOString();
-}
-
 let currentDraftToken = 1;
 let latestRequestId = 0;
 let activeAbortController: AbortController | null = null;
 let activeEstimatePromise: Promise<void> | null = null;
+let bookingDraftController = new AbortController();
+
+function newDraft() {
+  return {
+    serviceId: '',
+    serviceName: 'Dịch vụ tiện ích',
+    categoryId: '',
+    categoryName: '',
+    serviceSuggestionGroups: null,
+    categorySuggestionGroups: null,
+    description: '',
+    addressText: '',
+    latitude: null,
+    longitude: null,
+    addressVerified: false,
+    scheduledAt: '',
+    mediaUrls: [],
+    photos: [],
+    localDraftId: null,
+    createUncertain: false,
+    publishPending: false,
+    aiRefPriceMin: DEFAULT_MIN_PRICE,
+    aiRefPriceMax: DEFAULT_MAX_PRICE,
+    isEstimatingPrice: false,
+    priceEstimateReason: null,
+    selectedWorkerId: '',
+    agreedPrice: 300000,
+    createdRequestId: null,
+    isPriceConfirmed: false,
+    lastSyncedDraftSnapshot: null,
+  };
+}
 
 export const useBookingDraftStore = create<BookingDraftState>((set, get) => ({
-  serviceId: '',
-  serviceName: 'Dịch vụ tiện ích',
-  categoryId: '',
-  categoryName: '',
-  serviceSuggestionGroups: null,
-  categorySuggestionGroups: null,
-  description: '',
-  addressText: '',
-  latitude: 16.0748,
-  longitude: 108.1499,
-  scheduledAt: DEFAULT_SCHEDULED_AT(),
-  mediaUrls: [],
-  aiRefPriceMin: DEFAULT_MIN_PRICE,
-  aiRefPriceMax: DEFAULT_MAX_PRICE,
-  isEstimatingPrice: false,
-  priceEstimateReason: null,
-  selectedWorkerId: '',
-  agreedPrice: 300000,
-  createdRequestId: null,
-  isPriceConfirmed: false,
-  lastSyncedDraftSnapshot: null,
-
+  ...newDraft(),
+  publishedBooking: null,
+  storageStatus: 'closed',
+  storageError: false,
   setService: (serviceId, serviceName, meta) => {
     const prevServiceId = get().serviceId;
     const isSwitchingService = Boolean(prevServiceId && serviceId && serviceId !== prevServiceId);
@@ -118,6 +137,7 @@ export const useBookingDraftStore = create<BookingDraftState>((set, get) => ({
           : undefined;
         return {
           serviceId,
+          localDraftId: state.localDraftId ?? (serviceId ? randomUUID() : null),
           serviceName: resolveServiceName(
             serviceId,
             serviceName || fallbackPreviousName,
@@ -223,23 +243,37 @@ export const useBookingDraftStore = create<BookingDraftState>((set, get) => ({
     });
   },
 
-  setAddress: (addressText, latitude = 16.0748, longitude = 108.1499) =>
-    set({ addressText, latitude, longitude }),
+  setAddress: (addressText, latitude, longitude) =>
+    set({
+      addressText,
+      latitude: latitude ?? null,
+      longitude: longitude ?? null,
+      addressVerified: Boolean(addressText.trim()) && latitude !== undefined && longitude !== undefined,
+    }),
 
   setScheduledAt: scheduledAt => set({ scheduledAt }),
 
   addMediaUrl: url =>
     set(state => ({ mediaUrls: [...state.mediaUrls, url] })),
 
-  removeMediaUrl: url =>
+  removeMediaUrl: (url, photoId) =>
     set(state => ({
-      mediaUrls: state.mediaUrls.filter(item => item !== url),
+      mediaUrls: photoId
+        ? state.mediaUrls.filter((_, index) => index !== state.mediaUrls.indexOf(url))
+        : state.mediaUrls.filter(item => item !== url),
+      photos: state.photos.filter(photo => photoId
+        ? photo.id !== photoId
+        : photo.remoteUrl !== url && getBookingPhotoFile(photo)?.uri !== url),
     })),
 
-  replaceMediaUrl: (oldUrl, newUrl) =>
+  replaceMediaUrl: (oldUrl, newUrl) => {
     set(state => ({
       mediaUrls: state.mediaUrls.map(item => (item === oldUrl ? newUrl : item)),
-    })),
+      photos: state.photos.map(photo => getBookingPhotoFile(photo)?.uri === oldUrl
+        ? bookingPhotoSchema.parse({ ...photo, remoteUrl: newUrl })
+        : photo),
+    }));
+  },
 
   setSelectedWorker: (selectedWorkerId, agreedPrice = 300000) =>
     set({ selectedWorkerId, agreedPrice }),
@@ -318,11 +352,8 @@ export const useBookingDraftStore = create<BookingDraftState>((set, get) => ({
           });
         }
       }
-      catch (error: any) {
-        if (thisDraftToken !== currentDraftToken || thisRequestId !== latestRequestId) {
-          return;
-        }
-        console.warn('Failed to fetch estimated price, keeping default/current prices:', error);
+      catch {
+        // Keep the current reference range when estimation is unavailable.
       }
       finally {
         if (thisDraftToken === currentDraftToken && thisRequestId === latestRequestId) {
@@ -347,8 +378,10 @@ export const useBookingDraftStore = create<BookingDraftState>((set, get) => ({
     }
   },
 
-  resetDraft: () => {
+  resetDraft: (publishedBooking = get().publishedBooking) => {
     currentDraftToken++;
+    bookingDraftController.abort();
+    bookingDraftController = new AbortController();
     latestRequestId++;
     if (activeAbortController) {
       try {
@@ -361,28 +394,183 @@ export const useBookingDraftStore = create<BookingDraftState>((set, get) => ({
     }
     activeEstimatePromise = null;
 
-    set({
-      serviceId: '',
-      serviceName: 'Dịch vụ tiện ích',
-      categoryId: '',
-      categoryName: '',
-      serviceSuggestionGroups: null,
-      categorySuggestionGroups: null,
-      description: '',
-      addressText: '',
-      latitude: 16.0748,
-      longitude: 108.1499,
-      scheduledAt: DEFAULT_SCHEDULED_AT(),
-      mediaUrls: [],
-      aiRefPriceMin: DEFAULT_MIN_PRICE,
-      aiRefPriceMax: DEFAULT_MAX_PRICE,
-      isEstimatingPrice: false,
-      priceEstimateReason: null,
-      selectedWorkerId: '',
-      agreedPrice: 300000,
-      createdRequestId: null,
-      isPriceConfirmed: false,
-      lastSyncedDraftSnapshot: null,
-    });
+    set({ ...newDraft(), publishedBooking });
   },
 }));
+
+let storage: Awaited<ReturnType<typeof openBookingStorage>>;
+let storageOwner: string | null = null;
+let scopeVersion = 0;
+let lastSaved: string | undefined;
+
+export function getBookingDraftScope() {
+  return scopeVersion;
+}
+
+export function getBookingDraftSignal() {
+  return bookingDraftController.signal;
+}
+
+export function getBookingPhotoFile(photo: BookingPhoto) {
+  return storage ? bookingPhotoFile(storage.files, photo) : undefined;
+}
+
+export function attachBookingPhoto(uri: string) {
+  const { photos, localDraftId, mediaUrls } = useBookingDraftStore.getState();
+  if (!storage || !localDraftId || photos.length >= 5) {
+    throw new Error('Booking draft storage is unavailable.');
+  }
+  const source = new File(uri);
+  const id = randomUUID();
+  const extension = source.extension.toLowerCase();
+  const photo = bookingPhotoSchema.parse({ id, fileName: id + extension });
+  const destination = bookingPhotoFile(storage.files, photo);
+  const maxPhotoSize = 10 * 1024 * 1024;
+  if (!source.exists || source.size <= 0 || source.size > maxPhotoSize) {
+    throw new Error('Invalid booking photo size.');
+  }
+  try {
+    source.copy(destination);
+  }
+  catch (error) {
+    try {
+      if (destination.exists) {
+        destination.delete();
+      }
+    }
+    catch {
+      // Opening the draft prunes files without a saved reference.
+    }
+    throw error;
+  }
+  useBookingDraftStore.setState({ photos: [...photos, photo], mediaUrls: [...mediaUrls, destination.uri] });
+  return { ...photo, uri: destination.uri };
+}
+
+export function flushBookingDraft() {
+  if (!storage) {
+    return false;
+  }
+  const {
+    localDraftId,
+    serviceId,
+    serviceName,
+    categoryId,
+    categoryName,
+    serviceSuggestionGroups,
+    categorySuggestionGroups,
+    description,
+    addressText,
+    addressVerified,
+    latitude,
+    longitude,
+    scheduledAt,
+    photos,
+    createdRequestId,
+    lastSyncedDraftSnapshot,
+    createUncertain,
+    publishPending,
+    publishedBooking,
+  } = useBookingDraftStore.getState();
+  const draft = localDraftId
+    ? {
+        localDraftId,
+        serviceId,
+        serviceName,
+        categoryId,
+        categoryName,
+        serviceSuggestionGroups,
+        categorySuggestionGroups,
+        description,
+        addressText,
+        addressVerified,
+        latitude,
+        longitude,
+        scheduledAt,
+        photos,
+        createdRequestId,
+        lastSyncedDraftSnapshot,
+        createUncertain,
+        publishPending,
+      }
+    : null;
+  const snapshot = JSON.stringify({ draft, publishedBooking });
+  if (snapshot === lastSaved) {
+    return true;
+  }
+
+  try {
+    storage.write({ schemaVersion: 1, draft: draft ? { ...draft, updatedAt: Date.now() } : null, publishedBooking });
+    lastSaved = snapshot;
+  }
+  catch {
+    return false;
+  }
+  return true;
+}
+
+export function discardBookingDraft(publishedBooking?: BookingDraftState['publishedBooking']) {
+  const previous = useBookingDraftStore.getState();
+  previous.resetDraft(publishedBooking);
+  if (previous.storageStatus === 'closed' || flushBookingDraft()) {
+    return true;
+  }
+  useBookingDraftStore.setState({ ...previous, storageError: true });
+  return false;
+}
+
+export function setBookingDraftAccount(userId: string | null, endedUserId?: string | null) {
+  if (storageOwner === userId && !endedUserId) {
+    return;
+  }
+  const version = ++scopeVersion;
+  storageOwner = userId;
+  storage = undefined;
+  lastSaved = undefined;
+  useBookingDraftStore.getState().resetDraft(null);
+  useBookingDraftStore.setState({ storageStatus: userId ? 'opening' : 'closed', storageError: false });
+  const removal = endedUserId ? removeBookingStorage(endedUserId) : undefined;
+  if (!userId) {
+    return removal;
+  }
+
+  const isCurrent = () => version === scopeVersion;
+  void openBookingStorage(userId, isCurrent).then((opened) => {
+    if (!opened || !isCurrent()) {
+      return;
+    }
+    const saved = opened.read();
+    const photos = saved?.draft?.photos ?? [];
+    opened.prune(photos);
+    useBookingDraftStore.setState({
+      ...saved?.draft,
+      publishedBooking: saved?.publishedBooking ?? null,
+      mediaUrls: photos.map(photo => photo.remoteUrl ?? bookingPhotoFile(opened.files, photo).uri),
+      storageStatus: 'ready',
+    });
+    storage = opened;
+  }).catch(() => {
+    if (isCurrent()) {
+      useBookingDraftStore.setState({ storageStatus: 'error' });
+    }
+  });
+  return removal;
+}
+
+useBookingDraftStore.subscribe((state, previous) => {
+  if (!storage || state.storageError !== previous.storageError) {
+    return;
+  }
+  const saved = flushBookingDraft();
+  if (state.storageError === saved) {
+    useBookingDraftStore.setState({ storageError: !saved });
+  }
+  if (saved && state.photos !== previous.photos) {
+    try {
+      storage.prune(state.photos);
+    }
+    catch {
+      // Retry orphan cleanup when opening the draft again.
+    }
+  }
+});

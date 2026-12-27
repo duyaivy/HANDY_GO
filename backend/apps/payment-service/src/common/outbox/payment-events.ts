@@ -84,6 +84,7 @@ export function paymentCancelledEvent(payment: PaymentEventSubject): OutboxEvent
 export function paymentRefundedEvent(
   payment: PaymentEventSubject,
   refund: { id: string; amountVnd: bigint; disputeResolutionId?: string | null },
+  inspectionDecisionId?: string,
 ): OutboxEventInput {
   return {
     aggregateType: 'refund',
@@ -96,6 +97,7 @@ export function paymentRefundedEvent(
       refundAmount: refund.amountVnd.toString(),
       ...(payment.status ? { paymentStatus: payment.status } : {}),
       ...(refund.disputeResolutionId ? { resolutionId: refund.disputeResolutionId } : {}),
+      ...(inspectionDecisionId ? { purpose: 'inspection', decisionId: inspectionDecisionId } : {}),
     },
   };
 }
@@ -134,6 +136,7 @@ export function paymentExtraCostSucceededEvent(
     extraCostId: string;
     amount: bigint;
     paidAt?: Date | null;
+    attemptId?: string;
   },
 ): OutboxEventInput {
   return {
@@ -145,6 +148,7 @@ export function paymentExtraCostSucceededEvent(
       extraChargeId: extraCharge.id,
       extraCostId: extraCharge.extraCostId,
       extraAmount: extraCharge.amount.toString(),
+      ...(extraCharge.attemptId ? { attemptId: extraCharge.attemptId } : {}),
       totalAmount: payment.amount.toString(),
       platformFee: payment.platformFee.toString(),
       workerEarning: payment.workerEarning.toString(),
@@ -201,5 +205,24 @@ export function topupSucceededEvent(topup: {
     aggregateId: topup.id,
     eventType: 'payment.topup.succeeded',
     payload: { ...business, source: PAYMENT_SOURCE, producer: PAYMENT_SOURCE, data: business },
+  };
+}
+
+
+export function paymentInspectionResolvedEvent(payment: PaymentEventSubject, resolution: {
+  decisionId: string; paidAmount: bigint; priorRefundAmount: bigint; refundTarget: bigint; feeSnapshot: bigint; disposition: string;
+}, occurredAt: Date): OutboxEventInput {
+  const earning = resolution.paidAmount - resolution.refundTarget;
+  if (earning < 0n || resolution.paidAmount < 0n || resolution.priorRefundAmount < 0n ||
+      resolution.priorRefundAmount > resolution.refundTarget || !['valid_inspection_fee','no_inspection_fee'].includes(resolution.disposition) ||
+      earning !== (resolution.disposition === 'valid_inspection_fee' ? resolution.feeSnapshot : 0n)) {
+    throw new Error('Inspection financial outcome does not conserve funded escrow');
+  }
+  return {
+    aggregateType: 'payment', aggregateId: payment.id, eventType: EVENT_PATTERNS.PAYMENT_INSPECTION_RESOLVED,
+    payload: { ...paymentBase(payment), decisionId: resolution.decisionId, status: 'completed',
+      breakdown: { paidAmount: resolution.paidAmount.toString(), priorRefundAmount: resolution.priorRefundAmount.toString(),
+        refundAmount: (resolution.refundTarget - resolution.priorRefundAmount).toString(), inspectionGross: earning.toString(),
+        platformFee: '0', workerEarning: earning.toString() }, occurredAt: occurredAt.toISOString() },
   };
 }

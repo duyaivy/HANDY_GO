@@ -1,4 +1,6 @@
 import { Controller, Logger, Optional } from '@nestjs/common';
+import { EVENT_PATTERNS } from '@app/common';
+import { isUUID } from 'class-validator';
 import { EventPattern, Payload, Ctx } from '@nestjs/microservices';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { ConsumedEventRepository } from '../common/inbox/consumed-event.repository.js';
@@ -285,6 +287,21 @@ export class PaymentEventsConsumer {
           };
         }
 
+        // Legacy events remain additive; inspection charges require the exact active reservation.
+        const order = await tx.order.findUnique({ where: { id: orderId } });
+        const report = order?.inspectionPolicyVersion != null
+          ? await tx.orderInspection.findUnique({ where: { orderId } }) : null;
+        if (report && report.extraCostId === extraCostId && (
+          report.decision !== 'accept_extra_cost' || !report.decisionId ||
+          report.decidedByUserId !== order?.customerUserId ||
+          extraCost.paymentState !== 'pending' || !extraCost.activePaymentAttemptId ||
+          body.attemptId !== extraCost.activePaymentAttemptId ||
+          body.extraAmount !== extraCost.amount.toString() ||
+          body.customerUserId !== order?.customerUserId || body.workerUserId !== order?.workerUserId
+        )) {
+          return { duplicate: false as const, ignoredStatus: 'inspection_attempt_mismatch' };
+        }
+
         await tx.orderExtraCost.update({
           where: { id: extraCost.id },
           data: {
@@ -392,6 +409,16 @@ export class PaymentEventsConsumer {
         const activeAttemptId =
           (extraCost as { activePaymentAttemptId?: string | null })
             .activePaymentAttemptId ?? null;
+        const order = await tx.order.findUnique({ where: { id: orderId } });
+        const report = order?.inspectionPolicyVersion != null
+          ? await tx.orderInspection.findUnique({ where: { orderId } }) : null;
+        if (report && report.extraCostId === extraCostId && (
+          report.decision !== 'accept_extra_cost' || !report.decisionId ||
+          report.decidedByUserId !== order?.customerUserId ||
+          extraCost.paymentState !== 'pending' || !activeAttemptId || attemptId !== activeAttemptId ||
+          body.extraAmount !== extraCost.amount.toString() ||
+          body.customerUserId !== order?.customerUserId || body.workerUserId !== order?.workerUserId
+        )) return { duplicate: false as const, skipped: true as const };
         if (attemptId && activeAttemptId && activeAttemptId !== attemptId) {
           return { duplicate: false as const, skipped: true as const };
         }
@@ -419,6 +446,50 @@ export class PaymentEventsConsumer {
       );
       this.nackMessage(context, true);
       throw error;
+    }
+  }
+
+  @EventPattern(EVENT_PATTERNS.PAYMENT_INSPECTION_RESOLVED)
+  async handleInspectionResolved(@Payload() data: PaymentEventPayload, @Ctx() context?: any) {
+    const body = data?.payload ?? data?.data ?? data ?? {};
+    const eventId = data?.eventId ?? data?.id;
+    const orderId = body.orderId;
+    const fields = ['paidAmount','priorRefundAmount','refundAmount','inspectionGross','platformFee','workerEarning'] as const;
+    if (!eventId || typeof orderId !== 'string' || !isUUID(orderId) || !isUUID(body.paymentId ?? '') ||
+        !isUUID(body.decisionId ?? '') || body.status !== 'completed' || !body.breakdown ||
+        fields.some(key => typeof body.breakdown[key] !== 'string' || !/^(0|[1-9]\d{0,18})$/.test(body.breakdown[key]))) {
+      this.nackMessage(context, false);
+      return;
+    }
+    const breakdown = Object.fromEntries(fields.map(key => [key, body.breakdown[key] as string]));
+    const paid = BigInt(breakdown.paidAmount), refund = BigInt(breakdown.priorRefundAmount) + BigInt(breakdown.refundAmount);
+    const gross = BigInt(breakdown.inspectionGross), earning = BigInt(breakdown.workerEarning);
+    if (paid !== refund + gross || gross !== earning || breakdown.platformFee !== '0') {
+      this.nackMessage(context, false);
+      return;
+    }
+    try {
+      const result = await this.prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM order_service.orders WHERE id = ${orderId}::uuid FOR UPDATE`;
+        const order = await tx.order.findUnique({ where: { id: orderId } });
+        if (!order || order.status !== 'cancelled' || order.inspectionResolutionId !== body.decisionId ||
+            order.customerUserId !== body.customerUserId || order.workerUserId !== body.workerUserId ||
+            order.inspectionFeeSnapshot == null || !order.inspectionPolicyVersion ||
+            !['valid_inspection_fee','no_inspection_fee'].includes(order.inspectionDisposition ?? '') ||
+            gross !== (order.inspectionDisposition === 'valid_inspection_fee' ? BigInt(order.inspectionFeeSnapshot.toString()) : 0n)) return false;
+        if (order.inspectionFinancialStatus === 'completed') {
+          const stored = order.inspectionFinancialBreakdown as Record<string, unknown> | null;
+          return stored != null && fields.every(key => stored[key] === breakdown[key]);
+        }
+        if (!(await this.consumedEventRepo.recordEventIfNew(eventId, EVENT_PATTERNS.PAYMENT_INSPECTION_RESOLVED, tx))) return true;
+        await tx.order.update({ where: { id: orderId }, data: { inspectionFinancialStatus: 'completed', inspectionFinancialBreakdown: breakdown } });
+        return true;
+      });
+      if (!result) this.nackMessage(context, false);
+      else this.ackMessage(context);
+    } catch (err) {
+      this.nackMessage(context, true);
+      throw err;
     }
   }
 

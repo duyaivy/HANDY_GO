@@ -2,60 +2,17 @@ import type { Order, ServiceRequest } from '../types/order.types';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import * as React from 'react';
 import { OrdersApi } from '../api/orders.api';
+import { extractItems, getNextPageFromResponse } from './order-pages';
 import { ordersQueryKeys } from './orders-query-keys';
+import { orderListFallback, useOrderReadAccess } from './use-order-read-access';
 
 export type CustomerOrderHistoryTab = 'all' | 'completed' | 'cancelled';
-
-function extractItems<T>(data: unknown): T[] {
-  if (Array.isArray(data)) {
-    return data;
-  }
-  if (data && typeof data === 'object') {
-    if ('items' in data && Array.isArray((data as { items: unknown }).items)) {
-      return (data as { items: T[] }).items;
-    }
-    if ('data' in data && (data as { data: unknown }).data) {
-      const nested = (data as { data: unknown }).data;
-      if (Array.isArray(nested)) {
-        return nested;
-      }
-      if (
-        nested
-        && typeof nested === 'object'
-        && 'items' in nested
-        && Array.isArray((nested as { items: unknown }).items)
-      ) {
-        return (nested as { items: T[] }).items;
-      }
-    }
-  }
-  return [];
-}
-
-function getNextPageFromResponse(lastPage: unknown): number | undefined {
-  if (!lastPage || typeof lastPage !== 'object') {
-    return undefined;
-  }
-  const meta: any
-    = 'items' in lastPage
-      ? lastPage
-      : 'data' in lastPage
-        && lastPage.data
-        && typeof lastPage.data === 'object'
-        && 'items' in (lastPage.data as any)
-        ? (lastPage as any).data
-        : null;
-
-  if (!meta || typeof meta.page !== 'number' || typeof meta.totalPages !== 'number') {
-    return undefined;
-  }
-  return meta.page < meta.totalPages ? meta.page + 1 : undefined;
-}
 
 export function useCustomerOrderHistory(
   activeTab: CustomerOrderHistoryTab = 'all',
   searchQuery = '',
 ) {
+  const access = useOrderReadAccess('customer');
   const trimmedSearch = searchQuery.trim();
 
   // Status filters for server-side query
@@ -73,21 +30,19 @@ export function useCustomerOrderHistory(
 
   // 1. Paginated Orders Query (server filters status, customer role, and optional search)
   const ordersQuery = useInfiniteQuery({
-    queryKey: ordersQueryKeys.customerHistory({
+    queryKey: access.key(ordersQueryKeys.customerHistory({
       tab: activeTab,
       status: ordersStatusFilter,
       search: trimmedSearch,
-    }),
-    queryFn: async ({ pageParam = 1 }) => {
-      const res = await OrdersApi.getMyOrders({
-        page: pageParam,
-        limit: 10,
-        status: ordersStatusFilter,
-        role: 'customer',
-        search: trimmedSearch || undefined,
-      });
-      return res.data;
-    },
+    })),
+    queryFn: ({ pageParam, signal }) => access.readPage(signal, () => OrdersApi.getMyOrders({
+      page: pageParam,
+      limit: 10,
+      status: ordersStatusFilter,
+      role: 'customer',
+      search: trimmedSearch || undefined,
+    }), { kind: 'order', filter: ordersStatusFilter, page: pageParam, search: trimmedSearch }),
+    enabled: access.online && access.focused,
     initialPageParam: 1,
     getNextPageParam: getNextPageFromResponse,
     staleTime: 30000,
@@ -95,36 +50,30 @@ export function useCustomerOrderHistory(
 
   // 2. Paginated Requests Query (cancelled or expired requests for 'all' and 'cancelled' tabs)
   const requestsQuery = useInfiniteQuery({
-    queryKey: ordersQueryKeys.customerRequests({
+    queryKey: access.key(ordersQueryKeys.customerRequests({
       tab: `history-${activeTab}`,
       status: requestsStatusFilter ?? '',
       search: trimmedSearch,
-    }),
-    queryFn: async ({ pageParam = 1 }) => {
-      if (!requestsStatusFilter) {
-        return [];
-      }
-      const res = await OrdersApi.getMyRequests({
-        page: pageParam,
-        limit: 10,
-        status: requestsStatusFilter,
-        search: trimmedSearch || undefined,
-      });
-      return res.data;
-    },
+    })),
+    queryFn: ({ pageParam, signal }) => requestsStatusFilter
+      ? access.readPage(signal, () => OrdersApi.getMyRequests({
+          page: pageParam,
+          limit: 10,
+          status: requestsStatusFilter,
+          search: trimmedSearch || undefined,
+        }), { kind: 'request', filter: requestsStatusFilter, page: pageParam, search: trimmedSearch })
+      : [],
     initialPageParam: 1,
     getNextPageParam: getNextPageFromResponse,
-    enabled: requestsStatusFilter !== null,
+    enabled: access.online && access.focused && requestsStatusFilter !== null,
     staleTime: 30000,
   });
 
   // 3. High-level Summary Query (role: 'customer') for stable stats across tabs
   const summaryQuery = useQuery({
-    queryKey: ordersQueryKeys.orderSummary({ role: 'customer' }),
-    queryFn: async () => {
-      const res = await OrdersApi.getOrderSummary({ role: 'customer' });
-      return res.data;
-    },
+    queryKey: access.key(ordersQueryKeys.orderSummary({ role: 'customer' })),
+    queryFn: ({ signal }) => access.request(() => OrdersApi.getOrderSummary({ role: 'customer' }), signal),
+    enabled: access.online && access.focused,
     staleTime: 30000,
   });
 
@@ -161,15 +110,23 @@ export function useCustomerOrderHistory(
   const isFetchingNextPage = isFetchingNextOrdersPage || isFetchingNextRequestsPage;
 
   const fetchNextPage = React.useCallback(() => {
+    if (!access.online) {
+      return;
+    }
     if (ordersQuery.hasNextPage && !ordersQuery.isFetchingNextPage) {
       ordersQuery.fetchNextPage();
     }
     if (requestsStatusFilter !== null && requestsQuery.hasNextPage && !requestsQuery.isFetchingNextPage) {
       requestsQuery.fetchNextPage();
     }
-  }, [ordersQuery, requestsQuery, requestsStatusFilter]);
+  }, [access.online, ordersQuery, requestsQuery, requestsStatusFilter]);
 
   return {
+    savedList: orderListFallback(
+      access,
+      requestsStatusFilter ? [ordersQuery, requestsQuery] : [ordersQuery],
+      [`order:${ordersStatusFilter}:1`, ...(requestsStatusFilter ? [`request:${requestsStatusFilter}:1`] : [])],
+    ),
     orders,
     requests,
     totalCompletedCount,

@@ -89,6 +89,16 @@ describe('BidsService', () => {
       expect(prismaMock.$transaction).not.toHaveBeenCalled();
     });
 
+    it('rejects a bid above the base floor and below the inspection fee', async () => {
+      verifierMock.verifyEligibility.mockResolvedValue({
+        serviceId: 'srv-1', minimumBidPriceSnapshot: 150000,
+        inspectionPolicyVersion: 'inspection-v1', inspectionFee: 250000, minimumAllowedPrice: 250000,
+      });
+      await expect(service.submitBid('worker-1', 'req-1', { amount: 249999 }))
+        .rejects.toMatchObject({ response: { code: 'BID_PRICE_BELOW_MINIMUM', data: { minimumAllowedPrice: 250000 } } });
+      expect(prismaMock.bid.create).not.toHaveBeenCalled();
+    });
+
     it.each([100000, 149999])('rejects %s before persistence or outbox writes', async (amount) => {
       verifierMock.verifyEligibility.mockResolvedValue({ serviceId: 'srv-1', minimumBidPriceSnapshot: 150000 });
       await expect(service.submitBid('worker-1', 'req-1', { amount })).rejects.toMatchObject({
@@ -216,6 +226,20 @@ describe('BidsService', () => {
   });
 
   describe('reviseBid (BID-04)', () => {
+    it('rejects a revision below the increased inspection fee', async () => {
+      verifierMock.verifyEligibility.mockResolvedValue({
+        serviceId: 'srv-1', minimumBidPriceSnapshot: 150000,
+        inspectionPolicyVersion: 'inspection-v1', inspectionFee: 250000, minimumAllowedPrice: 250000,
+      });
+      prismaMock.bid.findUnique.mockResolvedValue({
+        id: 'bid-1', serviceRequestId: 'req-1', workerId: 'worker-1', status: 'active', version: 2,
+        amount: 275000, biddingRound: { status: 'open', closesAt: new Date(Date.now() + 100000) }, revisions: [],
+      });
+      await expect(service.reviseBid('worker-1', 'bid-1', { version: 2, amount: 249999 }))
+        .rejects.toMatchObject({ response: { code: 'BID_PRICE_BELOW_MINIMUM', data: { minimumAllowedPrice: 250000 } } });
+      expect(prismaMock.bidRevision.create).not.toHaveBeenCalled();
+    });
+
     afterEach(() => vi.useRealTimers());
 
     it('rejects a fractional revision on a legacy request before writing', async () => {

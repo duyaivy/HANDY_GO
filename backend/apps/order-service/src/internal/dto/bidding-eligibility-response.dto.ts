@@ -25,6 +25,15 @@ export class BiddingEligibilityResponseDto {
   @ApiProperty({ description: 'Frozen minimum in whole VND. Null for legacy requests.', type: Number, nullable: true })
   minimumBidPriceSnapshot: number | null;
 
+  @ApiProperty({ type: String, nullable: true })
+  inspectionPolicyVersion: string | null;
+
+  @ApiProperty({ type: Number, nullable: true, description: 'Current inspection fee in whole VND.' })
+  inspectionFee: number | null;
+
+  @ApiProperty({ type: Number, nullable: true, description: 'Effective bidding floor in whole VND.' })
+  minimumAllowedPrice: number | null;
+
   @ApiPropertyOptional({ description: 'Customer user UUID' })
   customerUserId?: string | null;
 

@@ -35,6 +35,12 @@ export const PaymentApi = {
       { confirm: true },
     ),
 
+  payExtraCostWithPoints: (paymentId: string, extraCostId: string) =>
+    ApiClient.post<ApiResponse<OrderPaymentRecord>>(
+      `/payments/${encodeURIComponent(paymentId)}/extra-costs/${encodeURIComponent(extraCostId)}/pay-with-points`,
+      { confirm: true },
+    ),
+
   getPaymentByOrder: (orderId: string) =>
     ApiClient.get<ApiResponse<OrderPaymentRecord>>(`/payments/order/${encodeURIComponent(orderId)}`),
   confirmCash: (paymentId: string) => ApiClient.post<ApiResponse<OrderPaymentRecord>>(`/payments/${encodeURIComponent(paymentId)}/confirm-cash`),

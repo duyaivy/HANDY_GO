@@ -55,6 +55,10 @@ describe('AdminQueryDisputesDto', () => {
       DisputePreviousStatus.COMPLETED,
     ]);
 
+    const inspection = plainToInstance(AdminQueryDisputesDto, { previousStatus: 'confirmed,cancelled' });
+    expect(await validate(inspection)).toEqual([]);
+    expect(inspection.previousStatus).toEqual([DisputePreviousStatus.CONFIRMED, DisputePreviousStatus.CANCELLED]);
+
     const mixed = plainToInstance(AdminQueryDisputesDto, {
       previousStatus: ['in_progress,completed', 'in_progress'],
     });
@@ -73,8 +77,8 @@ describe('AdminQueryDisputesDto', () => {
     [{ previousStatus: 'in_progress,' }, 'previousStatus'],
     [{ previousStatus: [] }, 'previousStatus'],
     [{ previousStatus: ['in_progress', ''] }, 'previousStatus'],
-    [{ previousStatus: 'cancelled' }, 'previousStatus'],
-    [{ previousStatus: ['in_progress', 'cancelled'] }, 'previousStatus'],
+    [{ previousStatus: 'created' }, 'previousStatus'],
+    [{ previousStatus: ['in_progress', 'created'] }, 'previousStatus'],
     [{ disputedFrom: 'not-a-date' }, 'disputedFrom'],
     [{ disputedTo: 'not-a-date' }, 'disputedTo'],
     [{ sortBy: 'customerUserId' }, 'sortBy'],

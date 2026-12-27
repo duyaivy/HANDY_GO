@@ -1,12 +1,130 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { HttpStatus } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { HttpStatus, ValidationPipe } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { ConfigService } from '@app/config';
+import request from 'supertest';
 import { OrdersController } from './orders.controller.js';
-import type { OrdersService } from './orders.service.js';
+import { OrdersService } from './orders.service.js';
 import type { QueryOrderDto } from './dto/query-order.dto.js';
 import type { CreateOrderEvidenceDto } from './dto/create-order-evidence.dto.js';
 import type { RequestReworkDto } from './dto/request-rework.dto.js';
 import type { CancelOrderDto } from './dto/cancel-order.dto.js';
 import type { DisputeOrderDto } from './dto/dispute-order.dto.js';
+
+it('requires trusted gateway authentication before acknowledging inspection terms', async () => {
+  const acknowledgeInspection = vi.fn().mockResolvedValue({ inspectionFeeSnapshot: '0', policyVersion: 'inspection-v1' });
+  const module = await Test.createTestingModule({
+    controllers: [OrdersController],
+    providers: [
+      { provide: OrdersService, useValue: { acknowledgeInspection } },
+      { provide: ConfigService, useValue: { internalServiceSecret: 'test-internal-secret' } },
+    ],
+  }).compile();
+  const app = module.createNestApplication();
+  app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+  await app.init();
+  const orderId = randomUUID();
+  const userId = randomUUID();
+  const post = () => request(app.getHttpServer()).post(`/orders/${orderId}/inspection-acknowledgement`)
+    .set('x-user-id', userId);
+  const terms = { inspectionFeeSnapshot: '0', policyVersion: 'inspection-v1' };
+  try {
+    await post().send(terms).expect(403);
+    await post().set('x-internal-secret', 'invalid-test-secret').send(terms).expect(403);
+    await post().set('x-internal-secret', 'test-internal-secret').send({ ...terms, inspectionFeeSnapshot: '0.5' }).expect(400);
+    expect(acknowledgeInspection).not.toHaveBeenCalled();
+    await post().set('x-internal-secret', 'test-internal-secret').send(terms).expect(200);
+    expect(acknowledgeInspection).toHaveBeenCalledWith(orderId, userId, terms);
+  } finally {
+    await app.close();
+  }
+});
+
+it('requires trusted gateway for inspection report submission and detail; rejects invalid DTO', async () => {
+  const submitInspection = vi.fn().mockResolvedValue({reportId:'r'});
+  const findById = vi.fn().mockResolvedValue({id:'o'});
+  const module = await Test.createTestingModule({
+    controllers: [OrdersController],
+    providers: [
+      { provide: OrdersService, useValue: { submitInspection, findById } },
+      { provide: ConfigService, useValue: { internalServiceSecret: 'test-internal-secret' } },
+    ],
+  }).compile();
+  const app = module.createNestApplication();
+  app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true }));
+  await app.init();
+  const orderId = randomUUID();
+  const userId = randomUUID();
+  const post = () => request(app.getHttpServer()).post(`/orders/${orderId}/inspection`).set('x-user-id',userId);
+  const get = () => request(app.getHttpServer()).get(`/orders/${orderId}`).set('x-user-id',userId);
+  const body = {clientReportId:'r1',arrivalConfirmed:true,actualCondition:'Broken',recommendation:'retain_price',photos:[{publicId:'images/pump',uploadReceipt:'a'.repeat(64)}]};
+  try {
+    await post().send(body).expect(403);
+    await get().expect(403);
+    await post().set('x-internal-secret','test-internal-secret').send({...body,photos:[]}).expect(400);
+    await post().set('x-internal-secret','test-internal-secret').send({...body,recommendation:'additional_cost'}).expect(400);
+    await post().set('x-internal-secret','test-internal-secret').send({...body,recommendation:'additional_cost',extraCost:{itemName:'Valve',amount:true,reason:'Broken'}}).expect(400);
+    await post().set('x-internal-secret','test-internal-secret').send({...body,recommendation:'additional_cost',extraCost:{itemName:'Valve',amount:10_000_000_000,reason:'Broken'}}).expect(400);
+    expect(submitInspection).not.toHaveBeenCalled();
+    await post().set('x-internal-secret','test-internal-secret').send(body).expect(200);
+    expect(submitInspection).toHaveBeenCalledWith(orderId,userId,body);
+    await get().set('x-internal-secret','test-internal-secret').expect(200);
+  } finally { await app.close(); }
+});
+
+it('requires gateway trust and validates inspection decision body', async () => {
+  const decideInspection = vi.fn().mockResolvedValue({decision:'accept_original'});
+  const module = await Test.createTestingModule({
+    controllers: [OrdersController],
+    providers: [
+      { provide: OrdersService, useValue: { decideInspection } },
+      { provide: ConfigService, useValue: { internalServiceSecret: 'test-internal-secret' } },
+    ],
+  }).compile();
+  const app=module.createNestApplication();
+  app.useGlobalPipes(new ValidationPipe({transform:true,whitelist:true}));
+  await app.init();
+  const orderId=randomUUID(), userId=randomUUID(), reportId=randomUUID();
+  const body={reportId,requestId:'req-1',decision:'accept_original'};
+  const post=()=>request(app.getHttpServer()).post(`/orders/${orderId}/inspection/decision`).set('x-user-id',userId);
+  try {
+    await post().send(body).expect(403);
+    await post().set('x-internal-secret','test-internal-secret').send({...body,requestId:''}).expect(400);
+    await post().set('x-internal-secret','test-internal-secret').send({...body,decision:'custom'}).expect(400);
+    expect(decideInspection).not.toHaveBeenCalled();
+    await post().set('x-internal-secret','test-internal-secret').send(body).expect(200);
+    expect(decideInspection).toHaveBeenCalledWith(orderId,userId,body);
+  } finally { await app.close(); }
+});
+
+it('accepts legacy and canonical cancellation payloads only from trusted gateway and validates report ID', async () => {
+  const cancel = vi.fn().mockResolvedValue({ status: 'cancelled' });
+  const module = await Test.createTestingModule({
+    controllers: [OrdersController],
+    providers: [
+      { provide: OrdersService, useValue: { cancel } },
+      { provide: ConfigService, useValue: { internalServiceSecret: 'test-internal-secret' } },
+    ],
+  }).compile();
+  const app = module.createNestApplication();
+  app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }));
+  await app.init();
+  const orderId = randomUUID(), userId = randomUUID(), reportId = randomUUID();
+  const post = () => request(app.getHttpServer()).post(`/orders/${orderId}/cancel`).set('x-user-id', userId);
+  const trusted = () => post().set('x-internal-secret', 'test-internal-secret');
+  try {
+    await post().send({ reason: 'Changed plan' }).expect(403);
+    await trusted().send({ reason: 'Changed plan', inspectionReportId: 'invalid' }).expect(400);
+    expect(cancel).not.toHaveBeenCalled();
+    await trusted().send({ cancelReason: 'Changed plan' }).expect(200);
+    await trusted().send({ reason: 'Changed plan', inspectionReportId: reportId }).expect(200);
+    expect(cancel.mock.calls[0][2]).toMatchObject({ reason: 'Changed plan' });
+    expect(cancel.mock.calls[1][2]).toMatchObject({ reason: 'Changed plan', inspectionReportId: reportId });
+  } finally {
+    await app.close();
+  }
+});
 
 describe('OrdersController', () => {
   let controller: OrdersController;

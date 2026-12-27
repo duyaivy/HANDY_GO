@@ -56,6 +56,22 @@ function client(overrides: Partial<ConfigService> = {}) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('OrderEligibilityClient', () => {
+  it('preserves zero, policy version and acknowledgement in trusted eligibility', async () => {
+    const terms = { inspectionFeeSnapshot: '0', inspectionPolicyVersion: 'inspection-v1', inspectionAcknowledged: false };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+      data: { ...validUpfront, isEligibleForPayment: false, ...terms },
+    })));
+    await expect(client().getEligibility(orderId)).resolves.toMatchObject({ ...terms, inspectionFeeSnapshot: 0n });
+  });
+
+  it.each([
+    { inspectionFeeSnapshot: '0', inspectionAcknowledged: true },
+    { inspectionFeeSnapshot: '0', inspectionPolicyVersion: 'inspection-v1' },
+    { inspectionFeeSnapshot: '0.5', inspectionPolicyVersion: 'inspection-v1', inspectionAcknowledged: true },
+  ])('rejects invalid inspection fields in the Order response (%j)', async (terms) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ data: { ...validUpfront, ...terms } })));
+    await expect(client().getEligibility(orderId)).rejects.toMatchObject({ status: 503 });
+  });
   it('uses the trusted internal endpoint and parses upfront payment eligibility on created/confirmed orders', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: validUpfront }), { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);

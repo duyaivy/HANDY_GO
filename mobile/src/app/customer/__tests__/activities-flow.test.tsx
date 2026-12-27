@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { WorkerDetailScreen } from '@/features/catalog';
+import { resetOrderTestSession, setOrderTestSession } from '@/features/orders/__tests__/order-test-session';
+import { OrdersApi } from '@/features/orders/api/orders.api';
 import { CustomerOrderDetailScreen, CustomerOrdersScreen } from '@/features/orders/customer';
 import { cleanup, fireEvent, render, screen } from '@/lib/test-utils';
 import CustomerOrdersTabRoute from '../(tabs)/orders';
@@ -22,7 +24,15 @@ jest.mock('expo-router', () => ({
   useLocalSearchParams: () => mockParams,
 }));
 
+beforeEach(() => {
+  setOrderTestSession();
+  jest.spyOn(OrdersApi, 'getMyRequests').mockResolvedValue({ data: [], statusCode: 200, message: 'OK' });
+  jest.spyOn(OrdersApi, 'getMyOrders').mockResolvedValue({ data: [], statusCode: 200, message: 'OK' });
+});
+
 afterEach(() => {
+  void resetOrderTestSession();
+  jest.restoreAllMocks();
   cleanup();
   jest.clearAllMocks();
   mockParams = {};

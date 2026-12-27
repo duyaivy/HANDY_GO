@@ -19,6 +19,7 @@ import { RequestChangesProposalDto } from './dto/request-changes-proposal.dto.js
 import { RejectProposalDto } from './dto/reject-proposal.dto.js';
 import { QueryBookingProposalDto } from './dto/query-booking-proposal.dto.js';
 import { assertProposalMinimum } from '../common/utils/assert-proposal-minimum.js';
+import { CatalogPricingClient } from '../service-requests/services/catalog-pricing.client.js';
 
 @Injectable()
 export class BookingProposalsService {
@@ -28,6 +29,7 @@ export class BookingProposalsService {
     private readonly prisma: PrismaService,
     private readonly proposalSourceVerifier: ProposalSourceVerifierService,
     private readonly outboxRepo: OrderOutboxRepository,
+    private readonly catalogPricing?: CatalogPricingClient,
   ) {}
 
   /**
@@ -143,7 +145,10 @@ export class BookingProposalsService {
       );
     }
 
-    const minimumPrice = request.minimumBidPriceSnapshot == null ? null : Number(request.minimumBidPriceSnapshot);
+    const sourceMinimum = request.minimumBidPriceSnapshot == null ? null : Number(request.minimumBidPriceSnapshot);
+    const minimumPrice = request.inspectionPolicyVersion != null
+      ? (await this.catalogPricing!.getInspectionPricing(request)).minimumAllowedPrice
+      : sourceMinimum;
     assertProposalMinimum(dto.agreedPrice, minimumPrice ?? LEGACY_MINIMUM_BID);
 
     // Verify source authenticity with external verifier (fail-closed)
@@ -153,7 +158,7 @@ export class BookingProposalsService {
       workerUserId: dto.workerUserId,
       sourceBidId: dto.sourceBidId,
       sourceMatchResultId: dto.sourceMatchResultId,
-      minimumPrice,
+      minimumPrice: sourceMinimum,
     });
 
     return this.prisma.$transaction(async (tx) => {
@@ -187,7 +192,15 @@ export class BookingProposalsService {
       }
 
       const snapshot = txRequest.minimumBidPriceSnapshot;
-      assertProposalMinimum(dto.agreedPrice, snapshot == null ? LEGACY_MINIMUM_BID : Number(snapshot));
+      if (request.inspectionPolicyVersion != null &&
+        (txRequest.serviceId !== request.serviceId || txRequest.inspectionPolicyVersion !== request.inspectionPolicyVersion)) {
+        throw new AppException(HttpStatus.CONFLICT, ORDER_ERROR_CODES.INVALID_STATE_TRANSITION,
+          'Request inspection terms changed. Reload the request and retry.');
+      }
+      assertProposalMinimum(dto.agreedPrice, Math.max(
+        minimumPrice ?? LEGACY_MINIMUM_BID,
+        snapshot == null ? LEGACY_MINIMUM_BID : Number(snapshot),
+      ));
 
       let revisionNo = 1;
       let supersedesProposalId: string | null = null;

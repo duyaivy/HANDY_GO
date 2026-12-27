@@ -18,6 +18,12 @@ export interface PushPolicyDecision {
 }
 
 const defaultPolicies: Record<string, PushPolicy> = {
+  'order.inspection.reported': { enabled: true, mode: 'mandatory' },
+  'order.inspection.reminder': { enabled: true, mode: 'mandatory' },
+  'order.inspection.decided': { enabled: true, mode: 'mandatory' },
+  'order.inspection.resolution_updated': { enabled: true, mode: 'mandatory' },
+  'order.extra_cost.approved': { enabled: true, mode: 'mandatory' },
+  'payment.inspection.resolved': { enabled: true, mode: 'mandatory' },
   'message.created': { enabled: true, mode: 'optional' },
   'worker.service_registration.approved': { enabled: true, mode: 'mandatory' },
   'worker.service_registration.rejected': { enabled: true, mode: 'mandatory' },

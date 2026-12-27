@@ -5,6 +5,8 @@
 export const RouteNames = {
   ROOT: '/',
   WELCOME: '/welcome',
+  PUBLIC_CATALOG_HOME: '/browse',
+  PUBLIC_CATALOG: '/catalog',
   AUTH_LOGIN: '/(auth)/login',
 
   LOGIN: '/login',

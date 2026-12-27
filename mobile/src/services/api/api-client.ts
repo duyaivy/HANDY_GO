@@ -9,7 +9,7 @@ import { getSessionVersion, getToken, removeToken, setToken } from '@/lib/auth/u
 
 import { Logger } from '@/services/logger/logger';
 import { ApiError } from './api-error';
-import { privateApiPayload } from './api-log-policy';
+import { apiLogPath, privateApiPayload } from './api-log-policy';
 
 export function resolveApiBaseUrl(configuredUrl = Env.EXPO_PUBLIC_API_URL || 'http://127.0.0.1:3000/api/v1'): string {
   // In development on Android, adapt the URL if running on emulator vs physical device via USB reverse
@@ -107,7 +107,10 @@ export async function refreshTokens(): Promise<string> {
         await setToken({
           access: newTokens.accessToken,
           refresh: newTokens.refreshToken,
-        });
+        }, versionBeforeRefresh);
+      }
+      else {
+        throw new ApiError('AUTH_ERROR', 'Phiên đăng nhập đã thay đổi.');
       }
 
       return newTokens.accessToken;
@@ -176,7 +179,7 @@ axiosInstance.interceptors.request.use(
       // Ignored if storage is not ready
     }
 
-    Logger.debug('API_REQUEST', `${config.method?.toUpperCase()} ${config.baseURL}${config.url}`, privateApiPayload(config.url || '') ? undefined : config.data);
+    Logger.debug('API_REQUEST', `${config.method?.toUpperCase()} ${config.baseURL}${apiLogPath(config.url ?? '')}`, privateApiPayload(config.url || '') ? undefined : config.data);
     return config;
   },
   (error) => {
@@ -188,7 +191,7 @@ axiosInstance.interceptors.request.use(
 // Response Interceptor: Log response, handle 401 token refresh queue, classify errors
 axiosInstance.interceptors.response.use(
   (response: AxiosResponse) => {
-    Logger.debug('API_RESPONSE', `${response.status} ${response.config.url}`, privateApiPayload(response.config.url || '') ? undefined : response.data);
+    Logger.debug('API_RESPONSE', `${response.status} ${apiLogPath(response.config.url ?? '')}`, privateApiPayload(response.config.url || '') ? undefined : response.data);
     return response;
   },
   async (error) => {
@@ -249,7 +252,7 @@ axiosInstance.interceptors.response.use(
       const delayMs = retryAfterHeader != null && String(retryAfterHeader).trim() !== '' && Number.isFinite(retryAfterSec) && retryAfterSec >= 0
         ? Math.min(retryAfterSec * 1000, 10000)
         : 2000;
-      Logger.warn('API_RATE_LIMIT_RETRY', `Request 429 rate limited. Retrying after ${Math.round(delayMs)}ms: ${url}`);
+      Logger.warn('API_RATE_LIMIT_RETRY', `Request 429 rate limited. Retrying after ${Math.round(delayMs)}ms: ${apiLogPath(url)}`);
       await new Promise(resolve => setTimeout(resolve, delayMs));
       if (originalRequest.signal?.aborted) {
         return Promise.reject(new axios.CanceledError('Request canceled before rate-limit retry', undefined, originalRequest));
@@ -258,10 +261,11 @@ axiosInstance.interceptors.response.use(
     }
 
     const apiError = ApiError.fromAxiosError(error);
+    const privatePayload = privateApiPayload(url);
     Logger.warn(
       'API_RESPONSE_ERROR',
-      `${originalRequest?.method?.toUpperCase() || 'REQUEST'} ${url}: ${apiError.kind} (${apiError.statusCode ?? 'no status'}): ${apiError.message}`,
-      apiError.kind === 'RATE_LIMITED' || privateApiPayload(url) ? undefined : error?.response?.data,
+      `${originalRequest?.method?.toUpperCase() || 'REQUEST'} ${apiLogPath(url)}: ${apiError.kind} (${apiError.statusCode ?? 'no status'})${privatePayload ? '' : `: ${apiError.message}`}`,
+      apiError.kind === 'RATE_LIMITED' || privatePayload ? undefined : error?.response?.data,
     );
     return Promise.reject(apiError);
   },

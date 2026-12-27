@@ -2,60 +2,17 @@ import type { Order } from '../types/order.types';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import * as React from 'react';
 import { OrdersApi } from '../api/orders.api';
+import { extractItems, getNextPageFromResponse } from './order-pages';
 import { ordersQueryKeys } from './orders-query-keys';
+import { orderListFallback, useOrderReadAccess } from './use-order-read-access';
 
 export type WorkerJobHistoryTab = 'all' | 'completed' | 'cancelled';
-
-function extractItems<T>(data: unknown): T[] {
-  if (Array.isArray(data)) {
-    return data;
-  }
-  if (data && typeof data === 'object') {
-    if ('items' in data && Array.isArray((data as { items: unknown }).items)) {
-      return (data as { items: T[] }).items;
-    }
-    if ('data' in data && (data as { data: unknown }).data) {
-      const nested = (data as { data: unknown }).data;
-      if (Array.isArray(nested)) {
-        return nested;
-      }
-      if (
-        nested
-        && typeof nested === 'object'
-        && 'items' in nested
-        && Array.isArray((nested as { items: unknown }).items)
-      ) {
-        return (nested as { items: T[] }).items;
-      }
-    }
-  }
-  return [];
-}
-
-function getNextPageFromResponse(lastPage: unknown): number | undefined {
-  if (!lastPage || typeof lastPage !== 'object') {
-    return undefined;
-  }
-  const meta: any
-    = 'items' in lastPage
-      ? lastPage
-      : 'data' in lastPage
-        && lastPage.data
-        && typeof lastPage.data === 'object'
-        && 'items' in (lastPage.data as any)
-        ? (lastPage as any).data
-        : null;
-
-  if (!meta || typeof meta.page !== 'number' || typeof meta.totalPages !== 'number') {
-    return undefined;
-  }
-  return meta.page < meta.totalPages ? meta.page + 1 : undefined;
-}
 
 export function useWorkerJobHistory(
   activeTab: WorkerJobHistoryTab = 'all',
   searchQuery = '',
 ) {
+  const access = useOrderReadAccess('worker');
   const trimmedSearch = searchQuery.trim();
   const statusFilter
     = activeTab === 'completed'
@@ -65,32 +22,28 @@ export function useWorkerJobHistory(
         : 'completed,cancelled';
 
   const query = useInfiniteQuery({
-    queryKey: ordersQueryKeys.workerHistory({
+    queryKey: access.key(ordersQueryKeys.workerHistory({
       tab: activeTab,
       status: statusFilter,
       search: trimmedSearch,
-    }),
-    queryFn: async ({ pageParam = 1 }) => {
-      const res = await OrdersApi.getMyOrders({
-        page: pageParam,
-        limit: 10,
-        status: statusFilter,
-        role: 'worker',
-        search: trimmedSearch || undefined,
-      });
-      return res.data;
-    },
+    })),
+    queryFn: ({ pageParam, signal }) => access.readPage(signal, () => OrdersApi.getMyOrders({
+      page: pageParam,
+      limit: 10,
+      status: statusFilter,
+      role: 'worker',
+      search: trimmedSearch || undefined,
+    }), { kind: 'order', filter: statusFilter, page: pageParam, search: trimmedSearch }),
+    enabled: access.online && access.focused,
     initialPageParam: 1,
     getNextPageParam: getNextPageFromResponse,
     staleTime: 30000,
   });
 
   const summaryQuery = useQuery({
-    queryKey: ordersQueryKeys.orderSummary({ role: 'worker' }),
-    queryFn: async () => {
-      const res = await OrdersApi.getOrderSummary({ role: 'worker' });
-      return res.data;
-    },
+    queryKey: access.key(ordersQueryKeys.orderSummary({ role: 'worker' })),
+    queryFn: ({ signal }) => access.request(() => OrdersApi.getOrderSummary({ role: 'worker' }), signal),
+    enabled: access.online && access.focused,
     staleTime: 30000,
   });
 
@@ -123,6 +76,7 @@ export function useWorkerJobHistory(
   }, [summaryQuery.isSuccess, summaryQuery.data]);
 
   return {
+    savedList: orderListFallback(access, [query], [`order:${statusFilter}:1`]),
     orders,
     stats,
     isStatsLoading,
@@ -136,7 +90,7 @@ export function useWorkerJobHistory(
     hasNextPage: Boolean(query.hasNextPage),
     isFetchingNextPage: Boolean(query.isFetchingNextPage),
     fetchNextPage: () => {
-      if (query.hasNextPage && !query.isFetchingNextPage) {
+      if (access.online && query.hasNextPage && !query.isFetchingNextPage) {
         return query.fetchNextPage();
       }
     },

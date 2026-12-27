@@ -26,6 +26,7 @@ import Svg, {
   Stop,
 } from 'react-native-svg';
 import { HandyMap } from '@/components/map/handy-map';
+import { Button } from '@/components/ui/button';
 import { Screen } from '@/components/ui/screen';
 import { Text } from '@/components/ui/text';
 import { RouteNames } from '@/constants/route-names';
@@ -107,6 +108,16 @@ async function fetchLatestActiveRequestId(): Promise<string | null> {
   }
 }
 
+function clearRadarBooking(requestId: string | null) {
+  const state = useBookingDraftStore.getState();
+  if (state.publishedBooking?.id === requestId) {
+    useBookingDraftStore.setState({ publishedBooking: null });
+  }
+  if (!state.localDraftId && state.createdRequestId === requestId) {
+    state.resetDraft();
+  }
+}
+
 function WorkerStatsTags({
   workerId,
   fallbackOrders,
@@ -164,13 +175,16 @@ export default function CustomerBookingRadarRoute() {
     addressText,
     aiRefPriceMax: draftAiMax,
     aiRefPriceMin: draftAiMin,
-    createdRequestId,
+    createdRequestId: storedRequestId,
     description,
     latitude,
     longitude,
-    scheduledAt,
+    localDraftId,
+    publishedBooking,
+    scheduledAt: draftScheduledAt,
     serviceName,
   } = useBookingDraftStore();
+  const createdRequestId = publishedBooking?.id ?? (localDraftId ? null : storedRequestId);
 
   const [resolvedRequestId, setResolvedRequestId] = React.useState<string | null>(
     searchParams?.requestId || createdRequestId || null,
@@ -180,9 +194,14 @@ export default function CustomerBookingRadarRoute() {
   const activeRequestIdRef = React.useRef(activeRequestId);
   activeRequestIdRef.current = activeRequestId;
 
-  const validRequestId = activeRequestId && !activeRequestId.startsWith('req-mock') ? activeRequestId : null;
-  const pricing = useRequestPricing(validRequestId ?? '');
+  const isAuthenticated = useAuthStore(state => state.isAuthenticated);
+  const requestIdForPricing = activeRequestId && !activeRequestId.startsWith('req-mock') ? activeRequestId : null;
+  const pricing = useRequestPricing(requestIdForPricing ?? '');
   const serverRequest = pricing.request;
+  const requestStatus = serverRequest?.status ?? (publishedBooking && publishedBooking.id === activeRequestId ? publishedBooking.status : undefined);
+  const canSearch = requestStatus === 'open_for_bidding' || requestStatus === 'bidding_closed';
+  const validRequestId = !isAuthenticated || canSearch ? requestIdForPricing : null;
+  const scheduledAt = serverRequest?.scheduledAt ?? (createdRequestId === activeRequestId ? draftScheduledAt : '');
   const minimumPrice = pricing.minimum;
   const aiRefPriceMin = pricing.aiMin ?? (createdRequestId === activeRequestId ? draftAiMin : null);
   const aiRefPriceMax = pricing.aiMax ?? (createdRequestId === activeRequestId ? draftAiMax : null);
@@ -268,7 +287,7 @@ export default function CustomerBookingRadarRoute() {
       return { latitude: paramLat, longitude: paramLng };
     }
 
-    if (isDraftBelongToCurrentRequest && isDraftLocationValid) {
+    if (isDraftBelongToCurrentRequest && isDraftLocationValid && latitude !== null && longitude !== null) {
       return { latitude, longitude };
     }
 
@@ -295,59 +314,16 @@ export default function CustomerBookingRadarRoute() {
     if (searchParams?.requestId || createdRequestId) {
       return;
     }
-    fetchLatestActiveRequestId().then((id) => {
-      if (id) {
+    let active = true;
+    void fetchLatestActiveRequestId().then((id) => {
+      if (id && active) {
         setResolvedRequestId(id);
-        useBookingDraftStore.getState().setCreatedRequestId(id);
       }
     });
+    return () => {
+      active = false;
+    };
   }, [searchParams?.requestId, createdRequestId]);
-
-  // Đồng bộ tọa độ và thông tin chính xác từ yêu cầu thật trên máy chủ nếu có
-  React.useEffect(() => {
-    if (!serverRequest) {
-      return;
-    }
-    const req = serverRequest;
-    const hasValidCoords = isValidCoordinate(req.latitude, req.longitude);
-    const parsedLat = hasValidCoords ? Number(req.latitude) : null;
-    const parsedLng = hasValidCoords ? Number(req.longitude) : null;
-
-    // PR62-04-P2: Không ghi tọa độ mặc định Đà Nẵng vào draft store nếu backend thiếu tọa độ
-    if (hasValidCoords && parsedLat !== null && parsedLng !== null) {
-      useBookingDraftStore.getState().setAddress(
-        req.addressText || addressText,
-        parsedLat,
-        parsedLng,
-      );
-      mapRef.current?.flyTo({ latitude: parsedLat, longitude: parsedLng }, RADAR_ZOOM_LEVEL);
-    }
-    else if (req.addressText) {
-      useBookingDraftStore.setState({ addressText: req.addressText });
-    }
-
-    if (req.description) {
-      useBookingDraftStore.getState().setDescription(req.description);
-    }
-    if (req.scheduledAt) {
-      useBookingDraftStore.getState().setScheduledAt(req.scheduledAt);
-    }
-    const detectedServiceName = (
-      req.service?.name
-      || req.serviceName
-      || (searchParams?.serviceName && searchParams.serviceName !== 'Dịch vụ tiện ích' ? searchParams.serviceName : undefined)
-      || (req.serviceId ? resolveServiceName(req.serviceId, undefined, req.description) : undefined)
-      || (req.description ? resolveServiceName(undefined, undefined, req.description) : undefined)
-    );
-    if (
-      detectedServiceName
-      && typeof detectedServiceName === 'string'
-      && detectedServiceName.trim()
-      && detectedServiceName.trim() !== 'Dịch vụ tiện ích'
-    ) {
-      useBookingDraftStore.getState().setService(req.serviceId || '', detectedServiceName.trim());
-    }
-  }, [serverRequest, addressText, searchParams?.serviceName]);
   const orderCode = serverRequest?.requestCode || (activeRequestId ? (activeRequestId.length > 8 ? activeRequestId.slice(0, 8) : activeRequestId) : '---');
 
   const [isCancelling, setIsCancelling] = React.useState(false);
@@ -421,7 +397,7 @@ export default function CustomerBookingRadarRoute() {
 
   const onCancelSuccess = async () => {
     setIsOrderModalVisible(false);
-    useBookingDraftStore.getState().resetDraft();
+    clearRadarBooking(activeRequestId);
     try {
       await queryClient.invalidateQueries({ queryKey: ordersQueryKeys.all });
     }
@@ -679,11 +655,6 @@ export default function CustomerBookingRadarRoute() {
               addressText: result.coordinates.addressText,
             },
           });
-          useBookingDraftStore.getState().setAddress(
-            result.coordinates.addressText || addressText,
-            result.coordinates.latitude,
-            result.coordinates.longitude,
-          );
           mapRef.current?.flyTo(
             {
               latitude: result.coordinates.latitude,
@@ -720,7 +691,7 @@ export default function CustomerBookingRadarRoute() {
         setIsLocating(false);
       }, 400);
     }
-  }, [verifiedCoords, addressText, activeRequestId]);
+  }, [verifiedCoords, activeRequestId]);
 
   const handleBack = () => {
     if (typeof router.canGoBack === 'function' && !router.canGoBack()) {
@@ -881,7 +852,7 @@ export default function CustomerBookingRadarRoute() {
       if (targetRequestId) {
         await queryClient.invalidateQueries({ queryKey: ['orders', 'request-proposals', targetRequestId] });
       }
-      useBookingDraftStore.getState().resetDraft();
+      clearRadarBooking(targetRequestId);
 
       Alert.alert(
         'Đã gửi đề xuất dịch vụ!',
@@ -963,6 +934,19 @@ export default function CustomerBookingRadarRoute() {
       setIsSubmitting(false);
     }
   };
+
+  if (requestStatus === 'draft' || (isAuthenticated && !canSearch)) {
+    const loading = Boolean(requestIdForPricing) && !requestStatus && pricing.status === 'loading';
+    return (
+      <Screen safeArea className="flex-1 justify-center px-6">
+        <Text className="mb-4 text-center">
+          {loading ? 'Đang kiểm tra trạng thái yêu cầu…' : 'Mở mục Hoạt động để xem trạng thái yêu cầu.'}
+        </Text>
+        {loading && <ActivityIndicator className="mb-4" />}
+        <Button label="Về Hoạt động" onPress={() => router.replace(RouteNames.CUSTOMER_ORDERS)} />
+      </Screen>
+    );
+  }
 
   return (
     <Screen safeArea className="flex-1 bg-[#EEF5FC] dark:bg-neutral-950">

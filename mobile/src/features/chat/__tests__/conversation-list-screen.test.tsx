@@ -1,6 +1,9 @@
+import type { ChatConversation } from '../types';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen } from '@testing-library/react-native';
+import { useConnectivity } from '@/lib/network/connectivity';
 import { ChatApi } from '../chat-api';
+import * as chatReadStore from '../chat-read-store';
 import { ConversationListScreen } from '../conversation-list-screen';
 
 const mockPush = jest.fn();
@@ -12,20 +15,28 @@ jest.mock('expo-router', () => ({
 }));
 jest.mock('../chat-api', () => ({ ChatApi: { list: jest.fn() } }));
 jest.mock('@/stores/use-auth-store', () => ({
-  useAuthStore: (selector: (state: unknown) => unknown) => selector({ user: { id: mockUserId } }),
+  useAuthStore: Object.assign(
+    (selector: (state: unknown) => unknown) => selector({ user: { id: mockUserId }, isAuthenticated: true }),
+    { getState: () => ({ user: { id: mockUserId }, isAuthenticated: true }) },
+  ),
 }));
 
-const conversation = {
+const conversation: ChatConversation = {
   id: 'conversation',
   requestId: 'request-uuid',
+  orderId: null,
   customerId: 'customer',
   workerId: 'worker',
   customerName: 'Lan Nguyễn',
   workerName: 'Minh Trần',
   serviceName: 'Sửa máy lạnh',
+  status: 'OPEN',
   lastSequence: '1',
+  lastMessageAt: null,
+  createdAt: '2026-11-06T00:00:00Z',
+  updatedAt: '2026-11-06T00:00:00Z',
   readStates: [],
-  permissions: { read: true, send: true },
+  permissions: { read: true, send: true, reason: null },
 };
 function setup(items: unknown[]) {
   (ChatApi.list as jest.Mock).mockResolvedValue({ items, nextCursor: null });
@@ -39,6 +50,28 @@ function setup(items: unknown[]) {
 beforeEach(() => {
   jest.clearAllMocks();
   mockUserId = 'customer';
+  useConnectivity.setState({ connected: undefined });
+});
+afterEach(() => jest.restoreAllMocks());
+
+it('opens the saved inbox offline with the preview for the latest downloaded message', async () => {
+  useConnectivity.setState({ connected: false });
+  jest.spyOn(chatReadStore, 'readChatInbox').mockReturnValue({
+    items: [conversation],
+    previews: new Map([['conversation', {
+      content: 'Tôi đã tới nơi',
+      messageType: 'TEXT',
+      sequence: '1',
+      createdAt: '2026-11-06T00:00:00Z',
+    }]]),
+    nextCursor: null,
+  });
+  const close = setup([]);
+  expect(await screen.findByText('Tôi đã tới nơi')).toBeTruthy();
+  fireEvent.press(screen.getByRole('button', { name: 'Minh Trần, Sửa máy lạnh' }));
+  expect(mockPush).toHaveBeenCalled();
+  expect(ChatApi.list).not.toHaveBeenCalled();
+  close();
 });
 
 it('shows the worker name and service and opens an eligible conversation', async () => {

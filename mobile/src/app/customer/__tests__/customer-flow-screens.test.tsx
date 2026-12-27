@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { Alert } from 'react-native';
-import { useBookingDraftStore } from '@/features/orders/stores/use-booking-draft-store';
+import { useCatalog } from '@/features/catalog/hooks/use-catalog';
+import { setOrderTestSession } from '@/features/orders/__tests__/order-test-session';
+import { setBookingDraftAccount, useBookingDraftStore } from '@/features/orders/stores/use-booking-draft-store';
 import { cleanup, fireEvent, render, screen, waitFor } from '@/lib/test-utils';
 import { useAuthStore } from '@/stores/use-auth-store';
 
@@ -40,10 +42,20 @@ jest.mock('expo-router', () => ({
   useLocalSearchParams: jest.fn(() => mockParams),
 }));
 
+jest.mock('expo-file-system', () => require('../../../../__mocks__/booking-draft-files'));
+jest.mock('@/features/catalog/hooks/use-catalog');
+jest.mock('@/stores/use-auth-store', () => ({
+  ...jest.requireActual('@/stores/use-auth-store'),
+  verifyBookingCustomer: jest.fn().mockResolvedValue(true),
+}));
+jest.mock('@/features/catalog/api/catalog.api', () => ({
+  CatalogApi: { getServiceById: jest.fn(async id => ({ data: { id, isActive: true } })) },
+}));
+
 jest.mock('@/features/orders/api/orders.api', () => ({
   OrdersApi: {
-    createRequest: jest.fn().mockResolvedValue({ data: { id: 'req-001' } }),
-    publishRequest: jest.fn().mockResolvedValue({ success: true }),
+    createRequest: jest.fn().mockResolvedValue({ data: { id: 'req-001', aiRefPriceMin: 150000, aiRefPriceMax: 350000 } }),
+    publishRequest: jest.fn().mockResolvedValue({ data: { id: 'req-001', status: 'open_for_bidding' } }),
     getMyRequests: jest.fn().mockResolvedValue({ data: [] }),
     createProposal: jest.fn().mockResolvedValue({ success: true }),
   },
@@ -56,8 +68,9 @@ beforeEach(() => {
   useBookingDraftStore.getState().resetDraft();
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  await setBookingDraftAccount(null, 'customer-flow-test');
   useAuthStore.setState(initialAuthState, true);
   useBookingDraftStore.getState().resetDraft();
   jest.restoreAllMocks();
@@ -118,35 +131,59 @@ describe('customer Skeleton & Route Flow', () => {
   });
 
   describe('customerServiceDetailScreen (services/[id])', () => {
-    it('renders service detail placeholder frame with development notice and book now button', () => {
+    const catalog = { isLoading: false, isUnavailable: false, isRefreshing: false, isUsingSavedData: false, refresh: jest.fn() };
+
+    beforeEach(() => {
+      jest.mocked(useCatalog).mockReturnValue({ ...catalog, data: undefined });
+    });
+
+    it('opens the current catalog for an old service ID', () => {
       mockParams = { id: 'srv-01' };
       render(<CustomerServiceDetailScreen />);
 
       expect(screen.getByText('Chi tiết dịch vụ')).toBeOnTheScreen();
       expect(screen.getByText('Mã dịch vụ: #srv-01')).toBeOnTheScreen();
-      expect(screen.getByText('Chức năng đang được phát triển')).toBeOnTheScreen();
-      expect(screen.getByTestId('service-book-now-btn')).toBeOnTheScreen();
 
-      const backBtn = screen.getByTestId('app-bar-back-btn');
-      fireEvent.press(backBtn);
+      fireEvent.press(screen.getByTestId('service-book-now-btn'));
+      expect(mockPush).toHaveBeenCalledWith({
+        pathname: '/customer/category',
+        params: { q: 'Sửa ống nước' },
+      });
+
+      fireEvent.press(screen.getByTestId('app-bar-back-btn'));
       expect(mockBack).toHaveBeenCalled();
     });
 
-    it('navigates to booking flow when pressing Book now button', () => {
-      mockParams = { id: 'srv-01' };
+    it('starts booking with the active service and its suggestion groups', () => {
+      mockParams = { id: 'water-service' };
+      const category = { id: 'water', name: 'Điện nước', imageUrl: null };
+      const service = {
+        id: 'water-service',
+        name: 'Sửa ống nước',
+        categoryId: category.id,
+        category,
+        description: null,
+        iconUrl: null,
+        isActive: true as const,
+        createdAt: '',
+        updatedAt: '',
+        suggestionGroups: [{ key: 'issue', label: 'Tình trạng', options: ['Rò nước'] }],
+      };
+      jest.mocked(useCatalog).mockReturnValue({ ...catalog, data: { schemaVersion: 1, syncedAt: 1, categories: [], services: [service] } });
       render(<CustomerServiceDetailScreen />);
 
-      const bookNowBtn = screen.getByTestId('service-book-now-btn');
-      fireEvent.press(bookNowBtn);
+      fireEvent.press(screen.getByTestId('service-book-now-btn'));
       expect(mockPush).toHaveBeenCalledWith({
         pathname: '/customer/booking',
-        params: { serviceId: 'srv-01', serviceName: 'Sửa ống nước' },
+        params: { serviceId: service.id, serviceName: service.name, categoryId: category.id, categoryName: category.name },
       });
+      expect(useBookingDraftStore.getState().serviceSuggestionGroups).toEqual(service.suggestionGroups);
     });
   });
 
   describe('customerBookingScreen (booking/index)', () => {
     it('renders booking placeholder frame with service id parameter and development notice', () => {
+      useAuthStore.setState({ isAuthenticated: true });
       mockParams = { serviceId: 'srv-01' };
       render(<CustomerBookingScreen />);
 
@@ -174,6 +211,7 @@ describe('customer Skeleton & Route Flow', () => {
 
     it('navigates to select address when pressing Next button as authenticated user', () => {
       useAuthStore.setState({ isAuthenticated: true });
+      mockParams = { serviceId: 'srv-01' };
       render(<CustomerBookingScreen />);
 
       const nextBtn = screen.getByTestId('booking-next-btn');
@@ -239,7 +277,13 @@ describe('customer Skeleton & Route Flow', () => {
 
   describe('customerBookingSummaryScreen (booking/summary)', () => {
     it('renders booking summary skeleton and navigates to radar on start finding', async () => {
-      useBookingDraftStore.getState().setService('b1026b8e-dd6c-478b-aeab-1afb582bcfd0', 'Sửa ống nước');
+      useAuthStore.setState({ isAuthenticated: true });
+      setBookingDraftAccount('customer-flow-test');
+      await waitFor(() => expect(useBookingDraftStore.getState().storageStatus).toBe('ready'));
+      const draft = useBookingDraftStore.getState();
+      draft.setService('b1026b8e-dd6c-478b-aeab-1afb582bcfd0', 'Sửa ống nước');
+      draft.setAddress('Địa chỉ đã xác minh', 16.0748, 108.1499);
+      draft.setScheduledAt('2099-12-25T09:00:00.000Z');
       render(<CustomerBookingSummaryScreen />);
 
       expect(screen.getByText('Tóm tắt đơn đặt việc')).toBeOnTheScreen();
@@ -330,6 +374,7 @@ describe('customer Skeleton & Route Flow', () => {
 
   describe('customerUtilityAndFeatureScreens', () => {
     it('renders customer order history screen', () => {
+      setOrderTestSession();
       render(<CustomerHistoryScreen />);
       expect(screen.getByText('Lịch sử đơn hàng')).toBeOnTheScreen();
       expect(screen.getByTestId('customer-history-screen')).toBeOnTheScreen();

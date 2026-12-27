@@ -51,6 +51,15 @@ export class ServiceRequestResponseDto {
   })
   minimumBidPriceSnapshot?: string | null;
 
+  @ApiPropertyOptional({ type: String, nullable: true })
+  inspectionPolicyVersion?: string | null;
+
+  @ApiPropertyOptional({ type: String, nullable: true, description: 'Current inspection fee for an open selection.' })
+  inspectionFee?: string | null;
+
+  @ApiPropertyOptional({ type: String, nullable: true, description: 'Effective bidding floor for an open selection.' })
+  minimumAllowedPrice?: string | null;
+
   @ApiPropertyOptional()
   addressText?: string | null;
 
