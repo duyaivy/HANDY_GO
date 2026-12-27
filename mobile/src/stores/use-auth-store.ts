@@ -407,9 +407,13 @@ const _useAuthStore = create<AuthState>((set, get) => ({
     const tokens = ownsSession ? getToken() : null;
     const revoke = tokens?.refresh ? AuthApi.logout(tokens.refresh).catch(() => {}) : undefined;
     const tokenRemoval = ownsSession ? removeToken() : undefined;
-    await Promise.all([revoke, tokenRemoval, bookingRemoval, orderReadRemoval, chatReadRemoval]);
-    if (attempt === authAttempt) {
-      set({ isLoading: false });
+    try {
+      await Promise.all([revoke, tokenRemoval, bookingRemoval, orderReadRemoval, chatReadRemoval]);
+    }
+    finally {
+      if (attempt === authAttempt) {
+        set({ isLoading: false });
+      }
     }
   },
 

@@ -1,12 +1,15 @@
 import type { AuthUser } from '@/services/auth/auth-api';
+import { Directory } from 'expo-file-system';
 import * as React from 'react';
 import { Text } from 'react-native';
 import { useChatReadStore } from '@/features/chat/chat-read-store';
 import { walletQueryKeys } from '@/features/wallet/hooks/wallet-query-keys';
 import { queryClient } from '@/lib/api/query-client';
+import { openPrivateAccountStorage, removePrivateAccountStorage } from '@/lib/private-account-storage';
 import { cleanup, render, screen } from '@/lib/test-utils';
 import { ApiError } from '@/services/api/api-error';
 import { AuthApi } from '@/services/auth/auth-api';
+import { Logger } from '@/services/logger/logger';
 import { setNotificationLogoutHook } from '@/services/notifications/logout-hook';
 import { expireOfflineReadAccess, useAuthStore } from '@/stores/use-auth-store';
 import { RoleGuard } from '../role-guard';
@@ -178,6 +181,39 @@ describe('secure Token Storage & Auth Store', () => {
     expect(getToken()).toBeNull();
     expect(queryClient.getQueryData(walletQueryKeys.me())).toBeUndefined();
     expect(queryClient.getQueryData(walletQueryKeys.topupDetail('topup-1'))).toBeUndefined();
+  });
+
+  it('reports offline cleanup failure, finishes logout and isolates the next login', async () => {
+    const oldUser: AuthUser = { id: 'cleanup-old', phone: '', email: '', roles: ['Customer'], permissions: [] };
+    useAuthStore.getState().setUser(oldUser);
+    const old = await openPrivateAccountStorage('orders', oldUser.id, () => true);
+    old!.storage.set('private', 'old account cache');
+    const deletion = jest.spyOn(Directory.prototype, 'delete').mockImplementation(() => {
+      throw new Error('disk unavailable');
+    });
+    const logged = jest.spyOn(Logger, 'error').mockImplementation(() => {});
+    try {
+      await expect(useAuthStore.getState().logout()).rejects.toThrow('disk unavailable');
+      expect(useAuthStore.getState()).toMatchObject({ user: null, isAuthenticated: false, isLoading: false });
+      expect(getToken()).toBeNull();
+      expect(logged).toHaveBeenCalled();
+      const user = { ...oldUser, id: 'cleanup-new' };
+      jest.spyOn(AuthApi, 'login').mockResolvedValueOnce({
+        statusCode: 200,
+        message: 'OK',
+        data: { user, accessToken: 'new-access', refreshToken: 'new-refresh', expiresIn: 300 },
+      });
+      jest.spyOn(AuthApi, 'getMyProfile').mockRejectedValueOnce(new Error('Profile unavailable'));
+      await useAuthStore.getState().login({ phone: '0912345678', password: 'Password123' });
+      const next = await openPrivateAccountStorage('orders', user.id, () => true);
+      expect(next!.storage.getString('private')).toBeUndefined();
+      expect(useAuthStore.getState().user?.id).toBe(user.id);
+    }
+    finally {
+      deletion.mockRestore();
+      logged.mockRestore();
+      await Promise.all([removePrivateAccountStorage('booking', oldUser.id), removePrivateAccountStorage('orders', oldUser.id)]);
+    }
   });
 
   it('does not revoke or remove a new login after notification cleanup', async () => {

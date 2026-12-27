@@ -1286,12 +1286,13 @@ export class OrdersService {
       photos: dto.photos.map(({ publicId, uploadReceipt }) => ({ publicId, uploadReceipt })),
     })).digest('hex');
 
-    return this.prisma.$transaction(async tx => {
-      const order = await this.lockAndGetOrderOrThrow(orderId, tx);
+    // Read-only preflight preserves replay even when the media provider is unavailable.
+    // Repeat every check under the Order lock after the network request.
+    const checkSubmission = async (order: Order, client: Pick<Prisma.TransactionClient, 'orderInspection'>) => {
       if (order.workerUserId !== workerUserId) {
         throw new ForbiddenException({ code: ORDER_ERROR_CODES.NOT_ORDER_OWNER, message: 'Only the assigned worker can submit inspection.' });
       }
-      const existing = await tx.orderInspection.findUnique({ where: { orderId }, include: { photos: { orderBy: { createdAt: 'asc' } } } });
+      const existing = await client.orderInspection.findUnique({ where: { orderId }, include: { photos: { orderBy: { createdAt: 'asc' } } } });
       if (existing) {
         if (existing.clientReportId === dto.clientReportId && existing.reportFingerprint === fingerprint) {
           return this.formatInspection(existing);
@@ -1302,12 +1303,20 @@ export class OrdersService {
           order.status !== 'confirmed' || order.paymentState !== 'paid') {
         throw new ConflictException({ code: ORDER_ERROR_CODES.INVALID_STATE_TRANSITION, message: 'Inspection requires an enabled, confirmed and paid order.' });
       }
-      const urls = await Promise.all(dto.photos.map(photo =>
-        this.cloudinary?.verifyInspectionPhoto({ ...photo, ownerId: workerUserId }),
-      ));
-      if (urls.some(url => !url)) {
-        throw new BadRequestException({ code: 'INSPECTION_PHOTO_UNVERIFIED', message: 'Inspection photos must be verified uploads owned by the worker.' });
-      }
+    };
+    const replay = await checkSubmission(await this.getOrderOrThrow(orderId), this.prisma);
+    if (replay) return replay;
+    const urls = await Promise.all(dto.photos.map(photo =>
+      this.cloudinary?.verifyInspectionPhoto({ ...photo, ownerId: workerUserId }),
+    ));
+    if (urls.some(url => !url)) {
+      throw new BadRequestException({ code: 'INSPECTION_PHOTO_UNVERIFIED', message: 'Inspection photos must be verified uploads owned by the worker.' });
+    }
+
+    return this.prisma.$transaction(async tx => {
+      const order = await this.lockAndGetOrderOrThrow(orderId, tx);
+      const replay = await checkSubmission(order, tx);
+      if (replay) return replay;
       const extraCost = normalizedExtra ? await tx.orderExtraCost.create({
         data: {
           orderId, itemName: normalizedExtra.itemName, amount: new Prisma.Decimal(normalizedExtra.amount),

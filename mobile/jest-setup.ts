@@ -122,6 +122,9 @@ jest.mock('expo-crypto', () => {
   prepareDirectory: jest.fn(),
 };
 
+// Model the file API used by account cleanup; errors must no longer be hidden.
+jest.mock('expo-file-system', () => require('./__mocks__/booking-draft-files'));
+
 // Mock expo-secure-store
 jest.mock('expo-secure-store', () => {
   const store = new Map<string, string>();

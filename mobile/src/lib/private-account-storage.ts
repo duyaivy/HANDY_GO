@@ -5,10 +5,17 @@ import * as SecureStore from 'expo-secure-store';
 import { createMMKV } from 'react-native-mmkv';
 import { z } from 'zod';
 import { resolveApiBaseUrl } from '@/services/api/api-client';
+import { Logger } from '@/services/logger/logger';
 
 const secureStoreOptions = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
 const pendingRemoval = new Map<string, Promise<void>>();
+const failedRemoval = new Set<string>();
+const removalVersions = new Map<string, number>();
 const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+function removalScope(namespace: string, userId: string) {
+  return `${resolveApiBaseUrl().replace(/\/+$/, '')}\n${namespace}\n${userId}`;
+}
 
 export async function privateAccountKey(namespace: string, userId: string) {
   const scope = `${resolveApiBaseUrl().replace(/\/+$/, '')}\n${userId}`;
@@ -28,9 +35,15 @@ export function preparePrivateAccountRoot() {
 }
 
 export async function openPrivateAccountStorage(namespace: 'booking' | 'orders', userId: string, isCurrent: () => boolean) {
+  const scope = removalScope(namespace, userId);
+  let version = removalVersions.get(scope);
   const key = await privateAccountKey(namespace, userId);
-  await pendingRemoval.get(`${namespace}:${userId}`);
-  if (!isCurrent()) {
+  await pendingRemoval.get(scope);
+  if (failedRemoval.has(scope) || SecureStore.getItem(`${key}.pending-removal`, secureStoreOptions)) {
+    await removePrivateAccountStorage(namespace, userId);
+    version = removalVersions.get(scope);
+  }
+  if (!isCurrent() || removalVersions.get(scope) !== version) {
     return;
   }
   preparePrivateAccountRoot();
@@ -40,7 +53,7 @@ export async function openPrivateAccountStorage(namespace: 'booking' | 'orders',
   const credentials = stored
     ? z.object({ id: z.uuid(), encryptionKey: z.string().length(16) }).parse(JSON.parse(stored))
     : { id: randomUUID(), encryptionKey: Array.from(await getRandomBytesAsync(16), byte => alphabet[byte & 63]).join('') };
-  if (!isCurrent()) {
+  if (!isCurrent() || removalVersions.get(scope) !== version) {
     return;
   }
   if (!stored) {
@@ -60,14 +73,19 @@ export async function openPrivateAccountStorage(namespace: 'booking' | 'orders',
 }
 
 export function removePrivateAccountStorage(namespace: 'booking' | 'orders', userId: string) {
-  const scope = `${namespace}:${userId}`;
+  const scope = removalScope(namespace, userId);
   const pending = pendingRemoval.get(scope);
   if (pending) {
     return pending;
   }
+  failedRemoval.add(scope);
+  removalVersions.set(scope, (removalVersions.get(scope) ?? 0) + 1);
   const removal = (async () => {
     const key = await privateAccountKey(namespace, userId);
+    // Persist intent before touching files or credentials so reopening after restart
+    // retries cleanup instead of reusing a credential whose deletion failed.
     try {
+      SecureStore.setItem(`${key}.pending-removal`, '1', secureStoreOptions);
       const directory = privateAccountDirectory(key);
       if (directory.exists) {
         directory.delete();
@@ -76,7 +94,12 @@ export function removePrivateAccountStorage(namespace: 'booking' | 'orders', use
     finally {
       await SecureStore.deleteItemAsync(key, secureStoreOptions);
     }
-  })().catch(() => {}).finally(() => pendingRemoval.delete(scope));
+    await SecureStore.deleteItemAsync(`${key}.pending-removal`, secureStoreOptions);
+    failedRemoval.delete(scope);
+  })().finally(() => pendingRemoval.delete(scope));
+  // Observe fire-and-forget account switches while preserving rejection for callers.
+  // Provider errors can contain paths or account data; log only a fixed message.
+  void removal.catch(() => Logger.error('PrivateAccountStorage', 'Offline cleanup failed; access blocked until cleanup succeeds.', { namespace }));
   pendingRemoval.set(scope, removal);
   return removal;
 }

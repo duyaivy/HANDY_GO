@@ -61,7 +61,7 @@ describe('T04 inspection reports', () => {
       orderStatusHistory: { create: vi.fn(async ({ data }) => data) },
       orderExtraCost: { create: vi.fn().mockResolvedValue({ id: 'extra-id' }) },
     };
-    prisma = { $transaction: vi.fn(async (cb) => cb(tx)), order: tx.order };
+    prisma = { $transaction: vi.fn(async (cb) => cb(tx)), order: tx.order, orderInspection: tx.orderInspection };
     outbox = { createEvent: vi.fn().mockResolvedValue({}) };
     media = { verifyInspectionPhoto: vi.fn().mockResolvedValue(url) };
     service = new OrdersService(
@@ -105,6 +105,66 @@ describe('T04 inspection reports', () => {
         actualCondition: 'Different',
       }),
     ).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('does not open a transaction while Cloudinary is slow or failing', async () => {
+    let reject!: (error: Error) => void;
+    media.verifyInspectionPhoto.mockImplementation(() => new Promise((_, fail) => { reject = fail; }));
+    const pending = service.submitInspection(id, worker, dto);
+    const result = expect(pending).rejects.toThrow('provider unavailable');
+    await vi.waitFor(() => expect(media.verifyInspectionPhoto).toHaveBeenCalled());
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
+    reject(new Error('provider unavailable'));
+    await result;
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(outbox.createEvent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ workerUserId: customer }, 403],
+    [{ status: 'cancelled' }, 409],
+    [{ paymentState: 'unpaid' }, 409],
+    [{ inspectionPolicyVersion: null }, 409],
+    [{ inspectionFeeSnapshot: null }, 409],
+  ])('rechecks changed order %j under the lock', async (patch, status) => {
+    media.verifyInspectionPhoto.mockImplementation(async () => {
+      order = { ...order, ...patch };
+      return url;
+    });
+    await expect(service.submitInspection(id, worker, dto)).rejects.toMatchObject({ status });
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(tx.orderInspection.create).not.toHaveBeenCalled();
+    expect(tx.orderExtraCost.create).not.toHaveBeenCalled();
+    expect(tx.orderEvidence.create).not.toHaveBeenCalled();
+    expect(outbox.createEvent).not.toHaveBeenCalled();
+  });
+
+  it('replays a committed report without contacting an unavailable provider', async () => {
+    const view = await service.submitInspection(id, worker, dto);
+    media.verifyInspectionPhoto.mockRejectedValue(new Error('offline'));
+    order.status = 'cancelled';
+    expect(await service.submitInspection(id, worker, dto)).toEqual(view);
+    expect(media.verifyInspectionPhoto).toHaveBeenCalledTimes(1);
+    expect(tx.orderInspection.create).toHaveBeenCalledTimes(1);
+    expect(outbox.createEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])('rechecks a concurrently submitted report (conflict=%s)', async (conflict) => {
+    let finish!: (value: string) => void;
+    media.verifyInspectionPhoto.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const request = { ...dto, recommendation: 'additional_cost' as const, extraCost: { itemName: 'Valve', amount: 50000, reason: 'Broken valve' } };
+    const pending = service.submitInspection(id, worker, request);
+    const outcome = conflict ? expect(pending).rejects.toMatchObject({ status: 409 }) : pending;
+    await vi.waitFor(() => expect(media.verifyInspectionPhoto).toHaveBeenCalledTimes(1));
+    const view = await service.submitInspection(id, worker, conflict ? { ...request, clientReportId: 'other' } : request);
+    finish(url);
+    if (conflict) await outcome;
+    else expect(await outcome).toEqual(view);
+    expect(tx.orderInspection.create).toHaveBeenCalledTimes(1);
+    expect(tx.orderEvidence.create).toHaveBeenCalledTimes(1);
+    expect(tx.orderExtraCost.create).toHaveBeenCalledTimes(1);
+    expect(outbox.createEvent).toHaveBeenCalledTimes(1);
   });
 
   it('rejects another actor without any write or media verification', async () => {
