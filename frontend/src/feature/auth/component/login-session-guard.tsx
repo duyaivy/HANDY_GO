@@ -71,6 +71,7 @@ export default function LoginSessionGuard() {
     return (
       <AdminAccessDenied
         message="Tài khoản hiện tại không có quyền truy cập trang quản lý."
+        onSessionCleared={() => setStatus("login")}
       />
     );
   }

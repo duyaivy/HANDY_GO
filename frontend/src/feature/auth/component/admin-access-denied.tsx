@@ -8,9 +8,11 @@ import { clearAuthSessionCookies } from "@/shared/api/http";
 export default function AdminAccessDenied({
   className = "",
   message = "Bạn không có quyền truy cập trang quản lý.",
+  onSessionCleared,
 }: {
   className?: string;
   message?: string;
+  onSessionCleared?: () => void;
 }) {
   const router = useRouter();
   const [isSwitching, setIsSwitching] = useState(false);
@@ -29,6 +31,10 @@ export default function AdminAccessDenied({
 
     try {
       await clearAuthSessionCookies({ throwOnError: true });
+      if (onSessionCleared) {
+        onSessionCleared();
+        return;
+      }
       router.replace("/login");
       router.refresh();
     } catch (error) {
